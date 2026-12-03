@@ -85,7 +85,26 @@ function saveInstalledVersion(key: string, version: string) {
   fs.writeFileSync(stateFile, JSON.stringify(current, null, 2), "utf8");
 }
 
+export function repairDoubleNestedTorchIfPresent() {
+  const { torchDir } = getRlbotPaths();
+  const nested = path.join(torchDir, "torch-archive");
+  if (!fs.existsSync(nested)) return;
+  try {
+    for (const entry of fs.readdirSync(nested)) {
+      const src = path.join(nested, entry);
+      const dst = path.join(torchDir, entry);
+      if (!fs.existsSync(dst)) {
+        fs.renameSync(src, dst);
+      }
+    }
+    fs.rmSync(nested, { recursive: true, force: true });
+  } catch {
+    // Non-fatal if files are in use
+  }
+}
+
 export function getProvisioningStatus(): ProvisioningSnapshot {
+  repairDoubleNestedTorchIfPresent();
   const p = getRlbotPaths();
   const versions = readInstalledVersions();
 
@@ -248,6 +267,45 @@ async function extractArchiveNative(archivePath: string, destDir: string): Promi
   });
 }
 
+export const COMPONENT_REPOS: Record<ComponentStatus["id"], string> = {
+  rlbot_server: "RLBot/core",
+  pytorch_archive: "VirxEC/pytorch-archive",
+  botpack: "RLBot/botpack",
+  bakkesmod: "bakkesmodorg/BakkesModInjectorCpp",
+};
+
+export async function checkLatestComponentVersions(): Promise<
+  Record<ComponentStatus["id"], { latestVersion: string | null; publishedAt: string | null; error?: string }>
+> {
+  const ids = Object.keys(COMPONENT_REPOS) as ComponentStatus["id"][];
+  const entries = await Promise.all(
+    ids.map(async (id) => {
+      try {
+        const rel = await fetchLatestRelease(COMPONENT_REPOS[id]);
+        return [id, { latestVersion: rel.tag_name, publishedAt: (rel as GhRelease & { published_at?: string }).published_at ?? null }] as const;
+      } catch (err) {
+        return [id, { latestVersion: null, publishedAt: null, error: err instanceof Error ? err.message : String(err) }] as const;
+      }
+    })
+  );
+  return Object.fromEntries(entries) as Record<
+    ComponentStatus["id"],
+    { latestVersion: string | null; publishedAt: string | null; error?: string }
+  >;
+}
+
+async function stopRunningRlbotServerBeforeUpdate() {
+  try {
+    await execFileAsync("taskkill.exe", ["/IM", "RLBotServer.exe", "/F"], {
+      windowsHide: true,
+      timeout: 4000,
+    });
+    await new Promise((r) => setTimeout(r, 450));
+  } catch {
+    // Not running — safe to write directly
+  }
+}
+
 export async function installComponent(
   componentId: ComponentStatus["id"],
   emit: (evt: ProvisionProgressEvent) => void
@@ -260,6 +318,9 @@ export async function installComponent(
       const rel = await fetchLatestRelease("RLBot/core");
       const asset = rel.assets.find((a) => a.name === "RLBotServer.exe");
       if (!asset) throw new Error("RLBotServer.exe not found in latest RLBot/core release.");
+
+      // Stop running RLBotServer.exe so Windows doesn't lock the file during update
+      await stopRunningRlbotServerBeforeUpdate();
 
       await downloadFileWithProgress(asset.browser_download_url, p.serverExe, asset.digest, (done, total) => {
         const pct = total ? Math.round((done / total) * 90) + 5 : 50;
@@ -298,7 +359,9 @@ export async function installComponent(
       });
 
       emit({ componentId, stage: "extracting", percent: 85, message: "Extracting CPU PyTorch runtime..." });
-      await extractArchiveNative(tmpArchive, p.torchDir);
+      // Archive already contains a top-level `torch-archive/` directory -> extract into `botsDir`
+      await extractArchiveNative(tmpArchive, p.botsDir);
+      repairDoubleNestedTorchIfPresent();
       fs.rmSync(tmpArchive, { force: true });
       saveInstalledVersion("pytorch_archive", rel.tag_name);
       emit({ componentId, stage: "complete", percent: 100, message: `PyTorch runtime (${rel.tag_name}) ready!` });

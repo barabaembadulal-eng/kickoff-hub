@@ -9,6 +9,7 @@ import {
   terminateOnlineAndEacProcesses,
 } from "./noEacGuard.ts";
 import {
+  checkLatestComponentVersions,
   getProvisioningStatus,
   getRlbotPaths,
   installComponent,
@@ -241,6 +242,12 @@ export async function startDesktopDaemon() {
         const closed = await terminateOnlineAndEacProcesses();
         const safety = await inspectProcessSafety();
         sendJson(res, 200, { ...closed, safety });
+        return;
+      }
+
+      if (pathname === "/api/provision/latest" && req.method === "GET") {
+        const latest = await checkLatestComponentVersions();
+        sendJson(res, 200, { ok: true, latest });
         return;
       }
 

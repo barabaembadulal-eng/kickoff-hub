@@ -94,27 +94,30 @@ NO INSTALL REQUIRED - NO NODE.JS, NO PYTHON, NO HAMACHI, NO RADMIN!
 The only program inside is node.exe, digitally signed by the OpenJS
 Foundation, so Windows Smart App Control lets it run.
 
-BEFORE UNZIPPING (avoids Windows "unknown file" warnings):
-  Right-click KickoffHub-Portable-win64.zip -> Properties -> tick
-  "Unblock" -> OK. Then extract.
+BEFORE UNZIPPING (IMPORTANT FOR WINDOWS 11 SMART APP CONTROL!):
+  Because browsers tag downloaded .zip files from the internet,
+  Windows 11 Smart App Control blocks .cmd scripts unless you unblock
+  the zip FIRST:
+    1. Right-click "KickoffHub-Portable-win64.zip" -> Properties
+    2. Tick "Unblock" at the bottom -> click Apply -> OK
+    3. NOW extract the zip and double-click "KickoffHub.cmd"
 
-HOW TO PLAY WITH FRIENDS (3 STEPS):
-1. Unzip this entire folder anywhere (e.g. Desktop or Documents).
-2. Double-click "KickoffHub.cmd" (or run "Create-Desktop-Shortcut.cmd"
-   once to put a clean Kickoff Hub icon on your Desktop).
-3. Inside Kickoff Hub:
-   - Click "Finish Setup" -> Install "RLBot v5 Server Core (~6 MB)".
-   - Click "Friends" (Tab key) -> share your Friend Code or join your
-     squad's KICK-XXXX invite code.
-   - Vote 1v1 / 2v2 / 3v3 (including 3v3 vs 3 Bots) & Diamond / Champ /
-     GC-SSL difficulty, then click "Launch Offline Match"!
+HOW TO PLAY PRIVATE MULTIPLAYER WITH FRIENDS (ZERO EAC!):
+1. Double-click "KickoffHub.cmd".
+2. Click "Finish Setup" -> click "Check Latest" or "Install / Update All"
+   (at minimum install "RLBot v5 Server Core (~6 MB)" for Cloud Bots).
+3. On Tactical Pitch (left rail) pick Steam or Epic Games.
+   (Epic tip: add "-noeac" once in Epic Library -> Rocket League -> Manage -> Launch Options.)
+4. Click "Friends" (Tab key) -> share Friend Code or join your squad's KICK-XXXX code.
+5. Vote 1v1 / 2v2 / 3v3 (including 3v3 vs 3 Bots) & Diamond / Champ / GC-SSL,
+   then press "Launch Offline Match"!
 
 LIVE FRIENDS SERVER (ALREADY PRE-CONFIGURED):
   wss://kickoff-hub.charlofg.workers.dev/ws
 
 SAFETY GUARANTEE:
-  Kickoff Hub ALWAYS launches RocketLeague.exe with -noeac -rlbot and
-  refuses to launch Easy Anti-Cheat or online matchmaking.
+  Kickoff Hub launches strictly through RLBotServer.exe v5 (Steam / Epic / Heroic / Legendary
+  No-EAC mode) and NEVER launches RocketLeague_EAC.exe or Psyonix online matchmaking.
 `;
 
 fs.writeFileSync(path.join(PORTABLE_DIR, "KickoffHub.cmd"), kickoffCmd, "utf8");

@@ -260,7 +260,10 @@ export function scanInstalledBots(): DiscoveredBot[] {
       if (entry.isDirectory()) {
         if (entry.name.startsWith(".") || entry.name === "000-runtime") continue;
         walk(full, depth + 1);
-      } else if (entry.name === "bot.toml" || entry.name.endsWith(".bot.toml")) {
+      } else if (
+        !entry.name.startsWith(".") &&
+        (entry.name === "bot.toml" || entry.name.endsWith(".bot.toml"))
+      ) {
         try {
           const raw = fs.readFileSync(full, "utf8");
           const kv = parseSimpleTomlStrings(raw);
@@ -295,36 +298,15 @@ export function scanInstalledBots(): DiscoveredBot[] {
 }
 
 /**
- * Ensures ByteBotpack NEVER spawns its interactive Win32 popup during multiplayer matches
- * by generating a headless wrapper bot.toml with --manual=Byte|Kilobyte|Megabyte.
+ * Returns the validated bot.toml path for RLBotServer.exe.
+ * RLBot v5 botpack (r-59+) ships standalone KilobyteReduced & Megabyte configs without popups.
  */
 export function prepareBotConfigPath(
   bot: DiscoveredBot,
-  requestedTier: "easy" | "medium" | "hard",
-  tempDir: string
+  _requestedTier: "easy" | "medium" | "hard",
+  _tempDir: string
 ): string {
-  const low = `${bot.name} ${bot.agentId}`.toLowerCase();
-  if (!low.includes("byte")) {
-    return bot.configPath;
-  }
-  const manualVariant =
-    requestedTier === "easy" ? "Byte" : requestedTier === "medium" ? "Kilobyte" : "Megabyte";
-  try {
-    const raw = fs.readFileSync(bot.configPath, "utf8");
-    const patched = raw.replace(
-      /^(\s*run_command\s*=\s*['"])([^'"]+)(['"])/m,
-      (_m, p1: string, cmd: string, p3: string) => {
-        const cleanCmd = cmd.replace(/\s+--manual=\S+/g, "");
-        return `${p1}${cleanCmd} --manual=${manualVariant}${p3}`;
-      }
-    );
-    fs.mkdirSync(tempDir, { recursive: true });
-    const outPath = path.join(path.dirname(bot.configPath), `.kickoffhub_${manualVariant.toLowerCase()}.bot.toml`);
-    fs.writeFileSync(outPath, patched, "utf8");
-    return outPath;
-  } catch {
-    return bot.configPath;
-  }
+  return bot.configPath;
 }
 
 export interface GeneratedMatchTomlInput {

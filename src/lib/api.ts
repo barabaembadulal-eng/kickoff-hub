@@ -62,6 +62,14 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify({ componentId }),
     }),
+  checkLatestComponents: () =>
+    apiFetch<{
+      ok: true;
+      latest: Record<
+        ComponentStatus["id"],
+        { latestVersion: string | null; publishedAt: string | null; error?: string }
+      >;
+    }>("/api/provision/latest"),
   getLocalBots: () => apiFetch<{ bots: DiscoveredBot[] }>("/api/bots/local"),
   getRocketHostServers: () => apiFetch<{ servers: RocketHostServer[] }>("/api/rockethost/servers"),
   getRocketHostBots: (server: string) =>
