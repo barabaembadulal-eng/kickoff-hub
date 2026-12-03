@@ -1,5 +1,5 @@
 import { ArrowRight, Check, Crown, Shield, Swords, Users } from "lucide-react";
-import { DIFFICULTY_PROFILES } from "../lib/catalog";
+import { DIFFICULTY_PROFILES, getPresetBotsForMatch } from "../lib/catalog";
 import { useHubStore } from "../store/hubStore";
 import type { DifficultyTier, GameMode } from "../types/hub";
 
@@ -109,6 +109,7 @@ export function PlayVoteView() {
     selectedDifficulty,
     selectedHardSubTier,
     selectedTransport,
+    rocketHostBots,
     setMatchConfig,
     castSquadVote,
     setActiveTab,
@@ -246,16 +247,13 @@ export function PlayVoteView() {
               const p = DIFFICULTY_PROFILES[tierKey];
               const isSelected = selectedDifficulty === tierKey;
               const voters = members.filter((m) => m.vote?.difficulty === tierKey);
-              const botPreview =
-                tierKey === "hard"
-                  ? selectedHardSubTier === "ssl"
-                    ? selectedTransport === "rockethost"
-                      ? ["RippleV1.1", "Opti", "Fury"]
-                      : ["Ripple v1.1", "Fury", "SeerV6"]
-                    : ["Nexto", "Wisp v2", "Nexto"]
-                  : selectedTransport === "rockethost"
-                    ? p.defaultCloudBots
-                    : p.defaultLocalBots;
+              const botPreview = getPresetBotsForMatch(
+                tierKey,
+                selectedHardSubTier,
+                selectedTransport,
+                3,
+                rocketHostBots
+              );
 
               return (
                 <div

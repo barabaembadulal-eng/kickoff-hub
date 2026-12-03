@@ -33,6 +33,8 @@ export function TacticalPitchView() {
     setMatchConfig,
     safety,
     hardware,
+    selectedPlatform,
+    setSelectedInstall,
     rocketHostServers,
     selectedRocketHostServer,
     setSelectedRocketHostServer,
@@ -77,6 +79,7 @@ export function TacticalPitchView() {
     fillTeammateBots,
     customBlueBots: customBlueBots.length ? customBlueBots : undefined,
     customOrangeBots: customOrangeBots.length ? customOrangeBots : undefined,
+    liveCloudBots: rocketHostBots,
   });
 
   const diff = DIFFICULTY_PROFILES[selectedDifficulty];
@@ -86,7 +89,7 @@ export function TacticalPitchView() {
     selectedTransport === "rockethost"
       ? rocketHostBots.length > 0
         ? rocketHostBots.map((b) => b.name)
-        : ["Necto", "Nexto", "NextoPlus", "RippleV1.1", "Opti", "Fury", "Wisp", "AstraV5", "Daizen"]
+        : ["Ordis", "Kilobyte", "Daizen", "Taipan", "Astra", "Wisp", "Kiyo-v3.0", "Zeus", "Vortex", "RocketLM", "Hyperion", "Vora"]
       : localBots.length > 0
         ? localBots.map((b) => b.name)
         : ["Element", "Necto", "Nexto", "Ripple v1.1", "SeerV6", "Fury", "Ducky", "Byte"];
@@ -189,6 +192,33 @@ export function TacticalPitchView() {
                   </option>
                 ))}
               </select>
+            </div>
+
+            <div>
+              <div className="text-[11px] font-bold uppercase tracking-wider text-slate-400">
+                RLBot Launcher (Steam / Epic)
+              </div>
+              <div className="grid grid-cols-2 gap-1.5 mt-2">
+                {(
+                  [
+                    { id: "steam", label: "Steam" },
+                    { id: "epic", label: "Epic Games" },
+                  ] as const
+                ).map((p) => (
+                  <button
+                    key={p.id}
+                    type="button"
+                    onClick={() => setSelectedInstall(p.id)}
+                    className={`h-8 rounded-lg text-[11px] font-bold uppercase press-scale transition-colors ${
+                      selectedPlatform === p.id
+                        ? "bg-emerald-400 text-[#070A11]"
+                        : "bg-white/6 text-slate-300 hover:bg-white/12"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Teammate Bot Fill Toggle (lets 2 friends play 2v3 handicap OR 2+1 AI vs 3 Bots) */}
@@ -497,8 +527,8 @@ export function TacticalPitchView() {
                 {safety.safeToLaunchOffline ? "NO-EAC VERIFIED" : "EAC BLOCKED"}
               </div>
               <div className="text-[11px] text-slate-300">
-                Direct <code className="text-emerald-300">RocketLeague.exe -noeac -rlbot</code>. Zero
-                online matchmaking.
+                Launched strictly via <code className="text-emerald-300">RLBotServer</code> (
+                {selectedPlatform.toUpperCase()} No-EAC). Zero online matchmaking.
               </div>
             </div>
           </div>

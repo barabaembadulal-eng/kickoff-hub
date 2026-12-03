@@ -10,6 +10,34 @@ import {
 } from "lucide-react";
 import { toast } from "sonner";
 import { useHubStore } from "../store/hubStore";
+import type { LauncherPlatform } from "../types/hub";
+
+const PLATFORM_OPTIONS: Array<{
+  id: LauncherPlatform;
+  label: string;
+  desc: string;
+}> = [
+  {
+    id: "steam",
+    label: "Steam",
+    desc: "RLBot v5 native Steam No-EAC launcher (loads Steam profile & settings).",
+  },
+  {
+    id: "epic",
+    label: "Epic Games",
+    desc: "RLBot v5 native Epic launcher (grabs auth token & launches offline -rlbot).",
+  },
+  {
+    id: "heroic",
+    label: "Heroic",
+    desc: "Heroic Games Launcher with -noeac -rlbot flags.",
+  },
+  {
+    id: "legendary",
+    label: "Legendary",
+    desc: "Legendary CLI launcher with -noeac -rlbot flags.",
+  },
+];
 
 export function SettingsView() {
   const {
@@ -19,7 +47,6 @@ export function SettingsView() {
     setSignalingUrl,
     signalingConnected,
     installs,
-    selectedExePath,
     selectedPlatform,
     setSelectedInstall,
     useBakkesModOffline,
@@ -35,7 +62,6 @@ export function SettingsView() {
 
   const [nameInput, setNameInput] = useState(displayName);
   const [urlInput, setUrlInput] = useState(signalingUrl);
-  const [customPath, setCustomPath] = useState(selectedExePath);
 
   return (
     <div className="h-full overflow-y-auto px-8 py-6">
@@ -60,79 +86,58 @@ export function SettingsView() {
         </div>
 
         <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
-          {/* Card 1: Rocket League Non-EAC Path */}
+          {/* Card 1: RLBot v5 Platform Launcher (Steam & Epic Games — Zero EAC) */}
           <div className="rounded-2xl p-5 glass-panel space-y-4">
-            <div className="flex items-center gap-2 text-sm font-bold text-white">
-              <FolderCheck className="w-4 h-4 text-emerald-400" />
-              <span>Rocket League Non-EAC Binary</span>
-            </div>
-
-            {installs.length > 0 ? (
-              <div className="space-y-2">
-                {installs.map((inst) => {
-                  const selected =
-                    selectedExePath.toLowerCase() === inst.exePath.toLowerCase();
-                  return (
-                    <button
-                      key={inst.exePath}
-                      type="button"
-                      onClick={() => {
-                        setSelectedInstall(inst.platform, inst.exePath);
-                        setCustomPath(inst.exePath);
-                        toast.success(`Selected ${inst.platform.toUpperCase()} non-EAC RocketLeague.exe`);
-                      }}
-                      className={`w-full p-3 rounded-xl border text-left transition-colors ${
-                        selected
-                          ? "bg-emerald-500/12 border-emerald-400/45"
-                          : "bg-white/[0.03] border-white/10 hover:border-white/25"
-                      }`}
-                    >
-                      <div className="flex items-center justify-between text-xs font-bold uppercase">
-                        <span className="text-white">{inst.platform} Installation</span>
-                        {selected && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
-                      </div>
-                      <div className="font-mono-num text-[11px] text-slate-300 mt-1 break-all">
-                        {inst.exePath}
-                      </div>
-                      {inst.hasEacSibling && (
-                        <div className="text-[10px] text-emerald-300 mt-1">
-                          ✓ RocketLeague_EAC.exe detected & permanently blocked from launching
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2 text-sm font-bold text-white">
+                <FolderCheck className="w-4 h-4 text-emerald-400" />
+                <span>RLBot v5 Game Launcher (No-EAC)</span>
               </div>
-            ) : (
-              <p className="text-xs text-amber-300">
-                No Steam or Epic Rocket League install auto-detected. Paste your{" "}
-                <code>Binaries\Win64\RocketLeague.exe</code> path below:
-              </p>
-            )}
-
-            <div className="flex gap-2">
-              <input
-                type="text"
-                value={customPath}
-                onChange={(e) => setCustomPath(e.target.value)}
-                placeholder="C:\...\Binaries\Win64\RocketLeague.exe"
-                className="flex-1 h-9 px-3 rounded-lg bg-[#080C16] border border-white/12 text-xs font-mono-num text-white"
-              />
-              <button
-                type="button"
-                onClick={() => {
-                  if (customPath.toLowerCase().includes("eac")) {
-                    toast.error("Security block: Never select RocketLeague_EAC.exe!");
-                    return;
-                  }
-                  setSelectedInstall(selectedPlatform, customPath);
-                  toast.success("Saved non-EAC RocketLeague.exe path.");
-                }}
-                className="px-3.5 h-9 rounded-lg bg-white/10 hover:bg-white/18 text-xs font-semibold text-white"
-              >
-                Save
-              </button>
+              <span className="text-[10px] font-bold uppercase px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30">
+                RLBot Managed
+              </span>
             </div>
+
+            <div className="grid grid-cols-2 gap-2">
+              {PLATFORM_OPTIONS.map((opt) => {
+                const selected = selectedPlatform === opt.id;
+                const detected = installs.find((i) => i.platform === opt.id);
+                return (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    onClick={() => {
+                      setSelectedInstall(opt.id, detected?.exePath || "");
+                      toast.success(`RLBot launcher set to ${opt.label} (No-EAC)`);
+                    }}
+                    className={`p-3 rounded-xl border text-left transition-colors press-scale ${
+                      selected
+                        ? "bg-emerald-500/14 border-emerald-400/55"
+                        : "bg-white/[0.03] border-white/10 hover:border-white/25"
+                    }`}
+                  >
+                    <div className="flex items-center justify-between text-xs font-bold uppercase">
+                      <span className="text-white">{opt.label}</span>
+                      {selected && <CheckCircle2 className="w-4 h-4 text-emerald-400" />}
+                    </div>
+                    <div className="text-[11px] text-slate-300 mt-1 leading-snug">{opt.desc}</div>
+                    {detected && (
+                      <div className="text-[10px] text-emerald-300 mt-1.5 font-semibold">
+                        ✓ Installed on this PC
+                      </div>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+
+            <p className="text-[11px] text-slate-400 leading-relaxed">
+              Kickoff Hub delegates launching to <code className="text-sky-300">RLBotServer.exe</code>{" "}
+              (never opening <code className="text-rose-300">RocketLeague_EAC.exe</code>). Tip for{" "}
+              <strong className="text-white">Epic Games</strong>: add{" "}
+              <code className="text-emerald-300">-noeac</code> under Epic Library → Rocket League →
+              Manage → Launch Options so Epic never even flashes EAC during login token handoff.
+            </p>
           </div>
 
           {/* Card 2: Profile & Friends Signaling Server */}

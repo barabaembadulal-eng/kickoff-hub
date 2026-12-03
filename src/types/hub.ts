@@ -5,6 +5,7 @@ export type HardSubTier = "gc" | "ssl";
 export type TransportMode = "rockethost" | "p2p";
 export type TeamSlot = "blue" | "orange" | "spectator";
 export type PresenceStatus = "offline" | "online_hub" | "in_lobby" | "voting" | "in_match";
+export type LauncherPlatform = "steam" | "epic" | "heroic" | "legendary";
 
 export interface DetectedInstall {
   platform: "steam" | "epic" | "custom";

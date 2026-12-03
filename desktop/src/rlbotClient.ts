@@ -32,6 +32,9 @@ export const InterfaceMessageTag = {
   ConsoleCommand: 17,
 } as const;
 
+/**
+ * Verified RLBot v5 CoreMessage union discriminants from RLBot/flatbuffers-schema/schema/corepacket.fbs
+ */
 export const CoreMessageTag = {
   NONE: 0,
   DisconnectSignal: 1,
@@ -45,6 +48,20 @@ export const CoreMessageTag = {
   PingRequest: 9,
   PingResponse: 10,
 } as const;
+
+export type RlbotLauncherName = "Steam" | "Epic" | "Custom" | "NoLaunch";
+
+export function mapPlatformToRlbotLauncher(platform: string): {
+  launcher: RlbotLauncherName;
+  launcherArg: "" | "heroic" | "legendary";
+} {
+  const low = (platform || "steam").toLowerCase().trim();
+  if (low === "epic") return { launcher: "Epic", launcherArg: "" };
+  if (low === "heroic") return { launcher: "Custom", launcherArg: "heroic" };
+  if (low === "legendary") return { launcher: "Custom", launcherArg: "legendary" };
+  if (low === "nolaunch") return { launcher: "NoLaunch", launcherArg: "" };
+  return { launcher: "Steam", launcherArg: "" };
+}
 
 /**
  * Encodes an InterfacePacket FlatBuffer framed with a 16-bit big-endian length prefix
@@ -66,6 +83,10 @@ function wrapInterfacePacket(builder: flatbuffers.Builder, msgType: number, msgO
   return frameFlatBuffer(builder.asUint8Array());
 }
 
+/**
+ * IMPORTANT: Per RLBot/core FlatBuffersSession.cs:147, match runners / controllers MUST send
+ * agentId = "" when closeBetweenMatches = false, otherwise RLBotServer immediately disconnects!
+ */
 export function encodeConnectionSettings(
   agentId = "",
   wantsBallPredictions = false,
@@ -206,6 +227,7 @@ function classifyBot(name: string, agentId: string): {
   }
   if (
     hay.includes("ripple") ||
+    hay.includes("vortex") ||
     hay.includes("fury") ||
     hay.includes("galactus") ||
     hay.includes("dice") ||
@@ -312,13 +334,21 @@ export interface GeneratedMatchTomlInput {
   orangeBotConfigPaths: string[];
   includeLocalHumanBlue?: boolean;
   matchLength?: "FiveMinutes" | "TenMinutes" | "Unlimited";
+  launcher?: RlbotLauncherName;
+  launcherArg?: "" | "heroic" | "legendary";
 }
 
+/**
+ * Generates an RLBot v5.0.1-validated match TOML (verified against RLBot/core ConfigParser.cs & ConfigValidator.cs).
+ * When launcher is "Steam" | "Epic" | "Custom", RLBotServer.exe itself launches Rocket League in No-EAC -rlbot mode!
+ */
 export function buildMatchToml(input: GeneratedMatchTomlInput): string {
   const esc = (p: string) => p.replace(/\\/g, "/");
+  const launcher = input.launcher ?? "NoLaunch";
   const lines: string[] = [
     "[rlbot]",
-    'launcher = "NoLaunch"',
+    `launcher = "${launcher}"`,
+    ...(launcher === "Custom" && input.launcherArg ? [`launcher_arg = "${input.launcherArg}"`] : []),
     "auto_start_agents = true",
     "wait_for_agents = true",
     "",
@@ -334,16 +364,17 @@ export function buildMatchToml(input: GeneratedMatchTomlInput): string {
     "",
   ];
 
-  if (input.includeLocalHumanBlue) {
-    lines.push("[[cars]]", "team = 0", 'type = "human"', "");
-  }
-
   for (const cfg of input.blueBotConfigPaths) {
     lines.push("[[cars]]", "team = 0", 'type = "rlbot"', `config_file = "${esc(cfg)}"`, "");
   }
 
   for (const cfg of input.orangeBotConfigPaths) {
     lines.push("[[cars]]", "team = 1", 'type = "rlbot"', `config_file = "${esc(cfg)}"`, "");
+  }
+
+  // Per ConfigValidator.cs, Human should be placed last
+  if (input.includeLocalHumanBlue) {
+    lines.push("[[cars]]", "team = 0", 'type = "human"', "");
   }
 
   return lines.join("\n");
@@ -353,6 +384,23 @@ export class RLBotServerController {
   private serverProc: ChildProcess | null = null;
   private readonly host = "127.0.0.1";
   private readonly port = 23234;
+  private recentLogs: string[] = [];
+
+  private pushLog(chunk: Buffer | string) {
+    const text = chunk.toString("utf8");
+    for (const raw of text.split(/\r?\n/)) {
+      const line = raw.trim();
+      if (!line) continue;
+      this.recentLogs.push(line);
+      if (this.recentLogs.length > 60) {
+        this.recentLogs.shift();
+      }
+    }
+  }
+
+  getRecentLogs(): string[] {
+    return [...this.recentLogs];
+  }
 
   async isServerListening(): Promise<boolean> {
     return new Promise((resolve) => {
@@ -381,17 +429,28 @@ export class RLBotServerController {
       throw new Error("RLBotServer.exe is not installed yet. Click Setup to auto-download it (~5.6 MB).");
     }
 
-    this.serverProc = spawn(serverExe, [], {
+    const proc = spawn(serverExe, [], {
       cwd: path.dirname(serverExe),
-      stdio: "ignore",
+      stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
+    this.serverProc = proc;
+    proc.stdout?.on("data", (d) => this.pushLog(d));
+    proc.stderr?.on("data", (d) => this.pushLog(d));
+    proc.once("exit", () => {
+      if (this.serverProc === proc) {
+        this.serverProc = null;
+      }
+    });
 
-    for (let i = 0; i < 25; i++) {
+    for (let i = 0; i < 30; i++) {
       if (await this.isServerListening()) return;
       await new Promise((r) => setTimeout(r, 200));
     }
-    throw new Error("RLBotServer.exe started but did not open TCP port 23234 in time.");
+    const tail = this.recentLogs.slice(-4).join(" | ");
+    throw new Error(
+      `RLBotServer.exe started but did not open TCP port 23234 in time.${tail ? ` (${tail})` : ""}`
+    );
   }
 
   async sendPackets(
@@ -436,7 +495,7 @@ export class RLBotServerController {
           sock.write(pkt);
         }
         if (waitForCoreMessageType === undefined) {
-          setTimeout(() => finish(), 350);
+          setTimeout(() => finish(), 400);
         }
       });
 
@@ -462,15 +521,146 @@ export class RLBotServerController {
     });
   }
 
+  /**
+   * Official RLBot v5 flow (matching RLBot/gui/rockethost.go):
+   * 1. Writes match.toml with RLBotServer's native No-EAC launcher ("Steam" | "Epic" | "Custom").
+   * 2. Connects to RLBotServer (23234), sends StartCommand + ConnectionSettings(agentId="").
+   * 3. Waits for CoreMessageTag.FieldInfo (3) — confirming RLBotServer launched Rocket League
+   *    WITHOUT EAC, attached to port 23233, and loaded into the game!
+   * 4. Optionally runs post-FieldInfo ConsoleCommands (e.g. `start <rhostIpPort>/?Lan?Password=` or `open ...`).
+   */
+  async launchViaRlbotAndRunCommands(opts: {
+    tomlContent: string;
+    getCommands?: () => Promise<string[]>;
+    waitForFieldInfoTimeoutMs?: number;
+    onFieldInfo?: () => void;
+  }): Promise<{ matchTomlPath: string; sentCommands: string[] }> {
+    await this.ensureRunning();
+
+    const { rlbotRoot } = getRlbotPaths();
+    const matchTomlPath = path.join(rlbotRoot, "kickoffhub_active_match.toml");
+    fs.mkdirSync(rlbotRoot, { recursive: true });
+    fs.writeFileSync(matchTomlPath, opts.tomlContent, "utf8");
+
+    const timeoutMs = opts.waitForFieldInfoTimeoutMs ?? 90_000;
+
+    return new Promise((resolve, reject) => {
+      const sock = net.createConnection({ host: this.host, port: this.port });
+      let rxBuf = Buffer.alloc(0);
+      let settled = false;
+      let fieldInfoReceived = false;
+
+      const closeAndFinish = (err?: Error, sentCommands: string[] = []) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          sock.write(encodeDisconnectSignal());
+          sock.end();
+        } catch {
+          sock.destroy();
+        }
+        if (err) reject(err);
+        else resolve({ matchTomlPath, sentCommands });
+      };
+
+      const timer = setTimeout(() => {
+        const tail = this.recentLogs.slice(-3).join(" | ");
+        closeAndFinish(
+          new Error(
+            `Timed out waiting for Rocket League to connect to RLBotServer (ensure Steam or Epic Games is installed & signed in).${
+              tail ? ` RLBot log: ${tail}` : ""
+            }`
+          )
+        );
+      }, timeoutMs);
+
+      sock.once("error", (err) => closeAndFinish(err));
+
+      sock.once("close", () => {
+        if (!settled && !fieldInfoReceived) {
+          const tail = this.recentLogs.slice(-3).join(" | ");
+          closeAndFinish(
+            new Error(
+              `RLBotServer closed the connection before Rocket League became ready.${
+                tail ? ` RLBot log: ${tail}` : ""
+              }`
+            )
+          );
+        }
+      });
+
+      sock.once("connect", () => {
+        // Exact order from RLBot/gui/rockethost.go: StartCommand -> ConnectionSettings(agentId="")
+        sock.write(encodeStartCommand(matchTomlPath));
+        sock.write(encodeConnectionSettings("", false, false, false));
+      });
+
+      sock.on("data", (chunk) => {
+        rxBuf = Buffer.concat([rxBuf, chunk]);
+        while (rxBuf.length >= 2) {
+          const msgLen = rxBuf.readUInt16BE(0);
+          if (rxBuf.length < 2 + msgLen) break;
+          const payload = rxBuf.subarray(2, 2 + msgLen);
+          rxBuf = rxBuf.subarray(2 + msgLen);
+          let tag = 0;
+          try {
+            tag = decodeCoreMessageType(payload);
+          } catch {
+            continue;
+          }
+
+          if (tag === CoreMessageTag.FieldInfo && !fieldInfoReceived) {
+            fieldInfoReceived = true;
+            clearTimeout(timer);
+            opts.onFieldInfo?.();
+
+            if (!opts.getCommands) {
+              setTimeout(() => closeAndFinish(undefined, []), 350);
+              return;
+            }
+
+            opts
+              .getCommands()
+              .then((commands) => {
+                for (const cmd of commands) {
+                  if (cmd.trim()) {
+                    sock.write(encodeConsoleCommand(cmd));
+                  }
+                }
+                setTimeout(() => closeAndFinish(undefined, commands), 500);
+              })
+              .catch((cmdErr) => {
+                // Match rockethost.go: stop the bootstrap match if cloud allocation failed
+                try {
+                  sock.write(encodeStopCommand(false));
+                } catch {
+                  // ignore
+                }
+                setTimeout(
+                  () =>
+                    closeAndFinish(
+                      cmdErr instanceof Error ? cmdErr : new Error(String(cmdErr))
+                    ),
+                  300
+                );
+              });
+            return;
+          }
+        }
+      });
+    });
+  }
+
   async sendConsoleCommands(commands: string[]): Promise<void> {
     const packets: Buffer[] = [
-      encodeConnectionSettings("kickoffhub/controller", false, false, false),
+      encodeConnectionSettings("", false, false, false),
       ...commands.map((c) => encodeConsoleCommand(c)),
     ];
     await this.sendPackets(packets, undefined, 4000);
   }
 
-  async startMatchFromToml(tomlContent: string): Promise<string> {
+  async startMatchFromToml(tomlContent: string, waitForFieldInfo = false): Promise<string> {
     const { rlbotRoot } = getRlbotPaths();
     const matchTomlPath = path.join(rlbotRoot, "kickoffhub_active_match.toml");
     fs.mkdirSync(rlbotRoot, { recursive: true });
@@ -478,11 +668,11 @@ export class RLBotServerController {
 
     await this.sendPackets(
       [
-        encodeConnectionSettings("kickoffhub/match-runner", false, false, false),
         encodeStartCommand(matchTomlPath),
+        encodeConnectionSettings("", false, false, false),
       ],
-      undefined,
-      6000
+      waitForFieldInfo ? CoreMessageTag.FieldInfo : undefined,
+      waitForFieldInfo ? 90_000 : 6000
     );
 
     // Lower spawned bot CPU priorities so Rocket League never stutters

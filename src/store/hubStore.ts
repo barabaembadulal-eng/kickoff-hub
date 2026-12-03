@@ -13,6 +13,7 @@ import type {
   HardwareAdvice,
   HubTab,
   IncomingInvite,
+  LauncherPlatform,
   ProcessSafetyReport,
   ProvisioningSnapshot,
   ProvisionProgressEvent,
@@ -68,8 +69,8 @@ interface HubStore {
   daemonConnected: boolean;
   installs: DetectedInstall[];
   selectedExePath: string;
-  selectedPlatform: "steam" | "epic" | "custom";
-  setSelectedInstall: (platform: "steam" | "epic" | "custom", exePath: string) => void;
+  selectedPlatform: LauncherPlatform;
+  setSelectedInstall: (platform: LauncherPlatform, exePath?: string) => void;
   useBakkesModOffline: boolean;
   setUseBakkesModOffline: (v: boolean) => void;
   safety: ProcessSafetyReport;
@@ -192,8 +193,14 @@ export const useHubStore = create<HubStore>((set, get) => ({
   daemonConnected: false,
   installs: [],
   selectedExePath: loadLocalPref("selectedExePath", ""),
-  selectedPlatform: loadLocalPref("selectedPlatform", "steam"),
-  setSelectedInstall: (platform, exePath) => {
+  selectedPlatform: (() => {
+    const saved = loadLocalPref<string>("selectedPlatform", "steam");
+    if (saved === "steam" || saved === "epic" || saved === "heroic" || saved === "legendary") {
+      return saved;
+    }
+    return "steam";
+  })(),
+  setSelectedInstall: (platform, exePath = "") => {
     saveLocalPref("selectedPlatform", platform);
     saveLocalPref("selectedExePath", exePath);
     set({ selectedPlatform: platform, selectedExePath: exePath });
@@ -213,7 +220,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
   rocketHostServers: [],
   selectedRocketHostServer: "",
   setSelectedRocketHostServer: (addr) => {
-    set({ selectedRocketHostServer: addr });
+    set({ selectedRocketHostServer: addr, customBlueBots: [], customOrangeBots: [] });
     desktopApi
       .getRocketHostBots(addr)
       .then((res) => set({ rocketHostBots: res.bots }))
@@ -336,10 +343,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
   refreshStatus: async () => {
     try {
       const st: DaemonStatusResponse = await desktopApi.getStatus();
+      const hasSavedPlatform = Boolean(loadLocalPref<string>("selectedPlatform", ""));
       const currentExe = get().selectedExePath;
       const firstInstall = st.installs[0];
       const resolvedExe = currentExe || firstInstall?.exePath || "";
-      const resolvedPlatform = currentExe ? get().selectedPlatform : firstInstall?.platform || "steam";
+      const detectedPlatform: LauncherPlatform =
+        firstInstall?.platform === "epic" ? "epic" : "steam";
+      const resolvedPlatform: LauncherPlatform = hasSavedPlatform
+        ? get().selectedPlatform
+        : detectedPlatform;
 
       set({
         daemonConnected: true,
@@ -483,7 +495,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             try {
               await desktopApi.joinMatch({
                 platform: get().selectedPlatform,
-                exePath: get().selectedExePath,
+                mapUpk: match.mapUpk || "Stadium_P",
                 transport: match.transport,
                 rocketHostAddress: match.rocketHostAddress,
                 hostPublicUdp: match.hostPublicUdp,
@@ -611,12 +623,6 @@ export const useHubStore = create<HubStore>((set, get) => ({
       return;
     }
 
-    if (!get().selectedExePath) {
-      set({ activeTab: "settings" });
-      toast.error("Select your RocketLeague.exe path in Settings first.");
-      return;
-    }
-
     if (s.selectedTransport === "p2p" && !get().provisioning?.localHostReady) {
       set({ setupModalOpen: true });
       toast.info(
@@ -650,6 +656,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
       fillTeammateBots: s.fillTeammateBots,
       customBlueBots: s.customBlueBots.length ? s.customBlueBots : undefined,
       customOrangeBots: s.customOrangeBots.length ? s.customOrangeBots : undefined,
+      liveCloudBots: s.rocketHostBots,
     });
 
     set({ launching: true, launchStage: "verifying_no_eac", launchMessage: "Verifying Zero-EAC offline guard..." });
@@ -657,7 +664,6 @@ export const useHubStore = create<HubStore>((set, get) => ({
     try {
       const result = await desktopApi.launchMatch({
         platform: s.selectedPlatform,
-        exePath: s.selectedExePath,
         transport: s.selectedTransport,
         mapUpk: s.selectedArena,
         mode: s.selectedMode,
@@ -669,6 +675,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         orangeBotCount: lineup.orangeBots.length,
         rocketHostServer: s.selectedRocketHostServer,
         launchBakkesMod: s.useBakkesModOffline,
+        isSquad: Boolean(s.squad && s.squad.members.length > 1),
       });
 
       set({ inOfflineMatch: true, launching: false, activeMatchInfo: result });

@@ -2,12 +2,11 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { spawn } from "node:child_process";
 import {
   detectRocketLeagueInstalls,
   inspectProcessSafety,
-  launchRocketLeagueOffline,
   terminateOnlineAndEacProcesses,
-  type PlatformKind,
 } from "./noEacGuard.ts";
 import {
   getProvisioningStatus,
@@ -20,6 +19,7 @@ import {
   buildLanHostCommand,
   buildLanJoinCommand,
   buildMatchToml,
+  mapPlatformToRlbotLauncher,
   prepareBotConfigPath,
   RLBotServerController,
   scanInstalledBots,
@@ -29,6 +29,7 @@ import {
   fetchRocketHostBots,
   fetchRocketHostServers,
   requestRocketHostMatch,
+  resolveBotsAgainstLiveList,
 } from "./rockethost.ts";
 import { ClientUdpTunnel, generateSessionKey, HostUdpTunnel } from "./p2pTunnel.ts";
 
@@ -273,8 +274,7 @@ export async function startDesktopDaemon() {
 
       if (pathname === "/api/match/launch" && req.method === "POST") {
         const body = await readJsonBody(req);
-        const platform = (body.platform || "steam") as PlatformKind;
-        const exePath = String(body.exePath || "");
+        const platform = String(body.platform || "steam").toLowerCase();
         const transport = (body.transport || "rockethost") as "rockethost" | "p2p";
         const mapUpk = String(body.mapUpk || "Stadium_P");
         const mode = (body.mode || "3v3") as "1v1" | "2v2" | "3v3";
@@ -285,27 +285,35 @@ export async function startDesktopDaemon() {
         const blueBotCount = Number(body.blueBotCount ?? blueBotNames.length);
         const orangeBotCount = Number(body.orangeBotCount ?? orangeBotNames.length);
         const launchBakkesMod = Boolean(body.launchBakkesMod);
+        const isSquad = Boolean(body.isSquad);
         const rocketHostServer = String(body.rocketHostServer || "");
 
+        // 1. Pre-launch Zero-EAC safety gate (blocks if online/EAC Rocket League is already open)
         broadcastSse("launch-stage", { stage: "verifying_no_eac", message: "Verifying Zero-EAC safety guard..." });
-        const rlLaunch = await launchRocketLeagueOffline({
-          platform,
-          exePath,
-          launchBakkesMod,
-          bakkesModExePath: getRlbotPaths().bakkesExe,
-        });
-
-        broadcastSse("launch-stage", { stage: "starting_rlbot", message: "Starting RLBot v5 Server Core..." });
-        await rlbotController.ensureRunning();
-
-        // Give newly spawned offline RocketLeague.exe time to connect to RLBotServer
-        if (!rlLaunch.alreadyRunning) {
-          broadcastSse("launch-stage", {
-            stage: "waiting_game",
-            message: "Waiting for Offline RocketLeague.exe (-noeac -rlbot) handshake...",
-          });
-          await new Promise((r) => setTimeout(r, 5500));
+        const safety = await inspectProcessSafety();
+        if (!safety.safeToLaunchOffline) {
+          throw new Error(
+            `EAC_BLOCKED: Cannot launch offline while ${safety.blockingProcesses
+              .map((p) => p.name)
+              .join(", ")} is running. Close online Rocket League first.`
+          );
         }
+
+        // Optional non-EAC BakkesMod (only started when Zero-EAC check passed)
+        const bakkesPath = getRlbotPaths().bakkesExe;
+        if (launchBakkesMod && fs.existsSync(bakkesPath)) {
+          const bm = spawn(bakkesPath, [], { detached: true, stdio: "ignore", windowsHide: true });
+          bm.unref();
+          await new Promise((r) => setTimeout(r, 500));
+        }
+
+        const { launcher, launcherArg } = mapPlatformToRlbotLauncher(platform);
+
+        broadcastSse("launch-stage", {
+          stage: "starting_rlbot",
+          message: `Starting RLBot v5 Server Core (${launcher} No-EAC launcher)...`,
+        });
+        await rlbotController.ensureRunning();
 
         if (transport === "rockethost") {
           let targetServer = rocketHostServer;
@@ -316,40 +324,90 @@ export async function startDesktopDaemon() {
             targetServer = best.address;
           }
 
+          // Validate & resolve EVERY bot against THIS server's live /status ready list BEFORE launching RL!
           broadcastSse("launch-stage", {
             stage: "requesting_cloud",
-            message: `Allocating RocketHost Cloud Server (${targetServer}) — 0% local bot CPU...`,
+            message: `Checking live bots on RocketHost (${targetServer})...`,
+          });
+          const liveBots = await fetchRocketHostBots(targetServer);
+          const blueResolved = resolveBotsAgainstLiveList({
+            liveBots,
+            requestedBots: blueBotNames,
+            count: blueBotCount,
+            difficulty,
+            hardSubTier,
+          });
+          const orangeResolved = resolveBotsAgainstLiveList({
+            liveBots,
+            requestedBots: orangeBotNames,
+            count: orangeBotCount,
+            difficulty,
+            hardSubTier,
           });
 
-          const rhostIpPort = await requestRocketHostMatch({
+          // Allocate RocketHost cloud match in parallel while RLBotServer launches Rocket League (Steam/Epic No-EAC)!
+          broadcastSse("launch-stage", {
+            stage: "waiting_game",
+            message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & allocating Cloud Server...`,
+          });
+
+          const rhostPromise = requestRocketHostMatch({
             serverAddress: targetServer,
             mapUpk,
-            blueBots: blueBotNames,
-            orangeBots: orangeBotNames,
+            blueBots: blueResolved.resolved,
+            orangeBots: orangeResolved.resolved,
+          });
+          // Prevent unhandled rejection if FieldInfo times out before rhostPromise settles
+          rhostPromise.catch(() => {});
+
+          const bootstrapToml = buildMatchToml({
+            mapUpk,
+            existingMatchBehavior: "Restart",
+            blueBotConfigPaths: [],
+            orangeBotConfigPaths: [],
+            includeLocalHumanBlue: false,
+            launcher,
+            launcherArg,
           });
 
-          broadcastSse("launch-stage", {
-            stage: "joining_match",
-            message: `Joining RocketHost match at ${rhostIpPort}...`,
+          let allocatedAddress = "";
+          await rlbotController.launchViaRlbotAndRunCommands({
+            tomlContent: bootstrapToml,
+            waitForFieldInfoTimeoutMs: 95_000,
+            onFieldInfo: () => {
+              broadcastSse("launch-stage", {
+                stage: "joining_match",
+                message: "Rocket League ready via RLBot — connecting to RocketHost match...",
+              });
+            },
+            getCommands: async () => {
+              allocatedAddress = await rhostPromise;
+              broadcastSse("launch-stage", {
+                stage: "joining_match",
+                message: `Sending you into RocketHost match (${allocatedAddress})...`,
+              });
+              // Exact command from RLBot/gui/rockethost.go:309
+              return [`start ${allocatedAddress}/?Lan?Password=`];
+            },
           });
-          await rlbotController.sendConsoleCommands([`start ${rhostIpPort}/?Lan?Password=`, "ChangeTeam 0"]);
 
-          broadcastSse("launch-stage", { stage: "in_match", message: "In Offline Match (No-EAC Verified)" });
+          broadcastSse("launch-stage", { stage: "in_match", message: "In Offline Match (RLBot No-EAC Verified)" });
           sendJson(res, 200, {
             ok: true,
             transport: "rockethost",
-            rocketHostAddress: rhostIpPort,
+            rocketHostAddress: allocatedAddress,
             mapUpk,
             mode,
             difficulty,
             hardSubTier,
-            blueBots: blueBotNames,
-            orangeBots: orangeBotNames,
+            blueBots: blueResolved.resolved,
+            orangeBots: orangeResolved.resolved,
+            substitutions: [...blueResolved.substitutions, ...orangeResolved.substitutions],
           });
           return;
         }
 
-        // Private Local P2P Host Mode
+        // Private Local / P2P Host Mode (100% launched via RLBotServer.exe!)
         const installedBots = scanInstalledBots();
         const { rlbotRoot } = getRlbotPaths();
         const tempDir = path.join(rlbotRoot, "tmp");
@@ -363,6 +421,48 @@ export async function startDesktopDaemon() {
           );
         }
 
+        const bluePaths = bluePick.selected.map((b) => prepareBotConfigPath(b, difficulty, tempDir));
+        const orangePaths = orangePick.selected.map((b) => prepareBotConfigPath(b, difficulty, tempDir));
+
+        if (!isSquad) {
+          // Solo Local Match: single direct RLBot StartCommand (RLBotServer launches Steam/Epic No-EAC + bots!)
+          const soloToml = buildMatchToml({
+            mapUpk,
+            existingMatchBehavior: "Restart",
+            blueBotConfigPaths: bluePaths,
+            orangeBotConfigPaths: orangePaths,
+            includeLocalHumanBlue: true,
+            matchLength: "FiveMinutes",
+            launcher,
+            launcherArg,
+          });
+
+          broadcastSse("launch-stage", {
+            stage: "waiting_game",
+            message: `Launching Offline ${mode.toUpperCase()} via RLBot (${launcher}, No-EAC)...`,
+          });
+          await rlbotController.launchViaRlbotAndRunCommands({
+            tomlContent: soloToml,
+            waitForFieldInfoTimeoutMs: 95_000,
+          });
+          rlbotController.deprioritizeBotProcesses().catch(() => {});
+
+          broadcastSse("launch-stage", { stage: "in_match", message: "Offline Match Active (RLBot No-EAC Verified)" });
+          sendJson(res, 200, {
+            ok: true,
+            transport: "p2p",
+            mapUpk,
+            mode,
+            difficulty,
+            hardSubTier,
+            blueBots: bluePick.selected.map((b) => b.name),
+            orangeBots: orangePick.selected.map((b) => b.name),
+            warnings: [...bluePick.warnings, ...orangePick.warnings],
+          });
+          return;
+        }
+
+        // Squad Private P2P Host Mode
         if (activeHostTunnel) activeHostTunnel.close();
         const sessionKey = generateSessionKey();
         activeHostTunnel = new HostUdpTunnel({
@@ -374,15 +474,26 @@ export async function startDesktopDaemon() {
         });
         const tunnelInfo = await activeHostTunnel.start(0);
 
+        const bootstrapToml = buildMatchToml({
+          mapUpk,
+          existingMatchBehavior: "Restart",
+          blueBotConfigPaths: [],
+          orangeBotConfigPaths: [],
+          includeLocalHumanBlue: false,
+          launcher,
+          launcherArg,
+        });
+
         broadcastSse("launch-stage", {
           stage: "opening_lan",
-          message: "Opening offline LAN Listen Server (PlayerCount8 Anti-Despawn)...",
+          message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & opening LAN Listen Server...`,
         });
-        await rlbotController.sendConsoleCommands([buildLanHostCommand(mapUpk)]);
+        await rlbotController.launchViaRlbotAndRunCommands({
+          tomlContent: bootstrapToml,
+          waitForFieldInfoTimeoutMs: 95_000,
+          getCommands: async () => [buildLanHostCommand(mapUpk)],
+        });
         await new Promise((r) => setTimeout(r, 2500));
-
-        const bluePaths = bluePick.selected.map((b) => prepareBotConfigPath(b, difficulty, tempDir));
-        const orangePaths = orangePick.selected.map((b) => prepareBotConfigPath(b, difficulty, tempDir));
 
         const matchToml = buildMatchToml({
           mapUpk,
@@ -390,6 +501,7 @@ export async function startDesktopDaemon() {
           blueBotConfigPaths: bluePaths,
           orangeBotConfigPaths: orangePaths,
           matchLength: "FiveMinutes",
+          launcher: "NoLaunch",
         });
 
         broadcastSse("launch-stage", {
@@ -399,7 +511,7 @@ export async function startDesktopDaemon() {
         await rlbotController.startMatchFromToml(matchToml);
         await rlbotController.sendConsoleCommands(["ChangeTeam 0"]);
 
-        broadcastSse("launch-stage", { stage: "in_match", message: "Private Offline Match Active (No-EAC Verified)" });
+        broadcastSse("launch-stage", { stage: "in_match", message: "Private Offline Match Active (RLBot No-EAC Verified)" });
         sendJson(res, 200, {
           ok: true,
           transport: "p2p",
@@ -419,21 +531,43 @@ export async function startDesktopDaemon() {
 
       if (pathname === "/api/match/join" && req.method === "POST") {
         const body = await readJsonBody(req);
-        const platform = (body.platform || "steam") as PlatformKind;
-        const exePath = String(body.exePath || "");
-        const teamIndex = body.team === "orange" ? 1 : body.team === "spectator" ? -1 : 0;
+        const platform = String(body.platform || "steam").toLowerCase();
+        const mapUpk = String(body.mapUpk || "Stadium_P");
 
         broadcastSse("launch-stage", { stage: "verifying_no_eac", message: "Verifying Zero-EAC offline guard..." });
-        const rlLaunch = await launchRocketLeagueOffline({ platform, exePath });
-        await rlbotController.ensureRunning();
-        if (!rlLaunch.alreadyRunning) {
-          await new Promise((r) => setTimeout(r, 5500));
+        const safety = await inspectProcessSafety();
+        if (!safety.safeToLaunchOffline) {
+          throw new Error(
+            `EAC_BLOCKED: Cannot join offline while ${safety.blockingProcesses
+              .map((p) => p.name)
+              .join(", ")} is running. Close online Rocket League first.`
+          );
         }
 
+        const { launcher, launcherArg } = mapPlatformToRlbotLauncher(platform);
+        await rlbotController.ensureRunning();
+
+        const bootstrapToml = buildMatchToml({
+          mapUpk,
+          existingMatchBehavior: "Restart",
+          blueBotConfigPaths: [],
+          orangeBotConfigPaths: [],
+          includeLocalHumanBlue: false,
+          launcher,
+          launcherArg,
+        });
+
         if (body.transport === "rockethost" && body.rocketHostAddress) {
-          const joinCmd = `open ${body.rocketHostAddress}?Lan?Password=`;
-          const teamCmd = teamIndex === -1 ? "spectate" : `ChangeTeam ${teamIndex}`;
-          await rlbotController.sendConsoleCommands([joinCmd, teamCmd]);
+          broadcastSse("launch-stage", {
+            stage: "waiting_game",
+            message: `Launching Rocket League via RLBot (${launcher}, No-EAC) to join friend's match...`,
+          });
+          await rlbotController.launchViaRlbotAndRunCommands({
+            tomlContent: bootstrapToml,
+            waitForFieldInfoTimeoutMs: 95_000,
+            // Exact command from RLBot/gui/rockethost.go:387
+            getCommands: async () => [`open ${body.rocketHostAddress}?Lan?Password=`],
+          });
           broadcastSse("launch-stage", { stage: "in_match", message: "Joined Friend's RocketHost Match" });
           sendJson(res, 200, { ok: true, joinedAddress: body.rocketHostAddress });
           return;
@@ -457,8 +591,16 @@ export async function startDesktopDaemon() {
         });
         const clientInfo = await activeClientTunnel.start(7777);
         const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, "");
-        const teamCmd = teamIndex === -1 ? "spectate" : `ChangeTeam ${teamIndex}`;
-        await rlbotController.sendConsoleCommands([joinCmd, teamCmd]);
+
+        broadcastSse("launch-stage", {
+          stage: "waiting_game",
+          message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & connecting P2P tunnel...`,
+        });
+        await rlbotController.launchViaRlbotAndRunCommands({
+          tomlContent: bootstrapToml,
+          waitForFieldInfoTimeoutMs: 95_000,
+          getCommands: async () => [joinCmd],
+        });
 
         broadcastSse("launch-stage", { stage: "in_match", message: "Connected via Encrypted Zero-VPN Tunnel" });
         sendJson(res, 200, { ok: true, tunnel: clientInfo });

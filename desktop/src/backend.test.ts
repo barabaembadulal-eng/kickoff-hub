@@ -14,7 +14,9 @@ import {
   encodeConnectionSettings,
   encodeConsoleCommand,
   encodeStartCommand,
+  mapPlatformToRlbotLauncher,
 } from "./rlbotClient.ts";
+import { classifyRHostBot, resolveBotsAgainstLiveList, type RocketHostBot } from "./rockethost.ts";
 import {
   ClientUdpTunnel,
   decryptTunnelFrame,
@@ -176,4 +178,64 @@ test("detectRocketLeagueInstalls runs cleanly on this Windows machine", async ()
   for (const inst of installs) {
     assert.ok(validateNoEacExecutable(inst.exePath).ok);
   }
+});
+
+test("mapPlatformToRlbotLauncher maps Steam, Epic, Heroic, Legendary for RLBot v5 No-EAC launch", () => {
+  assert.deepEqual(mapPlatformToRlbotLauncher("steam"), { launcher: "Steam", launcherArg: "" });
+  assert.deepEqual(mapPlatformToRlbotLauncher("epic"), { launcher: "Epic", launcherArg: "" });
+  assert.deepEqual(mapPlatformToRlbotLauncher("heroic"), { launcher: "Custom", launcherArg: "heroic" });
+  assert.deepEqual(mapPlatformToRlbotLauncher("legendary"), { launcher: "Custom", launcherArg: "legendary" });
+
+  const epicToml = buildMatchToml({
+    mapUpk: "Stadium_P",
+    existingMatchBehavior: "Restart",
+    blueBotConfigPaths: [],
+    orangeBotConfigPaths: [],
+    launcher: "Epic",
+  });
+  assert.ok(epicToml.includes('launcher = "Epic"'));
+
+  const heroicToml = buildMatchToml({
+    mapUpk: "Stadium_P",
+    existingMatchBehavior: "Restart",
+    blueBotConfigPaths: [],
+    orangeBotConfigPaths: [],
+    launcher: "Custom",
+    launcherArg: "heroic",
+  });
+  assert.ok(heroicToml.includes('launcher = "Custom"'));
+  assert.ok(heroicToml.includes('launcher_arg = "heroic"'));
+});
+
+test("resolveBotsAgainstLiveList prevents BOT_NOT_FOUND for stale names like AstraV5, Nexto, RippleV1.1", () => {
+  const sampleLive: RocketHostBot[] = [
+    { name: "Ordis", displayName: "Ordis", family: "", description: "", developer: "", tags: [], ...classifyRHostBot("Ordis", "Ordis") },
+    { name: "Kilobyte", displayName: "Kilobyte", family: "", description: "", developer: "", tags: [], ...classifyRHostBot("Kilobyte", "Kilobyte") },
+    { name: "Astra", displayName: "Astra", family: "", description: "", developer: "", tags: [], ...classifyRHostBot("Astra", "Astra") },
+    { name: "Daizen", displayName: "Daizen", family: "", description: "", developer: "", tags: [], ...classifyRHostBot("Daizen", "Daizen") },
+    { name: "Wisp", displayName: "Wisp v2-124B", family: "", description: "", developer: "", tags: [], ...classifyRHostBot("Wisp", "Wisp v2-124B") },
+    { name: "Vortex", displayName: "Vortex v0", family: "", description: "", developer: "", tags: [], ...classifyRHostBot("Vortex", "Vortex v0") },
+    { name: "RocketLM", displayName: "RocketLM", family: "", description: "", developer: "", tags: [], ...classifyRHostBot("RocketLM", "RocketLM") },
+  ];
+
+  const med = resolveBotsAgainstLiveList({
+    liveBots: sampleLive,
+    requestedBots: ["Necto", "AstraV5", "UnknownBot999"],
+    count: 3,
+    difficulty: "medium",
+    hardSubTier: "gc",
+  });
+  assert.equal(med.resolved.length, 3);
+  assert.equal(med.resolved[0], "Daizen");
+  assert.equal(med.resolved[1], "Astra");
+  assert.ok(sampleLive.some((b) => b.name === med.resolved[2]));
+
+  const ssl = resolveBotsAgainstLiveList({
+    liveBots: sampleLive,
+    requestedBots: ["RippleV1.1", "Fury", "Nexto"],
+    count: 3,
+    difficulty: "hard",
+    hardSubTier: "ssl",
+  });
+  assert.deepEqual(ssl.resolved, ["Vortex", "RocketLM", "Wisp"]);
 });
