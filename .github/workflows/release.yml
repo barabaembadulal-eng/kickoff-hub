@@ -1,15 +1,13 @@
-# Builds the single-file KickoffHub.exe and signs it with Azure Artifact Signing
-# (formerly "Trusted Signing"). A signed exe launches on Windows 11 PCs that have
-# Smart App Control turned on, and doesn't show "Unknown publisher".
+# Builds the single-file KickoffHub.exe and signs it for free through the
+# SignPath Foundation open-source program (https://signpath.org).
 #
-# One-time setup (GitHub repo -> Settings -> Secrets and variables -> Actions):
-#   Secrets:   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
-#   Variables: SIGNING_ENDPOINT        (e.g. https://weu.codesigning.azure.net/)
-#              SIGNING_ACCOUNT_NAME    (your Artifact Signing account)
-#              SIGNING_PROFILE_NAME    (your certificate profile)
+# Until SignPath approves the project, this builds an UNSIGNED exe.
+# After approval, add in GitHub -> Settings -> Secrets and variables -> Actions:
+#   Secret:    SIGNPATH_API_TOKEN
+#   Variables: SIGNPATH_ORGANIZATION_ID, SIGNPATH_PROJECT_SLUG, SIGNPATH_POLICY_SLUG
 # Then push a tag such as v1.0.1 to publish a signed GitHub Release.
 
-name: Signed release
+name: Release
 
 on:
   push:
@@ -18,7 +16,7 @@ on:
 
 permissions:
   contents: write
-  id-token: write
+  actions: read
 
 jobs:
   build-sign:
@@ -42,43 +40,37 @@ jobs:
       - name: Build KickoffHub.exe
         run: npm run build:exe
 
-      - name: Azure login (OIDC)
-        if: ${{ vars.SIGNING_ACCOUNT_NAME != '' }}
-        uses: azure/login@v3
+      - name: Upload unsigned exe
+        id: upload-unsigned
+        uses: actions/upload-artifact@v4
         with:
-          client-id: ${{ secrets.AZURE_CLIENT_ID }}
-          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+          name: KickoffHub-unsigned
+          path: release/KickoffHub.exe
 
-      - name: Sign KickoffHub.exe
-        if: ${{ vars.SIGNING_ACCOUNT_NAME != '' }}
-        uses: azure/artifact-signing-action@v2
+      - name: Sign with SignPath Foundation
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
+        uses: signpath/github-action-submit-signing-request@v3
         with:
-          endpoint: ${{ vars.SIGNING_ENDPOINT }}
-          signing-account-name: ${{ vars.SIGNING_ACCOUNT_NAME }}
-          certificate-profile-name: ${{ vars.SIGNING_PROFILE_NAME }}
-          files-folder: ${{ github.workspace }}\release
-          files-folder-filter: exe
-          file-digest: SHA256
-          timestamp-rfc3161: http://timestamp.acs.microsoft.com
-          timestamp-digest: SHA256
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ vars.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: ${{ vars.SIGNPATH_PROJECT_SLUG }}
+          signing-policy-slug: ${{ vars.SIGNPATH_POLICY_SLUG }}
+          github-artifact-id: ${{ steps.upload-unsigned.outputs.artifact-id }}
+          wait-for-completion: true
+          output-artifact-directory: signed
 
-      - name: Verify signature
-        if: ${{ vars.SIGNING_ACCOUNT_NAME != '' }}
+      - name: Use signed exe
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID != '' }}
         shell: pwsh
         run: |
+          Copy-Item signed\KickoffHub.exe release\KickoffHub.exe -Force
           $sig = Get-AuthenticodeSignature release\KickoffHub.exe
           "Signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
           if ($sig.Status -ne 'Valid') { exit 1 }
 
       - name: Signing status
-        if: ${{ vars.SIGNING_ACCOUNT_NAME == '' }}
-        run: echo "::warning::Signing not configured yet - this KickoffHub.exe is UNSIGNED. Add the Azure Artifact Signing secrets/variables to sign it."
-
-      - uses: actions/upload-artifact@v4
-        with:
-          name: KickoffHub-signed
-          path: release/KickoffHub.exe
+        if: ${{ vars.SIGNPATH_ORGANIZATION_ID == '' }}
+        run: echo "::warning::SignPath not configured yet - this KickoffHub.exe is UNSIGNED."
 
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/')

@@ -11,7 +11,7 @@ A lightweight, native-feeling Windows desktop application for playing **Rocket L
 
 Rebuild it with `npm run build:exe`.
 
-> **Windows 11 Smart App Control:** If Smart App Control is **On** (Windows Security → App & browser control), Windows blocks any **unsigned** `.exe` with "An Application Control policy has blocked this file". To fix that, sign the exe. `.github/workflows/release.yml` builds `KickoffHub.exe` and signs it with **Azure Artifact Signing** (formerly Trusted Signing) whenever you push a `v*` tag. Free alternative for open-source repos: SignPath Foundation. On PCs with Smart App Control off, an unsigned build only shows SmartScreen's "More info → Run anyway" the first time.
+> **Windows 11 Smart App Control:** If Smart App Control is **On** (Windows Security → App & browser control), Windows blocks any **unsigned** `.exe` with "An Application Control policy has blocked this file". Download the **signed** `KickoffHub.exe` from this repo's GitHub Releases instead (see the code signing policy below). On PCs with Smart App Control off, an unsigned build only shows SmartScreen's "More info → Run anyway" the first time.
 
 ### First-Time Setup (~5 Seconds for Friends!)
 1. Click **Finish Setup** in the top bar.
@@ -43,3 +43,27 @@ Rebuild it with `npm run build:exe`.
 - `npm test` — Run all backend, No-EAC Guard, RLBot v5 FlatBuffers, Encrypted P2P Tunnel, and Friends/Voting Signaling tests.
 - `npm run desktop:start` — Run the desktop controller daemon directly.
 - `src-tauri/` — Tauri v2 packaging scaffold ready for CI code-signed `.exe`/`.msi` installer releases.
+
+## Code signing policy
+
+Free code signing provided by [SignPath.io](https://about.signpath.io), certificate by [SignPath Foundation](https://signpath.org).
+
+- **Committers and reviewers:** [barabaembadulal-eng](https://github.com/barabaembadulal-eng)
+- **Approvers:** [barabaembadulal-eng](https://github.com/barabaembadulal-eng)
+
+Every signed `KickoffHub.exe` is built from this public repository by GitHub Actions ([`release.yml`](.github/workflows/release.yml)) on GitHub-hosted runners. Each signing request is approved by hand.
+
+## Privacy policy
+
+Kickoff Hub doesn't collect analytics or telemetry. It only connects to these services, and only for the features you use:
+
+- **Friends & squad voting:** your chosen display name, friend code, online status, squad and votes are sent to the Kickoff Hub signaling server (`kickoff-hub.charlofg.workers.dev`, Cloudflare Workers) so your friends can see you.
+- **Private P2P play:** game traffic goes directly between you and your friends' PCs over an encrypted tunnel, falling back to the signaling server as a relay.
+- **Cloud bots (RocketHost):** when you choose cloud bots, the app asks `serverlist.jetfox.ovh` for a server list and a match.
+- **Setup downloads:** RLBot, bots and BakkesMod are downloaded from their official GitHub/project pages when you click Install.
+
+Nothing else is transmitted. Rocket League runs only in offline/LAN mode (`-noeac -rlbot`); the app never starts Easy Anti-Cheat or online matchmaking.
+
+## License
+
+[MIT](LICENSE). Kickoff Hub is an unofficial fan project and is not affiliated with Psyonix, Epic Games or the RLBot project.
