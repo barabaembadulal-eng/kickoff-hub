@@ -1,0 +1,80 @@
+# Builds the single-file KickoffHub.exe and signs it with Azure Artifact Signing
+# (formerly "Trusted Signing"). A signed exe launches on Windows 11 PCs that have
+# Smart App Control turned on, and doesn't show "Unknown publisher".
+#
+# One-time setup (GitHub repo -> Settings -> Secrets and variables -> Actions):
+#   Secrets:   AZURE_CLIENT_ID, AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID
+#   Variables: SIGNING_ENDPOINT        (e.g. https://weu.codesigning.azure.net/)
+#              SIGNING_ACCOUNT_NAME    (your Artifact Signing account)
+#              SIGNING_PROFILE_NAME    (your certificate profile)
+# Then push a tag such as v1.0.1 to publish a signed GitHub Release.
+
+name: Signed release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  id-token: write
+
+jobs:
+  build-sign:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Install Rust GNU toolchain
+        run: rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Test
+        run: npm test
+
+      - name: Build KickoffHub.exe
+        run: npm run build:exe
+
+      - name: Azure login (OIDC)
+        uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+
+      - name: Sign KickoffHub.exe
+        uses: azure/artifact-signing-action@v2
+        with:
+          endpoint: ${{ vars.SIGNING_ENDPOINT }}
+          signing-account-name: ${{ vars.SIGNING_ACCOUNT_NAME }}
+          certificate-profile-name: ${{ vars.SIGNING_PROFILE_NAME }}
+          files-folder: ${{ github.workspace }}\release
+          files-folder-filter: exe
+          file-digest: SHA256
+          timestamp-rfc3161: http://timestamp.acs.microsoft.com
+          timestamp-digest: SHA256
+
+      - name: Verify signature
+        shell: pwsh
+        run: |
+          $sig = Get-AuthenticodeSignature release\KickoffHub.exe
+          "Signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
+          if ($sig.Status -ne 'Valid') { exit 1 }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: KickoffHub-signed
+          path: release/KickoffHub.exe
+
+      - name: Publish GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release/KickoffHub.exe

@@ -1,0 +1,43 @@
+{
+  "name": "kickoff-hub",
+  "private": true,
+  "version": "1.0.0",
+  "description": "Ultra-lightweight native Windows Rocket League Offline Training & RLBot Multiplayer Hub",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc -b && vite build",
+    "preview": "vite preview",
+    "tauri": "tauri",
+    "tauri:dev": "tauri dev",
+    "tauri:build": "tauri build",
+    "server:dev": "node --experimental-strip-types server/src/index.ts",
+    "server:test": "node --experimental-strip-types --test server/src/server.test.ts",
+    "desktop:start": "node --experimental-strip-types desktop/src/daemon.ts",
+    "build:exe": "npm run build && node scripts/build-exe.mjs",
+    "build:portable": "npm run build && node scripts/build-portable.mjs",
+    "test": "node --experimental-strip-types --test desktop/src/backend.test.ts server/src/server.test.ts"
+  },
+  "dependencies": {
+    "@tauri-apps/api": "^2.9.0",
+    "clsx": "^2.1.1",
+    "flatbuffers": "^25.9.23",
+    "lucide-react": "^0.511.0",
+    "sonner": "^2.0.5",
+    "tailwind-merge": "^3.3.0",
+    "zustand": "^5.0.5"
+  },
+  "devDependencies": {
+    "@tailwindcss/vite": "^4.1.8",
+    "@tauri-apps/cli": "^2.9.0",
+    "@types/react": "^19.1.6",
+    "@types/react-dom": "^19.1.5",
+    "@types/ws": "^8.18.1",
+    "@vitejs/plugin-react": "^4.5.2",
+    "resedit": "^3.1.1",
+    "tailwindcss": "^4.1.8",
+    "typescript": "^5.8.3",
+    "vite": "^6.3.5",
+    "ws": "^8.18.2"
+  }
+}

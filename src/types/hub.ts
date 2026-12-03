@@ -1,0 +1,174 @@
+export type HubTab = "home" | "play" | "pitch" | "vault" | "settings";
+export type GameMode = "1v1" | "2v2" | "3v3";
+export type DifficultyTier = "easy" | "medium" | "hard";
+export type HardSubTier = "gc" | "ssl";
+export type TransportMode = "rockethost" | "p2p";
+export type TeamSlot = "blue" | "orange" | "spectator";
+export type PresenceStatus = "offline" | "online_hub" | "in_lobby" | "voting" | "in_match";
+
+export interface DetectedInstall {
+  platform: "steam" | "epic" | "custom";
+  exePath: string;
+  installDir: string;
+  hasEacSibling: boolean;
+}
+
+export interface ProcessSafetyReport {
+  safeToLaunchOffline: boolean;
+  eacRunning: boolean;
+  onlineRlRunning: boolean;
+  offlineRlbotRunning: boolean;
+  blockingProcesses: Array<{ pid: number; name: string; reason: string }>;
+  offlinePid: number | null;
+}
+
+export interface ComponentStatus {
+  id: "rlbot_server" | "pytorch_archive" | "botpack" | "bakkesmod";
+  name: string;
+  installed: boolean;
+  version: string | null;
+  installPath: string;
+  sizeHintMb: number;
+  requiredFor: "all" | "local_host" | "optional";
+  description: string;
+}
+
+export interface ProvisioningSnapshot {
+  rlbotRoot: string;
+  fastJoinReady: boolean;
+  localHostReady: boolean;
+  bakkesModReady: boolean;
+  components: ComponentStatus[];
+}
+
+export interface ProvisionProgressEvent {
+  componentId: ComponentStatus["id"];
+  stage: "fetching_release" | "downloading" | "verifying" | "extracting" | "complete" | "error";
+  percent: number;
+  message: string;
+  bytesDone?: number;
+  bytesTotal?: number;
+}
+
+export interface HardwareAdvice {
+  cpuModel: string;
+  logicalCores: number;
+  totalRamGb: number;
+  local3v3Tier: "optimal" | "moderate" | "recommend_cloud";
+  processMemoryMb: number;
+  recommendedEngine: TransportMode;
+  note: string;
+}
+
+export interface DiscoveredBot {
+  id: string;
+  name: string;
+  agentId: string;
+  configPath: string;
+  developer: string;
+  description: string;
+  funFact: string;
+  language: string;
+  tags: string[];
+  hivemind: boolean;
+  tier: DifficultyTier;
+  subTier: "diamond" | "champ" | "gc" | "ssl";
+  cpuCost: "low" | "medium" | "high";
+  requiresFiveMinMatch: boolean;
+  source: "local" | "rockethost";
+}
+
+export interface RocketHostServer {
+  ip: string;
+  port: string;
+  location: string;
+  domain: string;
+  address: string;
+  latencyMs: number | null;
+  online: boolean;
+}
+
+export interface RocketHostBot {
+  name: string;
+  displayName: string;
+  family: string;
+  description: string;
+  developer: string;
+  tags: string[];
+  tier: DifficultyTier;
+  subTier: "diamond" | "champ" | "gc" | "ssl";
+}
+
+export interface UserProfile {
+  userId: string;
+  displayName: string;
+  friendCode: string;
+  discordHandle?: string;
+  avatarColor: string;
+}
+
+export interface FriendView {
+  userId: string;
+  displayName: string;
+  friendCode: string;
+  discordHandle?: string;
+  avatarColor: string;
+  status: PresenceStatus;
+  squadId: string | null;
+  inviteCode: string | null;
+  squadSize: number;
+  activitySummary: string;
+}
+
+export interface SquadVote {
+  mode: GameMode;
+  difficulty: DifficultyTier;
+  hardSubTier: HardSubTier;
+  arena: string;
+  transport: TransportMode;
+}
+
+export interface SquadMember {
+  userId: string;
+  displayName: string;
+  friendCode: string;
+  avatarColor: string;
+  ready: boolean;
+  team: TeamSlot;
+  vote?: SquadVote;
+}
+
+export interface SquadState {
+  squadId: string;
+  inviteCode: string;
+  hostUserId: string;
+  status: "lobby" | "voting" | "launching" | "in_match";
+  tieBreakMode: "random" | "host";
+  members: SquadMember[];
+  tally: {
+    mode: GameMode;
+    difficulty: DifficultyTier;
+    hardSubTier: HardSubTier;
+    arena: string;
+    transport: TransportMode;
+    wasTieBreak: boolean;
+    modeCounts: Record<GameMode, number>;
+    difficultyCounts: Record<DifficultyTier, number>;
+  };
+  lockedResult: {
+    mode: GameMode;
+    difficulty: DifficultyTier;
+    hardSubTier: HardSubTier;
+    arena: string;
+    transport: TransportMode;
+    wasTieBreak: boolean;
+  } | null;
+}
+
+export interface IncomingInvite {
+  fromUserId: string;
+  fromDisplayName: string;
+  squadId: string;
+  inviteCode: string;
+  memberCount: number;
+}

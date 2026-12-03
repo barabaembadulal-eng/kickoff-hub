@@ -1,0 +1,17 @@
+node_modules/
+dist/
+release/
+launcher/.stage/
+launcher/payload.zip
+launcher/build_id.txt
+launcher/*.exe
+src-tauri/target/
+src-tauri/gen/
+*.tsbuildinfo
+.wrangler/
+.env
+.env.*
+.dev.vars
+*.pfx
+*.pem
+*.key

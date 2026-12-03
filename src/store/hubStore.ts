@@ -1,0 +1,721 @@
+import { create } from "zustand";
+import { toast } from "sonner";
+import { desktopApi, getDaemonBaseUrl, type DaemonStatusResponse } from "../lib/api";
+import { computeMatchLineup } from "../lib/catalog";
+import type {
+  ComponentStatus,
+  DetectedInstall,
+  DifficultyTier,
+  DiscoveredBot,
+  FriendView,
+  GameMode,
+  HardSubTier,
+  HardwareAdvice,
+  HubTab,
+  IncomingInvite,
+  ProcessSafetyReport,
+  ProvisioningSnapshot,
+  ProvisionProgressEvent,
+  RocketHostBot,
+  RocketHostServer,
+  SquadState,
+  TeamSlot,
+  TransportMode,
+  UserProfile,
+} from "../types/hub";
+
+function loadLocalPref<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(`kickoffhub:${key}`);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function saveLocalPref(key: string, val: unknown) {
+  try {
+    localStorage.setItem(`kickoffhub:${key}`, JSON.stringify(val));
+  } catch {
+    // ignore storage errors
+  }
+}
+
+let signalingWs: WebSocket | null = null;
+let sseSource: EventSource | null = null;
+
+interface HubStore {
+  activeTab: HubTab;
+  setActiveTab: (tab: HubTab) => void;
+  friendsDrawerOpen: boolean;
+  setFriendsDrawerOpen: (open: boolean) => void;
+  setupModalOpen: boolean;
+  setSetupModalOpen: (open: boolean) => void;
+  eacModalOpen: boolean;
+  setEacModalOpen: (open: boolean) => void;
+
+  // Performance & Game Mode
+  lowPowerMode: boolean;
+  autoLowPowerInMatch: boolean;
+  setLowPowerMode: (v: boolean) => void;
+  setAutoLowPowerInMatch: (v: boolean) => void;
+
+  // Input mode (keyboard vs controller)
+  inputMode: "keyboard" | "xbox" | "dualsense";
+  setInputMode: (mode: "keyboard" | "xbox" | "dualsense") => void;
+
+  // Desktop Daemon & No-EAC State
+  daemonConnected: boolean;
+  installs: DetectedInstall[];
+  selectedExePath: string;
+  selectedPlatform: "steam" | "epic" | "custom";
+  setSelectedInstall: (platform: "steam" | "epic" | "custom", exePath: string) => void;
+  useBakkesModOffline: boolean;
+  setUseBakkesModOffline: (v: boolean) => void;
+  safety: ProcessSafetyReport;
+  provisioning: ProvisioningSnapshot | null;
+  provisionProgress: Partial<Record<ComponentStatus["id"], ProvisionProgressEvent>>;
+  hardware: HardwareAdvice | null;
+  rlbotServerRunning: boolean;
+
+  // Bots & RocketHost
+  localBots: DiscoveredBot[];
+  rocketHostServers: RocketHostServer[];
+  selectedRocketHostServer: string;
+  setSelectedRocketHostServer: (addr: string) => void;
+  rocketHostBots: RocketHostBot[];
+  loadingCloud: boolean;
+
+  // User, Friends & Signaling
+  signalingUrl: string;
+  setSignalingUrl: (url: string) => void;
+  signalingConnected: boolean;
+  displayName: string;
+  setDisplayName: (name: string) => void;
+  profile: UserProfile | null;
+  friends: FriendView[];
+  squad: SquadState | null;
+  incomingInvite: IncomingInvite | null;
+  dismissInvite: () => void;
+
+  // Match Config & Local Vote Choices (works both Solo and in Squad!)
+  selectedMode: GameMode;
+  selectedDifficulty: DifficultyTier;
+  selectedHardSubTier: HardSubTier;
+  selectedArena: string;
+  selectedTransport: TransportMode;
+  fillTeammateBots: boolean;
+  customBlueBots: string[];
+  customOrangeBots: string[];
+  setMatchConfig: (patch: {
+    mode?: GameMode;
+    difficulty?: DifficultyTier;
+    hardSubTier?: HardSubTier;
+    arena?: string;
+    transport?: TransportMode;
+    fillTeammateBots?: boolean;
+    customBlueBots?: string[];
+    customOrangeBots?: string[];
+  }) => void;
+
+  // Launch Lifecycle
+  launchStage: string;
+  launchMessage: string;
+  launching: boolean;
+  inOfflineMatch: boolean;
+  activeMatchInfo: Record<string, any> | null;
+
+  // Actions
+  bootstrap: () => Promise<void>;
+  refreshStatus: () => Promise<void>;
+  refreshCloudServers: () => Promise<void>;
+  installDep: (id: ComponentStatus["id"]) => Promise<void>;
+  closeOnlineRl: () => Promise<void>;
+  connectSignaling: (urlOverride?: string) => void;
+  addFriendByCode: (code: string) => void;
+  createSquad: () => void;
+  joinSquad: (codeOrId: string) => void;
+  leaveSquad: () => void;
+  inviteFriend: (targetUserId: string) => void;
+  castSquadVote: () => void;
+  toggleReady: () => void;
+  setMemberTeam: (team: TeamSlot, targetUserId?: string) => void;
+  lockSquadVote: () => void;
+  launchOfflineMatch: () => Promise<void>;
+  stopOfflineMatch: () => Promise<void>;
+}
+
+const DEFAULT_SAFETY: ProcessSafetyReport = {
+  safeToLaunchOffline: true,
+  eacRunning: false,
+  onlineRlRunning: false,
+  offlineRlbotRunning: false,
+  blockingProcesses: [],
+  offlinePid: null,
+};
+
+function getOrCreateUserId(): string {
+  const existing = loadLocalPref<string>("userId", "");
+  if (existing) return existing;
+  const fresh =
+    typeof crypto !== "undefined" && crypto.randomUUID
+      ? crypto.randomUUID()
+      : `pilot-${Math.random().toString(36).slice(2, 10)}`;
+  saveLocalPref("userId", fresh);
+  return fresh;
+}
+
+export const useHubStore = create<HubStore>((set, get) => ({
+  activeTab: "home",
+  setActiveTab: (activeTab) => set({ activeTab }),
+  friendsDrawerOpen: false,
+  setFriendsDrawerOpen: (friendsDrawerOpen) => set({ friendsDrawerOpen }),
+  setupModalOpen: false,
+  setSetupModalOpen: (setupModalOpen) => set({ setupModalOpen }),
+  eacModalOpen: false,
+  setEacModalOpen: (eacModalOpen) => set({ eacModalOpen }),
+
+  lowPowerMode: false,
+  autoLowPowerInMatch: loadLocalPref("autoLowPower", true),
+  setLowPowerMode: (v) => {
+    document.documentElement.dataset.lowPower = v ? "true" : "false";
+    set({ lowPowerMode: v });
+  },
+  setAutoLowPowerInMatch: (v) => {
+    saveLocalPref("autoLowPower", v);
+    set({ autoLowPowerInMatch: v });
+  },
+
+  inputMode: "keyboard",
+  setInputMode: (inputMode) => set({ inputMode }),
+
+  daemonConnected: false,
+  installs: [],
+  selectedExePath: loadLocalPref("selectedExePath", ""),
+  selectedPlatform: loadLocalPref("selectedPlatform", "steam"),
+  setSelectedInstall: (platform, exePath) => {
+    saveLocalPref("selectedPlatform", platform);
+    saveLocalPref("selectedExePath", exePath);
+    set({ selectedPlatform: platform, selectedExePath: exePath });
+  },
+  useBakkesModOffline: loadLocalPref("useBakkesModOffline", false),
+  setUseBakkesModOffline: (v) => {
+    saveLocalPref("useBakkesModOffline", v);
+    set({ useBakkesModOffline: v });
+  },
+  safety: DEFAULT_SAFETY,
+  provisioning: null,
+  provisionProgress: {},
+  hardware: null,
+  rlbotServerRunning: false,
+
+  localBots: [],
+  rocketHostServers: [],
+  selectedRocketHostServer: "",
+  setSelectedRocketHostServer: (addr) => {
+    set({ selectedRocketHostServer: addr });
+    desktopApi
+      .getRocketHostBots(addr)
+      .then((res) => set({ rocketHostBots: res.bots }))
+      .catch(() => {});
+  },
+  rocketHostBots: [],
+  loadingCloud: false,
+
+  signalingUrl: (() => {
+    const saved = loadLocalPref("signalingUrl", "");
+    if (!saved || saved === "ws://127.0.0.1:8787/ws") {
+      return "wss://kickoff-hub.charlofg.workers.dev/ws";
+    }
+    return saved;
+  })(),
+  setSignalingUrl: (url) => {
+    saveLocalPref("signalingUrl", url);
+    set({ signalingUrl: url });
+    get().connectSignaling(url);
+  },
+  signalingConnected: false,
+  displayName: loadLocalPref("displayName", "Pilot"),
+  setDisplayName: (name) => {
+    const clean = name.trim().slice(0, 24) || "Pilot";
+    saveLocalPref("displayName", clean);
+    set({ displayName: clean });
+    if (signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+      signalingWs.send(
+        JSON.stringify({
+          type: "AUTH",
+          userId: getOrCreateUserId(),
+          displayName: clean,
+        })
+      );
+    }
+  },
+  profile: null,
+  friends: [],
+  squad: null,
+  incomingInvite: null,
+  dismissInvite: () => set({ incomingInvite: null }),
+
+  selectedMode: "3v3",
+  selectedDifficulty: "medium",
+  selectedHardSubTier: "gc",
+  selectedArena: "Stadium_P",
+  selectedTransport: "rockethost",
+  fillTeammateBots: true,
+  customBlueBots: [],
+  customOrangeBots: [],
+  setMatchConfig: (patch) => {
+    set((s) => ({
+      selectedMode: patch.mode ?? s.selectedMode,
+      selectedDifficulty: patch.difficulty ?? s.selectedDifficulty,
+      selectedHardSubTier: patch.hardSubTier ?? s.selectedHardSubTier,
+      selectedArena: patch.arena ?? s.selectedArena,
+      selectedTransport: patch.transport ?? s.selectedTransport,
+      fillTeammateBots: patch.fillTeammateBots ?? s.fillTeammateBots,
+      customBlueBots: patch.customBlueBots ?? (patch.difficulty || patch.mode ? [] : s.customBlueBots),
+      customOrangeBots: patch.customOrangeBots ?? (patch.difficulty || patch.mode ? [] : s.customOrangeBots),
+    }));
+  },
+
+  launchStage: "idle",
+  launchMessage: "",
+  launching: false,
+  inOfflineMatch: false,
+  activeMatchInfo: null,
+
+  bootstrap: async () => {
+    await get().refreshStatus();
+    get().refreshCloudServers();
+    get().connectSignaling();
+
+    if (!sseSource && typeof EventSource !== "undefined") {
+      try {
+        sseSource = new EventSource(`${getDaemonBaseUrl()}/api/events`);
+        sseSource.addEventListener("provision-progress", (e) => {
+          const evt = JSON.parse((e as MessageEvent).data) as ProvisionProgressEvent;
+          set((s) => ({
+            provisionProgress: { ...s.provisionProgress, [evt.componentId]: evt },
+          }));
+        });
+        sseSource.addEventListener("launch-stage", (e) => {
+          const data = JSON.parse((e as MessageEvent).data) as { stage: string; message: string };
+          const isMatch = data.stage === "in_match";
+          set({
+            launchStage: data.stage,
+            launchMessage: data.message,
+            inOfflineMatch: isMatch,
+            launching: !["idle", "in_match"].includes(data.stage),
+          });
+          if (isMatch && get().autoLowPowerInMatch) {
+            get().setLowPowerMode(true);
+          } else if (data.stage === "idle" && get().autoLowPowerInMatch) {
+            get().setLowPowerMode(false);
+          }
+        });
+        sseSource.addEventListener("tunnel-relay-out", (e) => {
+          const data = JSON.parse((e as MessageEvent).data) as {
+            targetUserId: string;
+            payloadB64: string;
+          };
+          if (signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+            signalingWs.send(
+              JSON.stringify({
+                type: "RELAY_PACKET",
+                targetUserId: data.targetUserId,
+                payloadB64: data.payloadB64,
+              })
+            );
+          }
+        });
+      } catch {
+        // SSE optional in static preview
+      }
+    }
+  },
+
+  refreshStatus: async () => {
+    try {
+      const st: DaemonStatusResponse = await desktopApi.getStatus();
+      const currentExe = get().selectedExePath;
+      const firstInstall = st.installs[0];
+      const resolvedExe = currentExe || firstInstall?.exePath || "";
+      const resolvedPlatform = currentExe ? get().selectedPlatform : firstInstall?.platform || "steam";
+
+      set({
+        daemonConnected: true,
+        installs: st.installs,
+        selectedExePath: resolvedExe,
+        selectedPlatform: resolvedPlatform,
+        safety: st.safety,
+        provisioning: st.provisioning,
+        hardware: st.hardware,
+        rlbotServerRunning: st.rlbotServerRunning,
+      });
+
+      if (st.safety.offlineRlbotRunning && get().autoLowPowerInMatch) {
+        get().setLowPowerMode(true);
+      }
+
+      if (!st.safety.safeToLaunchOffline) {
+        set({ eacModalOpen: true });
+      }
+
+      if (st.localBotCount > 0) {
+        const botsRes = await desktopApi.getLocalBots();
+        set({ localBots: botsRes.bots });
+      }
+    } catch {
+      set({ daemonConnected: false });
+    }
+  },
+
+  refreshCloudServers: async () => {
+    set({ loadingCloud: true });
+    try {
+      const { servers } = await desktopApi.getRocketHostServers();
+      const best = servers.find((s) => s.online) || servers[0];
+      set({
+        rocketHostServers: servers,
+        selectedRocketHostServer: best?.address || "",
+      });
+      if (best?.address) {
+        const { bots } = await desktopApi.getRocketHostBots(best.address);
+        set({ rocketHostBots: bots });
+      }
+    } catch {
+      // Cloud optional if offline
+    } finally {
+      set({ loadingCloud: false });
+    }
+  },
+
+  installDep: async (id) => {
+    try {
+      const res = await desktopApi.installComponent(id);
+      set({ provisioning: res.provisioning });
+      toast.success("Installed & SHA-256 verified.");
+      await get().refreshStatus();
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Installation failed");
+    }
+  },
+
+  closeOnlineRl: async () => {
+    try {
+      const res = await desktopApi.closeOnlineRocketLeague();
+      set({ safety: res.safety, eacModalOpen: !res.safety.safeToLaunchOffline });
+      if (res.safety.safeToLaunchOffline) {
+        toast.success("Online EAC Rocket League closed. Safe for offline RLBot launch.");
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to close online Rocket League");
+    }
+  },
+
+  connectSignaling: (urlOverride) => {
+    const url = urlOverride || get().signalingUrl;
+    if (signalingWs) {
+      try {
+        signalingWs.close();
+      } catch {
+        // ignore
+      }
+    }
+
+    try {
+      const ws = new WebSocket(url);
+      signalingWs = ws;
+
+      ws.addEventListener("open", () => {
+        set({ signalingConnected: true });
+        ws.send(
+          JSON.stringify({
+            type: "AUTH",
+            userId: getOrCreateUserId(),
+            displayName: get().displayName,
+          })
+        );
+      });
+
+      ws.addEventListener("message", async (ev) => {
+        const msg = JSON.parse(String(ev.data)) as Record<string, any>;
+        switch (msg.type) {
+          case "AUTH_OK":
+            set({
+              profile: msg.profile,
+              friends: msg.friends || [],
+              squad: msg.squad || null,
+            });
+            break;
+          case "FRIENDS_SYNC":
+            set({ friends: msg.friends || [] });
+            break;
+          case "FRIEND_ADDED":
+            toast.success(`Added ${msg.friend.displayName} (${msg.friend.friendCode})`);
+            break;
+          case "SQUAD_UPDATE":
+            set({ squad: msg.squad || null });
+            if (msg.squad?.tally) {
+              const t = msg.squad.tally;
+              set({
+                selectedMode: t.mode,
+                selectedDifficulty: t.difficulty,
+                selectedHardSubTier: t.hardSubTier,
+                selectedArena: t.arena,
+                selectedTransport: t.transport,
+              });
+            }
+            break;
+          case "SQUAD_INVITE":
+            set({ incomingInvite: msg as IncomingInvite });
+            toast(`${msg.fromDisplayName} invited you to a squad (${msg.inviteCode})`, {
+              action: {
+                label: "Join",
+                onClick: () => get().joinSquad(msg.inviteCode),
+              },
+            });
+            break;
+          case "MATCH_READY": {
+            const match = msg.match;
+            const meId = get().profile?.userId || "";
+            const myTeam = match.teamAssignments?.[meId] || "blue";
+            toast.info("Host launched offline match — auto-joining in No-EAC mode...");
+            try {
+              await desktopApi.joinMatch({
+                platform: get().selectedPlatform,
+                exePath: get().selectedExePath,
+                transport: match.transport,
+                rocketHostAddress: match.rocketHostAddress,
+                hostPublicUdp: match.hostPublicUdp,
+                sessionKeyB64: match.sessionKeyB64,
+                peerId: meId,
+                hostUserId: get().squad?.hostUserId || "",
+                team: myTeam,
+              });
+              set({ inOfflineMatch: true, activeMatchInfo: match });
+            } catch (err) {
+              toast.error(err instanceof Error ? err.message : "Auto-join failed");
+            }
+            break;
+          }
+          case "RELAY_PACKET":
+            desktopApi.sendRelayIn(msg.payloadB64).catch(() => {});
+            break;
+          case "ERROR":
+            toast.error(msg.message || "Signaling error");
+            break;
+        }
+      });
+
+      ws.addEventListener("close", () => {
+        set({ signalingConnected: false });
+      });
+    } catch {
+      set({ signalingConnected: false });
+    }
+  },
+
+  addFriendByCode: (code) => {
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      toast.error("Signaling server offline.");
+      return;
+    }
+    signalingWs.send(JSON.stringify({ type: "ADD_FRIEND", friendCode: code.trim() }));
+  },
+
+  createSquad: () => {
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      toast.error("Connect to Friends Server first.");
+      return;
+    }
+    signalingWs.send(JSON.stringify({ type: "CREATE_SQUAD" }));
+    toast.success("Squad created! Invite friends or share your KICK code.");
+  },
+
+  joinSquad: (codeOrId) => {
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      toast.error("Connect to Friends Server first.");
+      return;
+    }
+    signalingWs.send(JSON.stringify({ type: "JOIN_SQUAD", inviteCode: codeOrId.trim() }));
+    set({ incomingInvite: null });
+  },
+
+  leaveSquad: () => {
+    if (signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+      signalingWs.send(JSON.stringify({ type: "LEAVE_SQUAD" }));
+    }
+    set({ squad: null });
+  },
+
+  inviteFriend: (targetUserId) => {
+    if (!get().squad) {
+      get().createSquad();
+      setTimeout(() => {
+        signalingWs?.send(JSON.stringify({ type: "INVITE_FRIEND", targetUserId }));
+      }, 250);
+      return;
+    }
+    signalingWs?.send(JSON.stringify({ type: "INVITE_FRIEND", targetUserId }));
+    toast.success("Squad invite sent!");
+  },
+
+  castSquadVote: () => {
+    const s = get();
+    if (s.squad && signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+      signalingWs.send(
+        JSON.stringify({
+          type: "CAST_VOTE",
+          mode: s.selectedMode,
+          difficulty: s.selectedDifficulty,
+          hardSubTier: s.selectedHardSubTier,
+          arena: s.selectedArena,
+          transport: s.selectedTransport,
+        })
+      );
+      toast.success(
+        `Vote cast: ${s.selectedMode.toUpperCase()} • ${s.selectedDifficulty.toUpperCase()}`
+      );
+    } else {
+      toast.success(
+        `Match locked: ${s.selectedMode.toUpperCase()} • ${s.selectedDifficulty.toUpperCase()}`
+      );
+    }
+  },
+
+  toggleReady: () => {
+    signalingWs?.send(JSON.stringify({ type: "TOGGLE_READY" }));
+  },
+
+  setMemberTeam: (team, targetUserId) => {
+    signalingWs?.send(JSON.stringify({ type: "SET_TEAM", team, targetUserId }));
+  },
+
+  lockSquadVote: () => {
+    signalingWs?.send(JSON.stringify({ type: "LOCK_VOTE" }));
+  },
+
+  launchOfflineMatch: async () => {
+    const s = get();
+    await s.refreshStatus();
+
+    const latestSafety = get().safety;
+    if (!latestSafety.safeToLaunchOffline) {
+      set({ eacModalOpen: true });
+      return;
+    }
+
+    if (!get().provisioning?.fastJoinReady) {
+      set({ setupModalOpen: true });
+      toast.info("Install RLBot v5 Server Core (~5.6 MB) first — takes ~5 seconds.");
+      return;
+    }
+
+    if (!get().selectedExePath) {
+      set({ activeTab: "settings" });
+      toast.error("Select your RocketLeague.exe path in Settings first.");
+      return;
+    }
+
+    if (s.selectedTransport === "p2p" && !get().provisioning?.localHostReady) {
+      set({ setupModalOpen: true });
+      toast.info(
+        "Private P2P hosting requires the local Botpack, OR switch to RocketHost Cloud for 0 MB download & 0% CPU!"
+      );
+      return;
+    }
+
+    const humans = s.squad
+      ? s.squad.members.map((m) => ({
+          userId: m.userId,
+          displayName: m.displayName,
+          avatarColor: m.avatarColor,
+          team: m.team,
+        }))
+      : [
+          {
+            userId: s.profile?.userId || "local",
+            displayName: s.displayName,
+            avatarColor: "#38BDF8",
+            team: "blue" as TeamSlot,
+          },
+        ];
+
+    const lineup = computeMatchLineup({
+      mode: s.selectedMode,
+      difficulty: s.selectedDifficulty,
+      hardSubTier: s.selectedHardSubTier,
+      transport: s.selectedTransport,
+      humans,
+      fillTeammateBots: s.fillTeammateBots,
+      customBlueBots: s.customBlueBots.length ? s.customBlueBots : undefined,
+      customOrangeBots: s.customOrangeBots.length ? s.customOrangeBots : undefined,
+    });
+
+    set({ launching: true, launchStage: "verifying_no_eac", launchMessage: "Verifying Zero-EAC offline guard..." });
+
+    try {
+      const result = await desktopApi.launchMatch({
+        platform: s.selectedPlatform,
+        exePath: s.selectedExePath,
+        transport: s.selectedTransport,
+        mapUpk: s.selectedArena,
+        mode: s.selectedMode,
+        difficulty: s.selectedDifficulty,
+        hardSubTier: s.selectedHardSubTier,
+        blueBots: lineup.blueBots,
+        orangeBots: lineup.orangeBots,
+        blueBotCount: lineup.blueBots.length,
+        orangeBotCount: lineup.orangeBots.length,
+        rocketHostServer: s.selectedRocketHostServer,
+        launchBakkesMod: s.useBakkesModOffline,
+      });
+
+      set({ inOfflineMatch: true, launching: false, activeMatchInfo: result });
+      if (s.autoLowPowerInMatch) {
+        get().setLowPowerMode(true);
+      }
+
+      // Broadcast MATCH_READY to squad friends so they auto-join in No-EAC mode!
+      if (s.squad && s.squad.hostUserId === s.profile?.userId && signalingWs?.readyState === WebSocket.OPEN) {
+        const teamAssignments: Record<string, TeamSlot> = {};
+        for (const m of s.squad.members) {
+          teamAssignments[m.userId] = m.team;
+        }
+        signalingWs.send(
+          JSON.stringify({
+            type: "PUBLISH_HOST_MATCH",
+            match: {
+              ...result,
+              teamAssignments,
+            },
+          })
+        );
+      }
+
+      toast.success(`Launched Offline ${s.selectedMode.toUpperCase()} (${lineup.summaryLabel}) — Zero EAC!`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to launch offline match";
+      set({ launching: false, launchStage: "idle", launchMessage: "" });
+      if (msg.includes("EAC_BLOCKED")) {
+        set({ eacModalOpen: true });
+      } else {
+        toast.error(msg);
+      }
+    }
+  },
+
+  stopOfflineMatch: async () => {
+    try {
+      await desktopApi.stopMatch();
+      if (get().squad && signalingWs?.readyState === WebSocket.OPEN) {
+        signalingWs.send(JSON.stringify({ type: "END_MATCH" }));
+      }
+      set({ inOfflineMatch: false, launching: false, launchStage: "idle", activeMatchInfo: null });
+      get().setLowPowerMode(false);
+      toast.info("Match ended. Returned to Kickoff Hub.");
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to stop match");
+    }
+  },
+}));

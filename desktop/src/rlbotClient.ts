@@ -1,0 +1,520 @@
+import fs from "node:fs";
+import path from "node:path";
+import net from "node:net";
+import { spawn, execFile, type ChildProcess } from "node:child_process";
+import { promisify } from "node:util";
+import * as flatbuffers from "flatbuffers";
+import { getRlbotPaths } from "./provisioner.ts";
+
+const execFileAsync = promisify(execFile);
+
+/**
+ * Verified RLBot v5 InterfaceMessage union discriminants from RLBot/flatbuffers-schema/schema/interfacepacket.fbs
+ */
+export const InterfaceMessageTag = {
+  NONE: 0,
+  DisconnectSignal: 1,
+  StartCommand: 2,
+  MatchConfiguration: 3,
+  PlayerInput: 4,
+  DesiredGameState: 5,
+  RenderGroup: 6,
+  RemoveRenderGroup: 7,
+  MatchComm: 8,
+  ConnectionSettings: 9,
+  StopCommand: 10,
+  SetLoadout: 11,
+  InitComplete: 12,
+  RenderingStatus: 13,
+  PingRequest: 14,
+  PingResponse: 15,
+  UpdatePerformanceMonitor: 16,
+  ConsoleCommand: 17,
+} as const;
+
+export const CoreMessageTag = {
+  NONE: 0,
+  DisconnectSignal: 1,
+  GamePacket: 2,
+  FieldInfo: 3,
+  MatchConfiguration: 4,
+  MatchComm: 5,
+  BallPrediction: 6,
+  ControllableTeamInfo: 7,
+  RenderingStatus: 8,
+  PingRequest: 9,
+  PingResponse: 10,
+} as const;
+
+/**
+ * Encodes an InterfacePacket FlatBuffer framed with a 16-bit big-endian length prefix
+ * per https://wiki.rlbot.org/v5/framework/sockets-specification/
+ */
+function frameFlatBuffer(payload: Uint8Array): Buffer {
+  const out = Buffer.allocUnsafe(2 + payload.byteLength);
+  out.writeUInt16BE(payload.byteLength, 0);
+  out.set(payload, 2);
+  return out;
+}
+
+function wrapInterfacePacket(builder: flatbuffers.Builder, msgType: number, msgOffset: number): Buffer {
+  builder.startObject(2);
+  builder.addFieldInt8(0, msgType, 0);
+  builder.addFieldOffset(1, msgOffset, 0);
+  const root = builder.endObject();
+  builder.finish(root);
+  return frameFlatBuffer(builder.asUint8Array());
+}
+
+export function encodeConnectionSettings(
+  agentId = "",
+  wantsBallPredictions = false,
+  wantsComms = false,
+  closeBetweenMatches = false
+): Buffer {
+  const b = new flatbuffers.Builder(128);
+  const agentStr = b.createString(agentId);
+  b.startObject(4);
+  b.addFieldOffset(0, agentStr, 0);
+  b.addFieldInt8(1, wantsBallPredictions ? 1 : 0, 0);
+  b.addFieldInt8(2, wantsComms ? 1 : 0, 0);
+  b.addFieldInt8(3, closeBetweenMatches ? 1 : 0, 0);
+  const msg = b.endObject();
+  return wrapInterfacePacket(b, InterfaceMessageTag.ConnectionSettings, msg);
+}
+
+export function encodeStartCommand(configPath: string): Buffer {
+  const b = new flatbuffers.Builder(256);
+  const pathStr = b.createString(configPath);
+  b.startObject(1);
+  b.addFieldOffset(0, pathStr, 0);
+  const msg = b.endObject();
+  return wrapInterfacePacket(b, InterfaceMessageTag.StartCommand, msg);
+}
+
+export function encodeConsoleCommand(command: string): Buffer {
+  const b = new flatbuffers.Builder(256);
+  const cmdStr = b.createString(command);
+  b.startObject(1);
+  b.addFieldOffset(0, cmdStr, 0);
+  const msg = b.endObject();
+  return wrapInterfacePacket(b, InterfaceMessageTag.ConsoleCommand, msg);
+}
+
+export function encodeStopCommand(shutdownServer = false): Buffer {
+  const b = new flatbuffers.Builder(64);
+  b.startObject(1);
+  b.addFieldInt8(0, shutdownServer ? 1 : 0, 0);
+  const msg = b.endObject();
+  return wrapInterfacePacket(b, InterfaceMessageTag.StopCommand, msg);
+}
+
+export function encodeDisconnectSignal(): Buffer {
+  const b = new flatbuffers.Builder(64);
+  b.startObject(0);
+  const msg = b.endObject();
+  return wrapInterfacePacket(b, InterfaceMessageTag.DisconnectSignal, msg);
+}
+
+export function encodePingRequest(cookie: bigint): Buffer {
+  const b = new flatbuffers.Builder(64);
+  b.startObject(1);
+  b.addFieldInt64(0, cookie, 0n);
+  const msg = b.endObject();
+  return wrapInterfacePacket(b, InterfaceMessageTag.PingRequest, msg);
+}
+
+export function decodeCoreMessageType(flatbufBytes: Uint8Array): number {
+  const bb = new flatbuffers.ByteBuffer(flatbufBytes);
+  const rootPos = bb.readInt32(bb.position()) + bb.position();
+  const vtableOffset = rootPos - bb.readInt32(rootPos);
+  const fieldOffset = bb.readInt16(vtableOffset + 4); // field 0: message_type (uint8)
+  if (fieldOffset === 0) return 0;
+  return bb.readUint8(rootPos + fieldOffset);
+}
+
+/**
+ * Verified Unreal Engine 3 LAN listen-server command matching RocketPlugin.cpp & RLBot Wiki.
+ * ALWAYS sets PlayerCount8 & NumPublicConnections=10 so bots NEVER despawn after demolitions!
+ */
+export function buildLanHostCommand(mapUpk: string, extraMutators: string[] = []): string {
+  const safeMap = mapUpk.replace(/[^a-zA-Z0-9_]/g, "") || "Stadium_P";
+  const tags = ["BotsNone", "PlayerCount8", ...extraMutators.filter(Boolean)].join(",");
+  return `open ${safeMap}?Playtest?game=TAGame.GameInfo_Soccar_TA?GameTags=${tags}?NumPublicConnections=10?NumOpenPublicConnections=10?Lan?Listen`;
+}
+
+export function buildLanJoinCommand(hostIp: string, port = 7777, password = ""): string {
+  return `open ${hostIp}:${port}?Lan?Password=${password}`;
+}
+
+export interface DiscoveredBot {
+  id: string;
+  name: string;
+  agentId: string;
+  configPath: string;
+  developer: string;
+  description: string;
+  funFact: string;
+  language: string;
+  tags: string[];
+  hivemind: boolean;
+  tier: "easy" | "medium" | "hard";
+  subTier: "diamond" | "champ" | "gc" | "ssl";
+  cpuCost: "low" | "medium" | "high";
+  requiresFiveMinMatch: boolean;
+  source: "local" | "rockethost";
+}
+
+function parseSimpleTomlStrings(content: string): Record<string, string> {
+  const map: Record<string, string> = {};
+  for (const rawLine of content.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line || line.startsWith("#") || line.startsWith("[")) continue;
+    const eq = line.indexOf("=");
+    if (eq === -1) continue;
+    const key = line.slice(0, eq).trim();
+    let val = line.slice(eq + 1).trim();
+    if ((val.startsWith('"') && val.endsWith('"')) || (val.startsWith("'") && val.endsWith("'"))) {
+      val = val.slice(1, -1);
+    }
+    map[key] = val;
+  }
+  return map;
+}
+
+function classifyBot(name: string, agentId: string): {
+  tier: "easy" | "medium" | "hard";
+  subTier: "diamond" | "champ" | "gc" | "ssl";
+  cpuCost: "low" | "medium" | "high";
+  requiresFiveMinMatch: boolean;
+} {
+  const hay = `${name} ${agentId}`.toLowerCase();
+  if (hay.includes("element") || hay.includes("tensor") || hay.includes("beast") || hay.includes("phoenix")) {
+    return { tier: "easy", subTier: "diamond", cpuCost: "low", requiresFiveMinMatch: false };
+  }
+  if (hay.includes("necto") && !hay.includes("nexto")) {
+    return { tier: "medium", subTier: "champ", cpuCost: "low", requiresFiveMinMatch: false };
+  }
+  if (hay.includes("kilobyte") || hay.includes("ducky")) {
+    return { tier: "medium", subTier: "champ", cpuCost: "medium", requiresFiveMinMatch: false };
+  }
+  if (hay.includes("nexto") || hay.includes("wisp")) {
+    return { tier: "hard", subTier: "gc", cpuCost: "medium", requiresFiveMinMatch: false };
+  }
+  if (hay.includes("seer") || hay.includes("lebot")) {
+    return { tier: "hard", subTier: "ssl", cpuCost: "high", requiresFiveMinMatch: true };
+  }
+  if (
+    hay.includes("ripple") ||
+    hay.includes("fury") ||
+    hay.includes("galactus") ||
+    hay.includes("dice") ||
+    hay.includes("megabyte") ||
+    hay.includes("byte") ||
+    hay.includes("chronos") ||
+    hay.includes("kira")
+  ) {
+    return { tier: "hard", subTier: "ssl", cpuCost: "high", requiresFiveMinMatch: false };
+  }
+  return { tier: "easy", subTier: "diamond", cpuCost: "low", requiresFiveMinMatch: false };
+}
+
+export function scanInstalledBots(): DiscoveredBot[] {
+  const { botpackDir } = getRlbotPaths();
+  if (!fs.existsSync(botpackDir)) return [];
+
+  const bots: DiscoveredBot[] = [];
+
+  function walk(dir: string, depth: number) {
+    if (depth > 4) return;
+    let entries: fs.Dirent[];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    for (const entry of entries) {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) {
+        if (entry.name.startsWith(".") || entry.name === "000-runtime") continue;
+        walk(full, depth + 1);
+      } else if (entry.name === "bot.toml" || entry.name.endsWith(".bot.toml")) {
+        try {
+          const raw = fs.readFileSync(full, "utf8");
+          const kv = parseSimpleTomlStrings(raw);
+          const name = kv.name || path.basename(dir);
+          const agentId = kv.agent_id || name.toLowerCase();
+          const cls = classifyBot(name, agentId);
+          const tagsRaw = kv.tags || "";
+          const tags = Array.from(tagsRaw.matchAll(/["']([^"']+)["']/g)).map((m) => m[1]);
+          bots.push({
+            id: `local:${agentId}`,
+            name,
+            agentId,
+            configPath: full,
+            developer: kv.developer || "RLBot Community",
+            description: kv.description || "Community RLBot v5 bot.",
+            funFact: kv.fun_fact || "",
+            language: kv.language || "C++ / Python",
+            tags,
+            hivemind: kv.hivemind === "true",
+            ...cls,
+            source: "local",
+          });
+        } catch {
+          // Ignore unreadable bot.toml
+        }
+      }
+    }
+  }
+
+  walk(botpackDir, 0);
+  return bots;
+}
+
+/**
+ * Ensures ByteBotpack NEVER spawns its interactive Win32 popup during multiplayer matches
+ * by generating a headless wrapper bot.toml with --manual=Byte|Kilobyte|Megabyte.
+ */
+export function prepareBotConfigPath(
+  bot: DiscoveredBot,
+  requestedTier: "easy" | "medium" | "hard",
+  tempDir: string
+): string {
+  const low = `${bot.name} ${bot.agentId}`.toLowerCase();
+  if (!low.includes("byte")) {
+    return bot.configPath;
+  }
+  const manualVariant =
+    requestedTier === "easy" ? "Byte" : requestedTier === "medium" ? "Kilobyte" : "Megabyte";
+  try {
+    const raw = fs.readFileSync(bot.configPath, "utf8");
+    const patched = raw.replace(
+      /^(\s*run_command\s*=\s*['"])([^'"]+)(['"])/m,
+      (_m, p1: string, cmd: string, p3: string) => {
+        const cleanCmd = cmd.replace(/\s+--manual=\S+/g, "");
+        return `${p1}${cleanCmd} --manual=${manualVariant}${p3}`;
+      }
+    );
+    fs.mkdirSync(tempDir, { recursive: true });
+    const outPath = path.join(path.dirname(bot.configPath), `.kickoffhub_${manualVariant.toLowerCase()}.bot.toml`);
+    fs.writeFileSync(outPath, patched, "utf8");
+    return outPath;
+  } catch {
+    return bot.configPath;
+  }
+}
+
+export interface GeneratedMatchTomlInput {
+  mapUpk: string;
+  existingMatchBehavior: "Restart" | "ContinueAndSpawn" | "RestartIfDifferent";
+  blueBotConfigPaths: string[];
+  orangeBotConfigPaths: string[];
+  includeLocalHumanBlue?: boolean;
+  matchLength?: "FiveMinutes" | "TenMinutes" | "Unlimited";
+}
+
+export function buildMatchToml(input: GeneratedMatchTomlInput): string {
+  const esc = (p: string) => p.replace(/\\/g, "/");
+  const lines: string[] = [
+    "[rlbot]",
+    'launcher = "NoLaunch"',
+    "auto_start_agents = true",
+    "wait_for_agents = true",
+    "",
+    "[match]",
+    'game_mode = "Soccar"',
+    `game_map_upk = "${input.mapUpk}"`,
+    `existing_match_behavior = "${input.existingMatchBehavior}"`,
+    "enable_state_setting = true",
+    'enable_rendering = "OnByDefault"',
+    "",
+    "[mutators]",
+    `match_length = "${input.matchLength ?? "FiveMinutes"}"`,
+    "",
+  ];
+
+  if (input.includeLocalHumanBlue) {
+    lines.push("[[cars]]", "team = 0", 'type = "human"', "");
+  }
+
+  for (const cfg of input.blueBotConfigPaths) {
+    lines.push("[[cars]]", "team = 0", 'type = "rlbot"', `config_file = "${esc(cfg)}"`, "");
+  }
+
+  for (const cfg of input.orangeBotConfigPaths) {
+    lines.push("[[cars]]", "team = 1", 'type = "rlbot"', `config_file = "${esc(cfg)}"`, "");
+  }
+
+  return lines.join("\n");
+}
+
+export class RLBotServerController {
+  private serverProc: ChildProcess | null = null;
+  private readonly host = "127.0.0.1";
+  private readonly port = 23234;
+
+  async isServerListening(): Promise<boolean> {
+    return new Promise((resolve) => {
+      const sock = net.createConnection({ host: this.host, port: this.port });
+      const timer = setTimeout(() => {
+        sock.destroy();
+        resolve(false);
+      }, 600);
+      sock.once("connect", () => {
+        clearTimeout(timer);
+        sock.destroy();
+        resolve(true);
+      });
+      sock.once("error", () => {
+        clearTimeout(timer);
+        resolve(false);
+      });
+    });
+  }
+
+  async ensureRunning(): Promise<void> {
+    if (await this.isServerListening()) return;
+
+    const { serverExe } = getRlbotPaths();
+    if (!fs.existsSync(serverExe)) {
+      throw new Error("RLBotServer.exe is not installed yet. Click Setup to auto-download it (~5.6 MB).");
+    }
+
+    this.serverProc = spawn(serverExe, [], {
+      cwd: path.dirname(serverExe),
+      stdio: "ignore",
+      windowsHide: true,
+    });
+
+    for (let i = 0; i < 25; i++) {
+      if (await this.isServerListening()) return;
+      await new Promise((r) => setTimeout(r, 200));
+    }
+    throw new Error("RLBotServer.exe started but did not open TCP port 23234 in time.");
+  }
+
+  async sendPackets(
+    packets: Buffer[],
+    waitForCoreMessageType?: number,
+    timeoutMs = 15000
+  ): Promise<{ receivedTypes: number[] }> {
+    await this.ensureRunning();
+
+    return new Promise((resolve, reject) => {
+      const sock = net.createConnection({ host: this.host, port: this.port });
+      const receivedTypes: number[] = [];
+      let rxBuf = Buffer.alloc(0);
+      let settled = false;
+
+      const finish = (err?: Error) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        try {
+          sock.write(encodeDisconnectSignal());
+          sock.end();
+        } catch {
+          sock.destroy();
+        }
+        if (err) reject(err);
+        else resolve({ receivedTypes });
+      };
+
+      const timer = setTimeout(() => {
+        if (waitForCoreMessageType !== undefined) {
+          finish(new Error(`Timed out waiting for RLBotServer packet type ${waitForCoreMessageType}`));
+        } else {
+          finish();
+        }
+      }, timeoutMs);
+
+      sock.once("error", (err) => finish(err));
+
+      sock.once("connect", () => {
+        for (const pkt of packets) {
+          sock.write(pkt);
+        }
+        if (waitForCoreMessageType === undefined) {
+          setTimeout(() => finish(), 350);
+        }
+      });
+
+      sock.on("data", (chunk) => {
+        rxBuf = Buffer.concat([rxBuf, chunk]);
+        while (rxBuf.length >= 2) {
+          const msgLen = rxBuf.readUInt16BE(0);
+          if (rxBuf.length < 2 + msgLen) break;
+          const payload = rxBuf.subarray(2, 2 + msgLen);
+          rxBuf = rxBuf.subarray(2 + msgLen);
+          try {
+            const tag = decodeCoreMessageType(payload);
+            receivedTypes.push(tag);
+            if (waitForCoreMessageType !== undefined && tag === waitForCoreMessageType) {
+              finish();
+              return;
+            }
+          } catch {
+            // Ignore malformed frame
+          }
+        }
+      });
+    });
+  }
+
+  async sendConsoleCommands(commands: string[]): Promise<void> {
+    const packets: Buffer[] = [
+      encodeConnectionSettings("kickoffhub/controller", false, false, false),
+      ...commands.map((c) => encodeConsoleCommand(c)),
+    ];
+    await this.sendPackets(packets, undefined, 4000);
+  }
+
+  async startMatchFromToml(tomlContent: string): Promise<string> {
+    const { rlbotRoot } = getRlbotPaths();
+    const matchTomlPath = path.join(rlbotRoot, "kickoffhub_active_match.toml");
+    fs.mkdirSync(rlbotRoot, { recursive: true });
+    fs.writeFileSync(matchTomlPath, tomlContent, "utf8");
+
+    await this.sendPackets(
+      [
+        encodeConnectionSettings("kickoffhub/match-runner", false, false, false),
+        encodeStartCommand(matchTomlPath),
+      ],
+      undefined,
+      6000
+    );
+
+    // Lower spawned bot CPU priorities so Rocket League never stutters
+    this.deprioritizeBotProcesses().catch(() => {});
+    return matchTomlPath;
+  }
+
+  async stopMatch(shutdownServer = false): Promise<void> {
+    if (!(await this.isServerListening())) return;
+    await this.sendPackets([encodeStopCommand(shutdownServer)], undefined, 3000);
+  }
+
+  /**
+   * Sets BelowNormal priority (16384) on local bot worker processes inside %LOCALAPPDATA%\RLBot5\bots
+   * so Rocket League's render/physics loop retains priority on 4–6 core CPUs.
+   */
+  async deprioritizeBotProcesses(): Promise<void> {
+    const ps = `
+      Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
+        Where-Object { $_.ExecutablePath -like '*RLBot5\\bots*' } |
+        ForEach-Object { $_.SetPriority(16384) | Out-Null }
+    `;
+    await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], {
+      windowsHide: true,
+      timeout: 5000,
+    });
+  }
+
+  shutdown() {
+    if (this.serverProc && !this.serverProc.killed) {
+      this.serverProc.kill();
+      this.serverProc = null;
+    }
+  }
+}

@@ -1,0 +1,87 @@
+import type {
+  ComponentStatus,
+  DetectedInstall,
+  DiscoveredBot,
+  HardwareAdvice,
+  ProcessSafetyReport,
+  ProvisioningSnapshot,
+  RocketHostBot,
+  RocketHostServer,
+} from "../types/hub";
+
+// When served by our desktop daemon (port 43120), use same-origin; during Vite dev (1420), call 43120 directly.
+export function getDaemonBaseUrl(): string {
+  if (typeof window === "undefined") return "http://127.0.0.1:43120";
+  if (window.location.port === "1420") {
+    return "http://127.0.0.1:43120";
+  }
+  return window.location.origin;
+}
+
+export interface DaemonStatusResponse {
+  ok: boolean;
+  appVersion: string;
+  embeddedSignalingUrl: string;
+  installs: DetectedInstall[];
+  safety: ProcessSafetyReport;
+  provisioning: ProvisioningSnapshot;
+  hardware: HardwareAdvice;
+  rlbotServerRunning: boolean;
+  localBotCount: number;
+  tunnel: {
+    host: unknown;
+    client: unknown;
+  };
+}
+
+async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
+  const res = await fetch(`${getDaemonBaseUrl()}${path}`, {
+    ...init,
+    headers: {
+      "Content-Type": "application/json",
+      ...(init?.headers || {}),
+    },
+  });
+  const data = await res.json();
+  if (!res.ok || data?.ok === false) {
+    throw new Error(data?.error || `Request failed (${res.status})`);
+  }
+  return data as T;
+}
+
+export const desktopApi = {
+  getStatus: () => apiFetch<DaemonStatusResponse>("/api/status"),
+  getSafety: () => apiFetch<ProcessSafetyReport>("/api/safety"),
+  closeOnlineRocketLeague: () =>
+    apiFetch<{ closedPids: number[]; safety: ProcessSafetyReport }>("/api/safety/close-online", {
+      method: "POST",
+      body: "{}",
+    }),
+  installComponent: (componentId: ComponentStatus["id"]) =>
+    apiFetch<{ ok: true; provisioning: ProvisioningSnapshot }>("/api/provision/install", {
+      method: "POST",
+      body: JSON.stringify({ componentId }),
+    }),
+  getLocalBots: () => apiFetch<{ bots: DiscoveredBot[] }>("/api/bots/local"),
+  getRocketHostServers: () => apiFetch<{ servers: RocketHostServer[] }>("/api/rockethost/servers"),
+  getRocketHostBots: (server: string) =>
+    apiFetch<{ bots: RocketHostBot[] }>(
+      `/api/rockethost/bots?server=${encodeURIComponent(server)}`
+    ),
+  launchMatch: (payload: Record<string, unknown>) =>
+    apiFetch<Record<string, any>>("/api/match/launch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  joinMatch: (payload: Record<string, unknown>) =>
+    apiFetch<Record<string, any>>("/api/match/join", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  stopMatch: () => apiFetch<{ ok: true }>("/api/match/stop", { method: "POST", body: "{}" }),
+  sendRelayIn: (payloadB64: string) =>
+    apiFetch<{ ok: true }>("/api/tunnel/relay-in", {
+      method: "POST",
+      body: JSON.stringify({ payloadB64 }),
+    }),
+};

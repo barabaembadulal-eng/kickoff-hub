@@ -1,0 +1,124 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: dark;
+  --bg-void: #070a11;
+  --bg-panel: rgba(16, 22, 34, 0.80);
+  --bg-panel-solid: #111827;
+  --bg-panel-elevated: rgba(23, 31, 48, 0.90);
+  --border-hairline: rgba(255, 255, 255, 0.09);
+  --border-highlight: rgba(255, 255, 255, 0.16);
+  --accent-volt: #d9ff3f;
+  --accent-blue: #38bdf8;
+  --accent-orange: #fb923c;
+  --accent-champ: #a855f7;
+  --accent-hard: #f43f5e;
+  --accent-gold: #f59e0b;
+  --accent-safe: #10b981;
+  --ease-out-snappy: cubic-bezier(0.23, 1, 0.32, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
+  background-color: var(--bg-void);
+  color: #f8fafc;
+  user-select: none;
+}
+
+.font-display {
+  font-family: "Barlow Condensed", "Inter", system-ui, sans-serif;
+  letter-spacing: 0.02em;
+}
+
+.font-mono-num {
+  font-family: "JetBrains Mono", ui-monospace, monospace;
+  font-variant-numeric: tabular-nums;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Broadcast Stadium Backdrop — 100% static CSS radial washes (zero GPU shader loops) */
+.stadium-backdrop {
+  background:
+    radial-gradient(ellipse 68% 58% at 18% 12%, rgba(16, 130, 128, 0.24) 0%, transparent 62%),
+    radial-gradient(ellipse 60% 52% at 86% 18%, rgba(45, 72, 168, 0.22) 0%, transparent 64%),
+    radial-gradient(ellipse 90% 40% at 50% 100%, rgba(14, 96, 102, 0.16) 0%, transparent 72%),
+    linear-gradient(180deg, #070a11 0%, #0a101b 55%, #070b13 100%);
+}
+
+/* Subtle glossy stadium floor perspective reflection grid */
+.stadium-floor-lines {
+  background-image:
+    linear-gradient(rgba(255, 255, 255, 0.025) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(255, 255, 255, 0.025) 1px, transparent 1px);
+  background-size: 72px 72px;
+  mask-image: linear-gradient(180deg, transparent 58%, rgba(0, 0, 0, 0.75) 100%);
+}
+
+.glass-panel {
+  background: var(--bg-panel);
+  border: 1px solid var(--border-hairline);
+  border-top-color: var(--border-highlight);
+  backdrop-filter: blur(12px);
+  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.22), 0 12px 32px -12px rgba(0, 0, 0, 0.55);
+}
+
+.glass-panel-hover {
+  transition: transform 150ms var(--ease-out-snappy), border-color 150ms ease, background-color 150ms ease;
+}
+.glass-panel-hover:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  background: rgba(22, 31, 47, 0.88);
+}
+
+.press-scale {
+  transition: transform 120ms var(--ease-out-snappy), opacity 120ms ease, background-color 150ms ease;
+}
+.press-scale:active:not(:disabled) {
+  transform: scale(0.975);
+}
+
+/* Low-Power Game Mode: strips GPU backdrop-filter compositing & animations while Rocket League runs */
+html[data-low-power="true"] .glass-panel {
+  backdrop-filter: none !important;
+  background: #101622 !important;
+  box-shadow: none !important;
+}
+html[data-low-power="true"] *,
+html[data-low-power="true"] *::before,
+html[data-low-power="true"] *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  transition-duration: 0.01ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Clean minimal scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.22);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.42);
+}

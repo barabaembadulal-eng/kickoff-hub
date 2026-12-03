@@ -1,0 +1,336 @@
+import { useState } from "react";
+import { Check, Copy, LogOut, Plus, Send, UserPlus, Users, X } from "lucide-react";
+import { toast } from "sonner";
+import { useHubStore } from "../store/hubStore";
+
+export function FriendsDrawer() {
+  const {
+    friendsDrawerOpen,
+    setFriendsDrawerOpen,
+    profile,
+    friends,
+    squad,
+    incomingInvite,
+    dismissInvite,
+    signalingConnected,
+    addFriendByCode,
+    createSquad,
+    joinSquad,
+    leaveSquad,
+    inviteFriend,
+  } = useHubStore();
+
+  const [friendCodeInput, setFriendCodeInput] = useState("");
+  const [joinCodeInput, setJoinCodeInput] = useState("");
+  const [copied, setCopied] = useState(false);
+
+  if (!friendsDrawerOpen) return null;
+
+  const copyText = (text: string, label: string) => {
+    navigator.clipboard.writeText(text).catch(() => {});
+    setCopied(true);
+    toast.success(`Copied ${label}`);
+    setTimeout(() => setCopied(false), 1600);
+  };
+
+  const onlineFriends = friends.filter((f) => f.status !== "offline");
+  const offlineFriends = friends.filter((f) => f.status === "offline");
+
+  return (
+    <div className="fixed inset-0 z-50 flex justify-end">
+      {/* Backdrop */}
+      <button
+        type="button"
+        aria-label="Close Friends Drawer"
+        onClick={() => setFriendsDrawerOpen(false)}
+        className="flex-1 bg-black/55 backdrop-blur-xs cursor-default"
+      />
+
+      {/* Drawer Panel */}
+      <aside className="w-full max-w-md h-full bg-[#0C121F] border-l border-white/12 flex flex-col shadow-2xl">
+        <div className="px-6 py-4 border-b border-white/8 flex items-center justify-between">
+          <div>
+            <h2 className="font-display text-2xl font-bold uppercase tracking-wide text-white">
+              Friends & Squad
+            </h2>
+            <p className="text-xs text-slate-400">
+              {signalingConnected
+                ? "Friends with Kickoff Hub installed appear live here."
+                : "Offline mode — start or connect Signaling Server in Settings."}
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => setFriendsDrawerOpen(false)}
+            className="w-9 h-9 rounded-full bg-white/5 hover:bg-white/12 flex items-center justify-center text-slate-300"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-y-auto p-5 space-y-5">
+          {/* Your Friend Code Card */}
+          <div className="rounded-xl p-4 bg-white/[0.04] border border-white/10 flex items-center justify-between gap-3">
+            <div className="min-w-0">
+              <div className="text-[11px] uppercase tracking-wider text-slate-400 font-semibold">
+                Your Hub Friend Code
+              </div>
+              <div className="font-mono-num text-base font-semibold text-white truncate">
+                {profile?.friendCode || "Connecting..."}
+              </div>
+            </div>
+            {profile?.friendCode && (
+              <button
+                type="button"
+                onClick={() => copyText(profile.friendCode, "your Friend Code")}
+                className="px-3 py-1.5 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-medium text-white flex items-center gap-1.5 press-scale shrink-0"
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+                <span>Copy</span>
+              </button>
+            )}
+          </div>
+
+          {/* Incoming Squad Invite Banner */}
+          {incomingInvite && (
+            <div className="rounded-xl p-4 bg-[#D9FF3F]/10 border border-[#D9FF3F]/40 space-y-3">
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-bold uppercase tracking-wider text-[#D9FF3F]">
+                  Squad Invite
+                </span>
+                <button
+                  type="button"
+                  onClick={dismissInvite}
+                  className="text-slate-400 hover:text-white"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              <p className="text-sm text-white">
+                <span className="font-semibold">{incomingInvite.fromDisplayName}</span> invited you
+                to squad <span className="font-mono-num text-[#D9FF3F]">{incomingInvite.inviteCode}</span>.
+              </p>
+              <button
+                type="button"
+                onClick={() => joinSquad(incomingInvite.inviteCode)}
+                className="w-full py-2 rounded-lg bg-[#D9FF3F] text-[#070A11] font-semibold text-xs uppercase tracking-wider hover:bg-[#e5ff70] press-scale"
+              >
+                Accept & Join Squad
+              </button>
+            </div>
+          )}
+
+          {/* Active Squad Panel */}
+          <div className="rounded-xl p-4 bg-white/[0.04] border border-white/10 space-y-3">
+            <div className="flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <Users className="w-4 h-4 text-sky-400" />
+                <span className="text-xs font-semibold uppercase tracking-wider text-slate-200">
+                  {squad ? `Active Squad (${squad.members.length}/6)` : "Squad Lobby"}
+                </span>
+              </div>
+              {squad ? (
+                <button
+                  type="button"
+                  onClick={leaveSquad}
+                  className="text-xs text-rose-300 hover:text-rose-200 flex items-center gap-1"
+                >
+                  <LogOut className="w-3.5 h-3.5" />
+                  Leave
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={createSquad}
+                  className="px-3 py-1 rounded-lg bg-[#D9FF3F] text-[#070A11] text-xs font-bold flex items-center gap-1 press-scale"
+                >
+                  <Plus className="w-3.5 h-3.5" />
+                  Create Squad
+                </button>
+              )}
+            </div>
+
+            {squad ? (
+              <>
+                <div className="flex items-center justify-between px-3 py-2 rounded-lg bg-[#070A11]/70 border border-white/8">
+                  <span className="text-xs text-slate-400">Invite Code</span>
+                  <button
+                    type="button"
+                    onClick={() => copyText(squad.inviteCode, "Squad Invite Code")}
+                    className="font-mono-num text-sm font-bold text-[#D9FF3F] flex items-center gap-1.5 hover:underline"
+                  >
+                    <span>{squad.inviteCode}</span>
+                    <Copy className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+                <div className="space-y-1.5">
+                  {squad.members.map((m) => (
+                    <div
+                      key={m.userId}
+                      className="flex items-center justify-between px-3 py-2 rounded-lg bg-white/[0.03]"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span
+                          className="w-7 h-7 rounded-full flex items-center justify-center text-xs font-bold text-[#070A11] shrink-0"
+                          style={{ backgroundColor: m.avatarColor }}
+                        >
+                          {m.displayName.slice(0, 2).toUpperCase()}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-white truncate">
+                            {m.displayName}
+                            {m.userId === squad.hostUserId && (
+                              <span className="ml-1.5 text-[10px] uppercase px-1.5 py-0.5 rounded bg-sky-500/20 text-sky-300">
+                                Host
+                              </span>
+                            )}
+                          </div>
+                          <div className="text-[11px] text-slate-400 uppercase">
+                            Team {m.team} {m.vote ? `• Voted ${m.vote.mode} ${m.vote.difficulty}` : ""}
+                          </div>
+                        </div>
+                      </div>
+                      <span
+                        className={`text-[10px] font-semibold uppercase px-2 py-0.5 rounded-full ${
+                          m.ready
+                            ? "bg-emerald-500/20 text-emerald-300"
+                            : "bg-white/8 text-slate-400"
+                        }`}
+                      >
+                        {m.ready ? "Ready" : "In Lobby"}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  if (joinCodeInput.trim()) {
+                    joinSquad(joinCodeInput);
+                    setJoinCodeInput("");
+                  }
+                }}
+                className="flex gap-2"
+              >
+                <input
+                  type="text"
+                  value={joinCodeInput}
+                  onChange={(e) => setJoinCodeInput(e.target.value)}
+                  placeholder="Enter Squad Code (e.g. KICK-7X2A)"
+                  className="flex-1 h-9 px-3 rounded-lg bg-[#070A11] border border-white/12 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+                />
+                <button
+                  type="submit"
+                  className="px-3.5 h-9 rounded-lg bg-white/10 hover:bg-white/18 text-xs font-semibold text-white press-scale"
+                >
+                  Join
+                </button>
+              </form>
+            )}
+          </div>
+
+          {/* Add Friend Form */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (friendCodeInput.trim()) {
+                addFriendByCode(friendCodeInput);
+                setFriendCodeInput("");
+              }
+            }}
+            className="flex gap-2"
+          >
+            <input
+              type="text"
+              value={friendCodeInput}
+              onChange={(e) => setFriendCodeInput(e.target.value)}
+              placeholder="Add Friend Code (e.g. ALEX#4821)"
+              className="flex-1 h-10 px-3 rounded-lg bg-[#070A11] border border-white/12 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D9FF3F]"
+            />
+            <button
+              type="submit"
+              className="px-3.5 h-10 rounded-lg bg-white/10 hover:bg-white/18 text-xs font-semibold text-white flex items-center gap-1.5 press-scale"
+            >
+              <UserPlus className="w-3.5 h-3.5" />
+              Add
+            </button>
+          </form>
+
+          {/* Friends List (Strict Zero-Placeholder Empty State) */}
+          <div className="space-y-3">
+            <div className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+              Online Friends ({onlineFriends.length})
+            </div>
+
+            {friends.length === 0 ? (
+              <div className="rounded-xl p-6 text-center bg-white/[0.02] border border-dashed border-white/10 space-y-2">
+                <p className="text-sm font-medium text-slate-200">No friends added yet</p>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  Share your Friend Code above with friends who install Kickoff Hub. Once added,
+                  you will see them online here and can invite them in one click.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {[...onlineFriends, ...offlineFriends].map((f) => {
+                  const isOnline = f.status !== "offline";
+                  return (
+                    <div
+                      key={f.userId}
+                      className="px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/8 flex items-center justify-between gap-2"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <div className="relative shrink-0">
+                          <span
+                            className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-[#070A11]"
+                            style={{ backgroundColor: isOnline ? f.avatarColor : "#334155" }}
+                          >
+                            {f.displayName.slice(0, 2).toUpperCase()}
+                          </span>
+                          <span
+                            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#0C121F] ${
+                              isOnline ? "bg-emerald-400" : "bg-slate-600"
+                            }`}
+                          />
+                        </div>
+                        <div className="min-w-0">
+                          <div className="text-sm font-medium text-white truncate">{f.displayName}</div>
+                          <div className="text-[11px] text-slate-400 truncate">{f.activitySummary}</div>
+                        </div>
+                      </div>
+
+                      {isOnline && (
+                        <div className="flex items-center gap-1.5 shrink-0">
+                          {f.inviteCode && f.squadId !== squad?.squadId ? (
+                            <button
+                              type="button"
+                              onClick={() => joinSquad(f.inviteCode!)}
+                              className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/30 text-sky-200 text-xs font-semibold press-scale"
+                            >
+                              Join
+                            </button>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => inviteFriend(f.userId)}
+                              className="px-2.5 py-1.5 rounded-lg bg-[#D9FF3F]/15 hover:bg-[#D9FF3F]/25 border border-[#D9FF3F]/35 text-[#D9FF3F] text-xs font-semibold flex items-center gap-1 press-scale"
+                            >
+                              <Send className="w-3 h-3" />
+                              Invite
+                            </button>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+      </aside>
+    </div>
+  );
+}
