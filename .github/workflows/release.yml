@@ -43,6 +43,7 @@ jobs:
         run: npm run build:exe
 
       - name: Azure login (OIDC)
+        if: ${{ vars.SIGNING_ACCOUNT_NAME != '' }}
         uses: azure/login@v3
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
@@ -50,6 +51,7 @@ jobs:
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
 
       - name: Sign KickoffHub.exe
+        if: ${{ vars.SIGNING_ACCOUNT_NAME != '' }}
         uses: azure/artifact-signing-action@v2
         with:
           endpoint: ${{ vars.SIGNING_ENDPOINT }}
@@ -62,11 +64,16 @@ jobs:
           timestamp-digest: SHA256
 
       - name: Verify signature
+        if: ${{ vars.SIGNING_ACCOUNT_NAME != '' }}
         shell: pwsh
         run: |
           $sig = Get-AuthenticodeSignature release\KickoffHub.exe
           "Signature: $($sig.Status) / $($sig.SignerCertificate.Subject)"
           if ($sig.Status -ne 'Valid') { exit 1 }
+
+      - name: Signing status
+        if: ${{ vars.SIGNING_ACCOUNT_NAME == '' }}
+        run: echo "::warning::Signing not configured yet - this KickoffHub.exe is UNSIGNED. Add the Azure Artifact Signing secrets/variables to sign it."
 
       - uses: actions/upload-artifact@v4
         with:
