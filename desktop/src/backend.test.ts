@@ -16,7 +16,12 @@ import {
   encodeStartCommand,
   mapPlatformToRlbotLauncher,
 } from "./rlbotClient.ts";
-import { classifyRHostBot, resolveBotsAgainstLiveList, type RocketHostBot } from "./rockethost.ts";
+import {
+  buildRocketHostMutatorTags,
+  classifyRHostBot,
+  resolveBotsAgainstLiveList,
+  type RocketHostBot,
+} from "./rockethost.ts";
 import {
   ClientUdpTunnel,
   decryptTunnelFrame,
@@ -226,7 +231,7 @@ test("resolveBotsAgainstLiveList prevents BOT_NOT_FOUND for stale names like Ast
     hardSubTier: "gc",
   });
   assert.equal(med.resolved.length, 3);
-  assert.equal(med.resolved[0], "Daizen");
+  assert.equal(med.resolved[0], "Kilobyte");
   assert.equal(med.resolved[1], "Astra");
   assert.ok(sampleLive.some((b) => b.name === med.resolved[2]));
 
@@ -238,4 +243,25 @@ test("resolveBotsAgainstLiveList prevents BOT_NOT_FOUND for stale names like Ast
     hardSubTier: "ssl",
   });
   assert.deepEqual(ssl.resolved, ["Vortex", "RocketLM", "Wisp"]);
+});
+
+test("Private match password & mutator flags apply to LAN host & RocketHost", () => {
+  const lanCmd = buildLanHostCommand("Stadium_P", ["10Minutes", "UnlimitedBooster"], "KHSafe99x2");
+  assert.ok(lanCmd.includes("?Password=KHSafe99x2"));
+  assert.ok(lanCmd.includes("PlayerCount8"));
+  assert.ok(lanCmd.includes("10Minutes"));
+  assert.ok(lanCmd.includes("UnlimitedBooster"));
+
+  const joinCmd = buildLanJoinCommand("127.0.0.1", 7777, "KHSafe99x2");
+  assert.equal(joinCmd, "open 127.0.0.1:7777?Lan?Password=KHSafe99x2");
+
+  const tags = buildRocketHostMutatorTags({
+    matchLength: "TenMinutes",
+    boostAmount: "UnlimitedBoost",
+    maxScore: "FiveGoals",
+  });
+  assert.ok(tags.includes("PlayerCount8"));
+  assert.ok(tags.includes("10Minutes"));
+  assert.ok(tags.includes("UnlimitedBooster"));
+  assert.ok(tags.includes("Max5"));
 });

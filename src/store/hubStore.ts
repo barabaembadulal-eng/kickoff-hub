@@ -14,11 +14,13 @@ import type {
   HubTab,
   IncomingInvite,
   LauncherPlatform,
+  MatchMutators,
   ProcessSafetyReport,
   ProvisioningSnapshot,
   ProvisionProgressEvent,
   RocketHostBot,
   RocketHostServer,
+  SquadPrivacy,
   SquadState,
   TeamSlot,
   TransportMode,
@@ -108,6 +110,7 @@ interface HubStore {
   fillTeammateBots: boolean;
   customBlueBots: string[];
   customOrangeBots: string[];
+  matchMutators: MatchMutators;
   setMatchConfig: (patch: {
     mode?: GameMode;
     difficulty?: DifficultyTier;
@@ -118,6 +121,7 @@ interface HubStore {
     customBlueBots?: string[];
     customOrangeBots?: string[];
   }) => void;
+  setMatchMutators: (patch: Partial<MatchMutators>) => void;
 
   // Launch Lifecycle
   launchStage: string;
@@ -141,6 +145,9 @@ interface HubStore {
   castSquadVote: () => void;
   toggleReady: () => void;
   setMemberTeam: (team: TeamSlot, targetUserId?: string) => void;
+  transferLeader: (targetUserId: string) => void;
+  kickSquadMember: (targetUserId: string) => void;
+  setSquadPrivacy: (privacy: SquadPrivacy) => void;
   lockSquadVote: () => void;
   launchOfflineMatch: () => Promise<void>;
   stopOfflineMatch: () => Promise<void>;
@@ -231,8 +238,12 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   signalingUrl: (() => {
     const saved = loadLocalPref("signalingUrl", "");
-    if (!saved || saved === "ws://127.0.0.1:8787/ws") {
-      return "wss://kickoff-hub.charlofg.workers.dev/ws";
+    if (
+      !saved ||
+      saved === "ws://127.0.0.1:8787/ws" ||
+      saved === "wss://kickoff-hub.charlofg.workers.dev/ws"
+    ) {
+      return "wss://kickoff-hub.dreccandevelopment.workers.dev/ws";
     }
     return saved;
   })(),
@@ -265,12 +276,19 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   selectedMode: "3v3",
   selectedDifficulty: "medium",
-  selectedHardSubTier: "gc",
+  selectedHardSubTier: "ssl",
   selectedArena: "Stadium_P",
   selectedTransport: "rockethost",
   fillTeammateBots: true,
   customBlueBots: [],
   customOrangeBots: [],
+  matchMutators: {
+    matchLength: "FiveMinutes",
+    boostAmount: "NormalBoost",
+    gameSpeed: "Default",
+    maxScore: "Unlimited",
+    skipReplays: false,
+  },
   setMatchConfig: (patch) => {
     set((s) => ({
       selectedMode: patch.mode ?? s.selectedMode,
@@ -279,9 +297,62 @@ export const useHubStore = create<HubStore>((set, get) => ({
       selectedArena: patch.arena ?? s.selectedArena,
       selectedTransport: patch.transport ?? s.selectedTransport,
       fillTeammateBots: patch.fillTeammateBots ?? s.fillTeammateBots,
-      customBlueBots: patch.customBlueBots ?? (patch.difficulty || patch.mode ? [] : s.customBlueBots),
-      customOrangeBots: patch.customOrangeBots ?? (patch.difficulty || patch.mode ? [] : s.customOrangeBots),
+      customBlueBots:
+        patch.customBlueBots ??
+        (patch.difficulty || patch.hardSubTier || patch.mode || patch.transport ? [] : s.customBlueBots),
+      customOrangeBots:
+        patch.customOrangeBots ??
+        (patch.difficulty || patch.hardSubTier || patch.mode || patch.transport ? [] : s.customOrangeBots),
     }));
+    const next = get();
+    if (
+      next.squad &&
+      next.squad.hostUserId === next.profile?.userId &&
+      signalingWs?.readyState === WebSocket.OPEN
+    ) {
+      signalingWs.send(
+        JSON.stringify({
+          type: "SET_SQUAD_CONFIG",
+          matchConfig: {
+            mode: next.selectedMode,
+            difficulty: next.selectedDifficulty,
+            hardSubTier: next.selectedHardSubTier,
+            arena: next.selectedArena,
+            transport: next.selectedTransport,
+            fillTeammateBots: next.fillTeammateBots,
+            customBlueBots: next.customBlueBots,
+            customOrangeBots: next.customOrangeBots,
+            mutators: next.matchMutators,
+          },
+        })
+      );
+    }
+  },
+  setMatchMutators: (patch) => {
+    set((s) => ({ matchMutators: { ...s.matchMutators, ...patch } }));
+    const next = get();
+    if (
+      next.squad &&
+      next.squad.hostUserId === next.profile?.userId &&
+      signalingWs?.readyState === WebSocket.OPEN
+    ) {
+      signalingWs.send(
+        JSON.stringify({
+          type: "SET_SQUAD_CONFIG",
+          matchConfig: {
+            mode: next.selectedMode,
+            difficulty: next.selectedDifficulty,
+            hardSubTier: next.selectedHardSubTier,
+            arena: next.selectedArena,
+            transport: next.selectedTransport,
+            fillTeammateBots: next.fillTeammateBots,
+            customBlueBots: next.customBlueBots,
+            customOrangeBots: next.customOrangeBots,
+            mutators: next.matchMutators,
+          },
+        })
+      );
+    }
   },
 
   launchStage: "idle",
@@ -465,10 +536,32 @@ export const useHubStore = create<HubStore>((set, get) => ({
           case "FRIEND_ADDED":
             toast.success(`Added ${msg.friend.displayName} (${msg.friend.friendCode})`);
             break;
-          case "SQUAD_UPDATE":
-            set({ squad: msg.squad || null });
-            if (msg.squad?.tally) {
-              const t = msg.squad.tally;
+          case "SQUAD_UPDATE": {
+            const prevLeader = get().squad?.hostUserId;
+            const nextSquad: SquadState | null = msg.squad || null;
+            set({ squad: nextSquad });
+            if (nextSquad && prevLeader && nextSquad.hostUserId !== prevLeader) {
+              const newLeader = nextSquad.members.find((m) => m.userId === nextSquad.hostUserId);
+              if (newLeader) {
+                toast.info(`Party Leader is now ${newLeader.displayName}`);
+              }
+            }
+            const isLeader = nextSquad && nextSquad.hostUserId === get().profile?.userId;
+            if (nextSquad?.matchConfig && !isLeader) {
+              const mc = nextSquad.matchConfig;
+              set((s) => ({
+                selectedMode: mc.mode ?? s.selectedMode,
+                selectedDifficulty: mc.difficulty ?? s.selectedDifficulty,
+                selectedHardSubTier: mc.hardSubTier ?? s.selectedHardSubTier,
+                selectedArena: mc.arena ?? s.selectedArena,
+                selectedTransport: mc.transport ?? s.selectedTransport,
+                fillTeammateBots: mc.fillTeammateBots ?? s.fillTeammateBots,
+                customBlueBots: mc.customBlueBots ?? s.customBlueBots,
+                customOrangeBots: mc.customOrangeBots ?? s.customOrangeBots,
+                matchMutators: mc.mutators ? { ...s.matchMutators, ...mc.mutators } : s.matchMutators,
+              }));
+            } else if (nextSquad?.tally && nextSquad.status === "voting") {
+              const t = nextSquad.tally;
               set({
                 selectedMode: t.mode,
                 selectedDifficulty: t.difficulty,
@@ -478,6 +571,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
               });
             }
             break;
+          }
           case "SQUAD_INVITE":
             set({ incomingInvite: msg as IncomingInvite });
             toast(`${msg.fromDisplayName} invited you to a squad (${msg.inviteCode})`, {
@@ -498,6 +592,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
                 mapUpk: match.mapUpk || "Stadium_P",
                 transport: match.transport,
                 rocketHostAddress: match.rocketHostAddress,
+                matchPassword: match.matchPassword || "",
                 hostPublicUdp: match.hostPublicUdp,
                 sessionKeyB64: match.sessionKeyB64,
                 peerId: meId,
@@ -603,12 +698,43 @@ export const useHubStore = create<HubStore>((set, get) => ({
     signalingWs?.send(JSON.stringify({ type: "SET_TEAM", team, targetUserId }));
   },
 
+  transferLeader: (targetUserId) => {
+    signalingWs?.send(JSON.stringify({ type: "TRANSFER_LEADER", targetUserId }));
+    toast.success("Transferred Party Leader.");
+  },
+
+  kickSquadMember: (targetUserId) => {
+    signalingWs?.send(JSON.stringify({ type: "KICK_MEMBER", targetUserId }));
+    toast.info("Removed player from private squad.");
+  },
+
+  setSquadPrivacy: (privacy) => {
+    signalingWs?.send(JSON.stringify({ type: "SET_SQUAD_PRIVACY", privacy }));
+    toast.success(
+      privacy === "invite_only"
+        ? "Lobby locked to Invite-Only (maximum privacy)."
+        : privacy === "friends_only"
+          ? "Lobby set to Friends-Only."
+          : "Lobby set to Invite Code Join."
+    );
+  },
+
   lockSquadVote: () => {
     signalingWs?.send(JSON.stringify({ type: "LOCK_VOTE" }));
   },
 
   launchOfflineMatch: async () => {
     const s = get();
+
+    // Enforce Party Leader launch authority when in a squad
+    if (s.squad && s.profile?.userId && s.squad.hostUserId !== s.profile.userId) {
+      const leader = s.squad.members.find((m) => m.userId === s.squad?.hostUserId);
+      toast.info(
+        `Only Party Leader (${leader?.displayName || "Leader"}) can launch the squad match. Mark Ready and wait!`
+      );
+      return;
+    }
+
     await s.refreshStatus();
 
     const latestSafety = get().safety;
@@ -657,11 +783,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
       customBlueBots: s.customBlueBots.length ? s.customBlueBots : undefined,
       customOrangeBots: s.customOrangeBots.length ? s.customOrangeBots : undefined,
       liveCloudBots: s.rocketHostBots,
+      liveLocalBots: s.localBots,
     });
 
     set({ launching: true, launchStage: "verifying_no_eac", launchMessage: "Verifying Zero-EAC offline guard..." });
 
     try {
+      const allowedPeerIds = s.squad
+        ? s.squad.members.filter((m) => m.userId !== s.profile?.userId).map((m) => m.userId)
+        : [];
       const result = await desktopApi.launchMatch({
         platform: s.selectedPlatform,
         transport: s.selectedTransport,
@@ -669,6 +799,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         mode: s.selectedMode,
         difficulty: s.selectedDifficulty,
         hardSubTier: s.selectedHardSubTier,
+        mutators: s.matchMutators,
         blueBots: lineup.blueBots,
         orangeBots: lineup.orangeBots,
         blueBotCount: lineup.blueBots.length,
@@ -676,6 +807,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         rocketHostServer: s.selectedRocketHostServer,
         launchBakkesMod: s.useBakkesModOffline,
         isSquad: Boolean(s.squad && s.squad.members.length > 1),
+        allowedPeerIds,
       });
 
       set({ inOfflineMatch: true, launching: false, activeMatchInfo: result });

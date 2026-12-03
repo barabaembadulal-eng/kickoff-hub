@@ -17,8 +17,18 @@ export interface RocketHostBot {
   description: string;
   developer: string;
   tags: string[];
+  supportedModes: Array<"1v1" | "2v2" | "3v3">;
+  mechanics: string[];
   tier: "easy" | "medium" | "hard";
   subTier: "diamond" | "champ" | "gc" | "ssl";
+}
+
+export interface MatchMutatorOptions {
+  matchLength?: "FiveMinutes" | "TenMinutes" | "TwentyMinutes" | "Unlimited";
+  boostAmount?: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge";
+  gameSpeed?: "Default" | "SloMo" | "TimeWarp";
+  maxScore?: "Unlimited" | "ThreeGoals" | "FiveGoals" | "TenGoals";
+  skipReplays?: boolean;
 }
 
 interface BotCacheEntry {
@@ -37,18 +47,19 @@ const RHOST_BOT_ALIASES: Record<string, string[]> = {
   astrav5: ["Astra"],
   astra: ["Astra"],
   element: ["Ordis", "Kilobyte", "Discombobulated-2"],
-  necto: ["Daizen", "Taipan", "Kilobyte", "London"],
-  nexto: ["Wisp", "Kiyo-v3.0", "Zeus", "Pulsar-GCO"],
-  nextoplus: ["Wisp", "Kiyo-v3.0", "Zeus"],
-  ducky: ["Kiyo-v3.0", "BonkDaddy-v2.4", "Taipan"],
-  ripple: ["Vortex", "RocketLM", "Hyperion"],
-  "ripplev1.1": ["Vortex", "RocketLM", "Hyperion"],
-  "ripple v1.1": ["Vortex", "RocketLM", "Hyperion"],
+  necto: ["Taipan", "Discombobulated-3", "Kilobyte", "Daizen"],
+  nexto: ["Wisp", "Kiyo-v3.0", "Pulsar-2.5", "Zeus"],
+  nextoplus: ["Wisp", "Kiyo-v3.0", "Pulsar-2.5"],
+  ducky: ["Kiyo-v3.0", "Taipan", "Discombobulated-3"],
+  ripple: ["Vortex", "Chronos-V2.2", "RocketLM", "Hyperion"],
+  "ripplev1.1": ["Vortex", "Chronos-V2.2", "RocketLM", "Hyperion"],
+  "ripple v1.1": ["Vortex", "Chronos-V2.2", "RocketLM", "Hyperion"],
   opti: ["Hyperion", "Vora", "Kiyo-v4.0"],
   fury: ["RocketLM", "Vortex", "Chronos-V2.2"],
-  seerv6: ["Vora", "Hyperion", "BonkDaddy-v4.14"],
+  seerv6: ["Vora", "Hyperion", "Kiyo-v4.0"],
   "wisp v2": ["Wisp"],
   byte: ["Kilobyte", "Ordis"],
+  chronos: ["Chronos-V2.2"],
 };
 
 function measureTcpLatency(host: string, port: number, timeoutMs = 2000): Promise<number | null> {
@@ -72,63 +83,114 @@ function measureTcpLatency(host: string, port: number, timeoutMs = 2000): Promis
   });
 }
 
+function deriveSupportedModes(tags: string[], description: string): Array<"1v1" | "2v2" | "3v3"> {
+  const lowTags = tags.map((t) => t.toLowerCase());
+  const lowDesc = description.toLowerCase();
+  const modes: Array<"1v1" | "2v2" | "3v3"> = [];
+  if (lowTags.includes("1v1")) modes.push("1v1");
+  if (lowTags.includes("2v2") || lowTags.includes("teamplay") || lowDesc.includes("all modes") || lowDesc.includes("2s")) {
+    modes.push("2v2");
+  }
+  if (lowTags.includes("3v3") || lowTags.includes("teamplay") || lowDesc.includes("all modes") || lowDesc.includes("3s")) {
+    modes.push("3v3");
+  }
+  if (modes.length === 0) return ["1v1", "2v2", "3v3"];
+  return Array.from(new Set(modes));
+}
+
 export function classifyRHostBot(
   name: string,
   displayName: string,
-  description = ""
+  description = "",
+  tags: string[] = []
 ): {
   tier: "easy" | "medium" | "hard";
   subTier: "diamond" | "champ" | "gc" | "ssl";
+  mechanics: string[];
+  supportedModes: Array<"1v1" | "2v2" | "3v3">;
 } {
+  const low = name.toLowerCase();
   const hay = `${name} ${displayName} ${description}`.toLowerCase();
+  const supportedModes = deriveSupportedModes(tags, description);
 
   // Easy — Diamond tier (basic / early-generation bots)
   if (
-    hay.includes("ordis") ||
-    hay.includes("kilobyte") ||
-    hay.includes("discombobulated-2") ||
-    hay.includes("disco-2") ||
-    hay.includes("vibes-v0.4") ||
-    (name.toLowerCase() === "vibes") ||
+    low === "ordis" ||
+    low === "kilobyte" ||
+    low === "discombobulated-2" ||
+    low === "vibes-v0.4" ||
+    low === "vibes" ||
     hay.includes("element") ||
     hay.includes("diamond")
   ) {
-    return { tier: "easy", subTier: "diamond" };
+    return {
+      tier: "easy",
+      subTier: "diamond",
+      mechanics: low === "kilobyte" ? ["Ground Control", "Rotations"] : ["Basic Shots", "All Modes"],
+      supportedModes,
+    };
   }
 
-  // Medium — Champion tier (solid multi-mode bots without top SSL dominance)
+  // Medium — Champion tier (crisp flicks, fast strikes, multi-mode without full SSL dominance)
   if (
-    hay.includes("daizen") ||
-    hay.includes("taipan") ||
-    hay.includes("discombobulated-3") ||
-    hay.includes("disco-3") ||
-    hay.includes("london") ||
-    hay.includes("kiyo-v2") ||
-    hay.includes("kiyo 2") ||
-    hay.includes("astra") ||
-    (hay.includes("necto") && !hay.includes("nexto")) ||
-    hay.includes("(champ)")
+    low === "taipan" ||
+    low === "discombobulated-3" ||
+    low === "daizen" ||
+    low === "kiyo-v2.2" ||
+    low === "london" ||
+    low === "astra" ||
+    (hay.includes("necto") && !hay.includes("nexto"))
   ) {
-    return { tier: "medium", subTier: "champ" };
+    const mechanics =
+      low === "kiyo-v2.2"
+        ? ["Aerials", "Teamplay", "Advanced Mechanics"]
+        : low === "taipan"
+          ? ["100+ km/h Powershots", "Teamplay"]
+          : low === "daizen"
+            ? ["Aggressive Challenges", "Flicks"]
+            : ["Flicks", "Fast Recoveries"];
+    return { tier: "medium", subTier: "champ", mechanics, supportedModes };
   }
 
-  // Hard — Grand Champion tier
+  // Hard — Grand Champion tier (high aerials, strong possession, early flip resets)
   if (
-    hay.includes("wisp") ||
-    hay.includes("kiyo-v3") ||
-    hay.includes("kiyo 3") ||
-    hay.includes("zeus") ||
-    hay.includes("pulsar") ||
-    hay.includes("bonkdaddy-v2") ||
-    hay.includes("bonkdaddy-v4.5") ||
+    low === "wisp" ||
+    low === "kiyo-v3.0" ||
+    low === "zeus" ||
+    low === "pulsar-2.5" ||
+    low === "pulsar-gco" ||
+    low === "vibes-v0.6.2" ||
+    low === "bonkdaddy-v2.4" ||
+    low === "bonkdaddy-v4.5" ||
     hay.includes("nexto") ||
     hay.includes("ducky")
   ) {
-    return { tier: "hard", subTier: "gc" };
+    const mechanics =
+      low === "wisp"
+        ? ["Aerials", "Possession", "Teamplay"]
+        : low === "kiyo-v3.0"
+          ? ["Flip Resets", "Aerials", "Teamplay"]
+          : ["Aerials", "Flicks", "50/50s"];
+    return { tier: "hard", subTier: "gc", mechanics, supportedModes };
   }
 
-  // Hard — Supersonic Legend (SSL) tier (Vortex, RocketLM, Hyperion, Vora, Kiyo-v4, Vibes-v1, Chronos, BonkDaddy 4.14, Disco-4.5)
-  return { tier: "hard", subTier: "ssl" };
+  // Hard — Supersonic Legend (SSL) tier (Full mechanical flip-reset / air-dribble / pro-imitation bots!)
+  const mechanics =
+    low.includes("chronos")
+      ? ["Flip Resets", "Air Dribbles", "Flashy Mechanics"]
+      : low.includes("kiyo-v4")
+        ? ["Flip Resets", "Ceiling Shots", "Aerials"]
+        : low.includes("rocketlm")
+          ? ["Zen Pro Imitation", "Flip Resets", "Speedflip Kickoffs"]
+          : low.includes("vortex")
+            ? ["Ripple Successor", "Aerials", "Double Taps"]
+            : low.includes("hyperion")
+              ? ["653B Steps SSL", "Aerials", "Teamplay"]
+              : low.includes("vora")
+                ? ["SSL Mechanics", "Flip Resets", "Teamplay"]
+                : ["Flip Resets", "Aerials", "SSL Speed"];
+
+  return { tier: "hard", subTier: "ssl", mechanics, supportedModes };
 }
 
 export async function fetchRocketHostServers(): Promise<RocketHostServer[]> {
@@ -201,14 +263,15 @@ export async function fetchRocketHostBots(
     const name = b.name!;
     const displayName = b.display_name || name;
     const description = b.description || "Cloud-hosted RocketHost RLBot (0% local CPU load).";
+    const tags = b.tags ?? ["1v1", "2v2", "3v3"];
     return {
       name,
       displayName,
       family: b.family || "",
       description,
       developer: b.developer || "RLBot Community",
-      tags: b.tags ?? ["1v1", "2v2", "3v3"],
-      ...classifyRHostBot(name, displayName, description),
+      tags,
+      ...classifyRHostBot(name, displayName, description, tags),
     };
   });
 
@@ -218,7 +281,8 @@ export async function fetchRocketHostBots(
 
 /**
  * Resolves any requested bot names against a specific RocketHost server's live `ready` bot list.
- * Guarantees every returned bot name exists on that server so BOT_NOT_FOUND can never happen.
+ * Mode-aware (prefers 2v2/3v3 teamplay bots for 2v2/3v3 matches so bots never stand still or clump)
+ * and guarantees every returned bot name exists on that server so BOT_NOT_FOUND can never happen.
  */
 export function resolveBotsAgainstLiveList(params: {
   liveBots: RocketHostBot[];
@@ -226,6 +290,7 @@ export function resolveBotsAgainstLiveList(params: {
   count: number;
   difficulty: "easy" | "medium" | "hard";
   hardSubTier: "gc" | "ssl";
+  mode?: "1v1" | "2v2" | "3v3";
 }): { resolved: string[]; substitutions: string[] } {
   if (params.count <= 0) {
     return { resolved: [], substitutions: [] };
@@ -234,6 +299,7 @@ export function resolveBotsAgainstLiveList(params: {
     throw new Error("Selected RocketHost server currently reports 0 ready bots.");
   }
 
+  const mode = params.mode || "3v3";
   const byExact = new Map<string, RocketHostBot>();
   const byLower = new Map<string, RocketHostBot>();
   for (const b of params.liveBots) {
@@ -242,16 +308,21 @@ export function resolveBotsAgainstLiveList(params: {
     byLower.set(b.displayName.toLowerCase(), b);
   }
 
+  const filterByMode = (list: RocketHostBot[]) => {
+    const m = list.filter((b) => b.supportedModes.includes(mode));
+    return m.length > 0 ? m : list;
+  };
+
   const tierPool = (() => {
     if (params.difficulty === "hard") {
-      const exactSub = params.liveBots.filter(
-        (b) => b.tier === "hard" && b.subTier === params.hardSubTier
+      const exactSub = filterByMode(
+        params.liveBots.filter((b) => b.tier === "hard" && b.subTier === params.hardSubTier)
       );
       if (exactSub.length > 0) return exactSub;
     }
-    const exactTier = params.liveBots.filter((b) => b.tier === params.difficulty);
+    const exactTier = filterByMode(params.liveBots.filter((b) => b.tier === params.difficulty));
     if (exactTier.length > 0) return exactTier;
-    return params.liveBots;
+    return filterByMode(params.liveBots);
   })();
 
   const resolved: string[] = [];
@@ -260,14 +331,12 @@ export function resolveBotsAgainstLiveList(params: {
   for (let i = 0; i < params.count; i++) {
     const req = (params.requestedBots[i] || "").trim();
     if (req) {
-      // 1. Exact match
       const exact = byExact.get(req);
       if (exact) {
         resolved.push(exact.name);
         continue;
       }
 
-      // 2. Case-insensitive name/displayName match
       const low = req.toLowerCase();
       const ci = byLower.get(low);
       if (ci) {
@@ -275,7 +344,6 @@ export function resolveBotsAgainstLiveList(params: {
         continue;
       }
 
-      // 3. Alias match (e.g. AstraV5 -> Astra, RippleV1.1 -> Vortex)
       const aliases = RHOST_BOT_ALIASES[low] || [];
       const aliasHit = aliases
         .map((a) => byExact.get(a) || byLower.get(a.toLowerCase()))
@@ -286,7 +354,6 @@ export function resolveBotsAgainstLiveList(params: {
         continue;
       }
 
-      // 4. Prefix/substring match (e.g. "AstraV5" starts with "Astra", "Wisp v2" starts with "Wisp")
       const prefixHit = params.liveBots.find((b) => {
         const bn = b.name.toLowerCase();
         return low.startsWith(bn) || bn.startsWith(low);
@@ -297,7 +364,6 @@ export function resolveBotsAgainstLiveList(params: {
         continue;
       }
 
-      // 5. Fallback to a real ready bot in the requested difficulty tier
       const fallback = tierPool[i % tierPool.length];
       resolved.push(fallback.name);
       substitutions.push(`${req} → ${fallback.name}`);
@@ -310,9 +376,31 @@ export function resolveBotsAgainstLiveList(params: {
   return { resolved, substitutions };
 }
 
+export function buildRocketHostMutatorTags(mutators?: MatchMutatorOptions): string[] {
+  const tags = ["BotsNone", "PlayerCount8"];
+  if (!mutators) return tags;
+
+  if (mutators.matchLength === "TenMinutes") tags.push("10Minutes");
+  else if (mutators.matchLength === "TwentyMinutes") tags.push("20Minutes");
+  else if (mutators.matchLength === "Unlimited") tags.push("UnlimitedTime");
+
+  if (mutators.boostAmount === "UnlimitedBoost") tags.push("UnlimitedBooster");
+  else if (mutators.boostAmount === "SlowRecharge") tags.push("SlowRecharge");
+  else if (mutators.boostAmount === "RapidRecharge") tags.push("RapidRecharge");
+
+  if (mutators.gameSpeed === "SloMo") tags.push("SloMoGameSpeed");
+  else if (mutators.gameSpeed === "TimeWarp") tags.push("TimeWarpGameSpeed");
+
+  if (mutators.maxScore === "ThreeGoals") tags.push("Max3");
+  else if (mutators.maxScore === "FiveGoals") tags.push("Max5");
+  else if (mutators.maxScore === "TenGoals") tags.push("Max10");
+
+  return tags;
+}
+
 /**
- * Requests a dedicated RocketHost cloud match using the exact query schema verified from RLBot/gui/rockethost.go.
- * Commas between bot names are preserved unencoded (matching rockethost.go's strings.Join).
+ * Requests a dedicated, PASSWORD-LOCKED RocketHost cloud match using the exact query schema
+ * verified live against EU-HEL (HTTP 200 with ?Password=<secret>).
  * Returns the allocated IP:Port string for RLBotServer `start` / `open` commands.
  */
 export async function requestRocketHostMatch(params: {
@@ -320,14 +408,21 @@ export async function requestRocketHostMatch(params: {
   mapUpk: string;
   blueBots: string[];
   orangeBots: string[];
+  password?: string;
+  mutators?: MatchMutatorOptions;
 }): Promise<string> {
   const safeMap = params.mapUpk.replace(/[^a-zA-Z0-9_]/g, "") || "Stadium_P";
+  const safePassword = (params.password || "").replace(/[^a-zA-Z0-9]/g, "");
   const blueCsv = params.blueBots.map((b) => encodeURIComponent(b)).join(",");
   const orangeCsv = params.orangeBots.map((b) => encodeURIComponent(b)).join(",");
+  const mutatorCsv = buildRocketHostMutatorTags(params.mutators).join(",");
+  const pwSegment = safePassword ? `?Password=${safePassword}` : "";
 
   const url = `http://${params.serverAddress}/?mapName=${encodeURIComponent(
     safeMap
-  )}&gameMode=TAGame.GameInfo_Soccar_TA&mutators=BotsNone,PlayerCount8&networkOptions=?NumPublicConnections=10?NumOpenPublicConnections=10?Lan?Listen&rlbot=yes&blueBots=${blueCsv}&orangeBots=${orangeCsv}`;
+  )}&gameMode=TAGame.GameInfo_Soccar_TA&mutators=${encodeURIComponent(
+    mutatorCsv
+  )}&networkOptions=?NumPublicConnections=10?NumOpenPublicConnections=10?Lan?Listen${pwSegment}&rlbot=yes&blueBots=${blueCsv}&orangeBots=${orangeCsv}`;
 
   const res = await fetch(url, {
     signal: AbortSignal.timeout(30_000),

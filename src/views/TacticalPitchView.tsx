@@ -2,10 +2,14 @@ import { useState } from "react";
 import {
   Cloud,
   Cpu,
+  Crown,
+  Lock,
   Play,
   RefreshCw,
+  Search,
   ShieldAlert,
   ShieldCheck,
+  SlidersHorizontal,
   Square,
   Users,
 } from "lucide-react";
@@ -15,7 +19,7 @@ import {
   DIFFICULTY_PROFILES,
 } from "../lib/catalog";
 import { useHubStore } from "../store/hubStore";
-import type { GameMode, TeamSlot } from "../types/hub";
+import type { GameMode, MatchMutators, TeamSlot } from "../types/hub";
 
 export function TacticalPitchView() {
   const {
@@ -30,7 +34,9 @@ export function TacticalPitchView() {
     fillTeammateBots,
     customBlueBots,
     customOrangeBots,
+    matchMutators,
     setMatchConfig,
+    setMatchMutators,
     safety,
     hardware,
     selectedPlatform,
@@ -53,6 +59,14 @@ export function TacticalPitchView() {
   const [editingSlot, setEditingSlot] = useState<{ team: "blue" | "orange"; idx: number } | null>(
     null
   );
+  const [botPickerQuery, setBotPickerQuery] = useState("");
+  const [botPickerSubTier, setBotPickerSubTier] = useState<"all" | "diamond" | "champ" | "gc" | "ssl">("all");
+  const [showMutators, setShowMutators] = useState(false);
+
+  const isPartyLeader = !squad || !profile?.userId || squad.hostUserId === profile.userId;
+  const partyLeaderName = squad
+    ? squad.members.find((m) => m.userId === squad.hostUserId)?.displayName || squad.leaderName || "Leader"
+    : displayName;
 
   const humans = squad
     ? squad.members.map((m) => ({
@@ -80,19 +94,56 @@ export function TacticalPitchView() {
     customBlueBots: customBlueBots.length ? customBlueBots : undefined,
     customOrangeBots: customOrangeBots.length ? customOrangeBots : undefined,
     liveCloudBots: rocketHostBots,
+    liveLocalBots: localBots,
   });
 
   const diff = DIFFICULTY_PROFILES[selectedDifficulty];
   const activeServer = rocketHostServers.find((s) => s.address === selectedRocketHostServer);
 
-  const availableBotNames =
+  const selectableBots =
     selectedTransport === "rockethost"
       ? rocketHostBots.length > 0
-        ? rocketHostBots.map((b) => b.name)
-        : ["Ordis", "Kilobyte", "Daizen", "Taipan", "Astra", "Wisp", "Kiyo-v3.0", "Zeus", "Vortex", "RocketLM", "Hyperion", "Vora"]
-      : localBots.length > 0
-        ? localBots.map((b) => b.name)
-        : ["Element", "Necto", "Nexto", "Ripple v1.1", "SeerV6", "Fury", "Ducky", "Byte"];
+        ? rocketHostBots.map((b) => ({
+            name: b.name,
+            displayName: b.displayName || b.name,
+            subTier: b.subTier,
+            mechanics: b.mechanics || [],
+          }))
+        : [
+            { name: "Ordis", displayName: "Ordis", subTier: "diamond" as const, mechanics: ["Basic Shots"] },
+            { name: "Kilobyte", displayName: "Kilobyte", subTier: "diamond" as const, mechanics: ["Rotations"] },
+            { name: "Taipan", displayName: "Taipan", subTier: "champ" as const, mechanics: ["Powershots"] },
+            { name: "Daizen", displayName: "Daizen", subTier: "champ" as const, mechanics: ["Flicks"] },
+            { name: "Wisp", displayName: "Wisp v2", subTier: "gc" as const, mechanics: ["Aerials", "Teamplay"] },
+            { name: "Kiyo-v3.0", displayName: "Kiyo 3.0", subTier: "gc" as const, mechanics: ["Flip Resets"] },
+            { name: "Chronos-V2.2", displayName: "Chronos V2.2", subTier: "ssl" as const, mechanics: ["Flip Resets", "Air Dribbles"] },
+            { name: "Vortex", displayName: "Vortex", subTier: "ssl" as const, mechanics: ["Ripple Successor", "Aerials"] },
+            { name: "RocketLM", displayName: "RocketLM", subTier: "ssl" as const, mechanics: ["Zen Pro Imitation"] },
+            { name: "Hyperion", displayName: "Hyperion", subTier: "ssl" as const, mechanics: ["653B Steps SSL"] },
+            { name: "Kiyo-v4.0", displayName: "Kiyo 4.0", subTier: "ssl" as const, mechanics: ["Flip Resets"] },
+            { name: "Vora", displayName: "Vora 3.6", subTier: "ssl" as const, mechanics: ["SSL Mechanics"] },
+          ]
+      : localBots
+          .filter((b) => !b.excludedFromDefaults)
+          .map((b) => ({
+            name: b.name,
+            displayName: b.name,
+            subTier: b.subTier,
+            mechanics: b.mechanics || [],
+          }));
+
+  const filteredPickerBots = selectableBots.filter((b) => {
+    if (botPickerSubTier !== "all" && b.subTier !== botPickerSubTier) return false;
+    if (
+      botPickerQuery.trim() &&
+      !`${b.name} ${b.displayName} ${b.mechanics.join(" ")}`
+        .toLowerCase()
+        .includes(botPickerQuery.trim().toLowerCase())
+    ) {
+      return false;
+    }
+    return true;
+  });
 
   const handleAssignBot = (botName: string) => {
     if (!editingSlot) return;
@@ -160,17 +211,42 @@ export function TacticalPitchView() {
                   <button
                     key={t}
                     type="button"
+                    disabled={!isPartyLeader}
                     onClick={() => setMatchConfig({ difficulty: t })}
-                    className={`h-9 rounded-lg text-[11px] font-bold uppercase press-scale transition-colors ${
+                    className={`h-9 rounded-lg text-[11px] font-bold uppercase press-scale transition-colors disabled:opacity-50 ${
                       selectedDifficulty === t
                         ? "bg-white text-[#070A11]"
                         : "bg-white/6 text-slate-300 hover:bg-white/12"
                     }`}
                   >
-                    {t === "easy" ? "Diamond" : t === "medium" ? "Champ" : "GC/SSL"}
+                    {t === "easy" ? "Diamond" : t === "medium" ? "Champ" : "GC / SSL"}
                   </button>
                 ))}
               </div>
+              {selectedDifficulty === "hard" && (
+                <div className="grid grid-cols-2 gap-1.5 mt-1.5">
+                  {(
+                    [
+                      ["gc", "GC Tier"],
+                      ["ssl", "SSL · Flip Resets"],
+                    ] as const
+                  ).map(([sub, label]) => (
+                    <button
+                      key={sub}
+                      type="button"
+                      disabled={!isPartyLeader}
+                      onClick={() => setMatchConfig({ hardSubTier: sub })}
+                      className={`h-7 rounded-md text-[10px] font-bold uppercase transition-colors disabled:opacity-50 ${
+                        selectedHardSubTier === sub
+                          ? "bg-rose-500 text-white"
+                          : "bg-white/6 text-slate-300 hover:bg-white/12"
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
             </div>
 
             <div>
@@ -182,9 +258,10 @@ export function TacticalPitchView() {
               </label>
               <select
                 id="arena-select"
+                disabled={!isPartyLeader}
                 value={selectedArena}
                 onChange={(e) => setMatchConfig({ arena: e.target.value })}
-                className="mt-1.5 w-full h-9 px-3 rounded-lg bg-[#090E19] border border-white/14 text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
+                className="mt-1.5 w-full h-9 px-3 rounded-lg bg-[#090E19] border border-white/14 text-xs text-white focus:outline-none focus:border-[#D9FF3F] disabled:opacity-50"
               >
                 {ARENA_PRESETS.map((a) => (
                   <option key={a.upk} value={a.upk}>
@@ -192,6 +269,108 @@ export function TacticalPitchView() {
                   </option>
                 ))}
               </select>
+            </div>
+
+            {/* In-App Match Mutators & Rules (Works for Solo & Multiplayer!) */}
+            <div className="pt-2 border-t border-white/8 space-y-2">
+              <button
+                type="button"
+                onClick={() => setShowMutators((v) => !v)}
+                className="w-full flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-slate-300 hover:text-white"
+              >
+                <span className="flex items-center gap-1.5">
+                  <SlidersHorizontal className="w-3.5 h-3.5 text-[#D9FF3F]" />
+                  Match Rules & Mutators
+                </span>
+                <span className="text-[10px] text-slate-400">{showMutators ? "Hide" : "Customize"}</span>
+              </button>
+              {showMutators && (
+                <div className="space-y-2 pt-1 text-xs">
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div>
+                      <span className="block text-[10px] text-slate-400 uppercase mb-0.5">Time</span>
+                      <select
+                        disabled={!isPartyLeader}
+                        value={matchMutators.matchLength}
+                        onChange={(e) =>
+                          setMatchMutators({
+                            matchLength: e.target.value as MatchMutators["matchLength"],
+                          })
+                        }
+                        className="w-full h-8 px-2 rounded-md bg-[#090E19] border border-white/12 text-[11px] text-white"
+                      >
+                        <option value="FiveMinutes">5 Minutes</option>
+                        <option value="TenMinutes">10 Minutes</option>
+                        <option value="TwentyMinutes">20 Minutes</option>
+                        <option value="Unlimited">Unlimited</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-slate-400 uppercase mb-0.5">Boost</span>
+                      <select
+                        disabled={!isPartyLeader}
+                        value={matchMutators.boostAmount}
+                        onChange={(e) =>
+                          setMatchMutators({
+                            boostAmount: e.target.value as MatchMutators["boostAmount"],
+                          })
+                        }
+                        className="w-full h-8 px-2 rounded-md bg-[#090E19] border border-white/12 text-[11px] text-white"
+                      >
+                        <option value="NormalBoost">Normal</option>
+                        <option value="UnlimitedBoost">Unlimited</option>
+                        <option value="RapidRecharge">Fast Recharge</option>
+                        <option value="SlowRecharge">Slow Recharge</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-slate-400 uppercase mb-0.5">Max Goals</span>
+                      <select
+                        disabled={!isPartyLeader}
+                        value={matchMutators.maxScore}
+                        onChange={(e) =>
+                          setMatchMutators({
+                            maxScore: e.target.value as MatchMutators["maxScore"],
+                          })
+                        }
+                        className="w-full h-8 px-2 rounded-md bg-[#090E19] border border-white/12 text-[11px] text-white"
+                      >
+                        <option value="Unlimited">Unlimited</option>
+                        <option value="ThreeGoals">First to 3</option>
+                        <option value="FiveGoals">First to 5</option>
+                        <option value="TenGoals">First to 10</option>
+                      </select>
+                    </div>
+                    <div>
+                      <span className="block text-[10px] text-slate-400 uppercase mb-0.5">Speed</span>
+                      <select
+                        disabled={!isPartyLeader}
+                        value={matchMutators.gameSpeed}
+                        onChange={(e) =>
+                          setMatchMutators({
+                            gameSpeed: e.target.value as MatchMutators["gameSpeed"],
+                          })
+                        }
+                        className="w-full h-8 px-2 rounded-md bg-[#090E19] border border-white/12 text-[11px] text-white"
+                      >
+                        <option value="Default">Default</option>
+                        <option value="SloMo">Slo-Mo</option>
+                        <option value="TimeWarp">Time Warp</option>
+                      </select>
+                    </div>
+                  </div>
+                  <label className="flex items-center justify-between cursor-pointer pt-1">
+                    <span className="text-[11px] text-slate-300">Skip Goal Replays (Local)</span>
+                    <input
+                      type="checkbox"
+                      disabled={!isPartyLeader}
+                      checked={matchMutators.skipReplays}
+                      onChange={(e) => setMatchMutators({ skipReplays: e.target.checked })}
+                      className="w-3.5 h-3.5 accent-[#D9FF3F]"
+                    />
+                  </label>
+                </div>
+              )}
             </div>
 
             <div>
@@ -298,12 +477,20 @@ export function TacticalPitchView() {
         {/* CENTER FOCAL POINT (6 cols — Perspective Soccar Pitch + Formation Slots, Ref 1) */}
         <section className="lg:col-span-6 space-y-4">
           <div className="rounded-2xl p-5 glass-panel space-y-4">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center justify-between gap-2 flex-wrap">
               <div>
-                <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
-                  Tactical Formation
+                <div className="flex items-center gap-2 text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                  <span>Tactical Formation</span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-amber-400/15 text-amber-300 border border-amber-400/30 text-[10px]">
+                    <Crown className="w-3 h-3" />
+                    Leader: {partyLeaderName}
+                  </span>
+                  <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-300 border border-emerald-400/30 text-[10px]">
+                    <Lock className="w-2.5 h-2.5" />
+                    Private Password
+                  </span>
                 </div>
-                <h2 className="font-display text-3xl font-extrabold uppercase text-white leading-none">
+                <h2 className="font-display text-3xl font-extrabold uppercase text-white leading-none mt-1">
                   {lineup.summaryLabel}
                 </h2>
               </div>
@@ -315,7 +502,11 @@ export function TacticalPitchView() {
                   backgroundColor: `${diff.accentHex}18`,
                 }}
               >
-                {diff.rankLabel}
+                {selectedDifficulty === "hard"
+                  ? selectedHardSubTier === "ssl"
+                    ? "SSL TIER"
+                    : "GC TIER"
+                  : diff.rankLabel}
               </span>
             </div>
 
@@ -442,37 +633,74 @@ export function TacticalPitchView() {
               </div>
             </div>
 
-            {/* Inline Quick Bot Swapper when clicking a bot node */}
+            {/* Inline Searchable & Rank-Filtered Bot Swapper (ALL verified bots — no 16-bot cap!) */}
             {editingSlot && (
               <div className="rounded-xl p-3.5 bg-[#090F1D] border border-[#D9FF3F]/40 space-y-2.5">
-                <div className="flex items-center justify-between text-xs">
+                <div className="flex items-center justify-between text-xs gap-2 flex-wrap">
                   <span className="font-semibold text-[#D9FF3F] uppercase tracking-wider">
-                    Pick Bot for {editingSlot.team} Slot #{editingSlot.idx + 1}
+                    Pick Bot for {editingSlot.team} Slot #{editingSlot.idx + 1} ({filteredPickerBots.length})
                   </span>
-                  <button
-                    type="button"
-                    onClick={() => setEditingSlot(null)}
-                    className="text-slate-400 hover:text-white"
-                  >
-                    Cancel
-                  </button>
-                </div>
-                <div className="flex flex-wrap gap-1.5">
-                  {availableBotNames.slice(0, 16).map((name) => (
+                  <div className="flex items-center gap-1.5">
+                    <div className="relative">
+                      <Search className="w-3 h-3 text-slate-400 absolute left-2 top-1/2 -translate-y-1/2" />
+                      <input
+                        type="text"
+                        value={botPickerQuery}
+                        onChange={(e) => setBotPickerQuery(e.target.value)}
+                        placeholder="Search flip resets, Chronos..."
+                        className="h-7 pl-6 pr-2 rounded-md bg-black/50 border border-white/12 text-[11px] text-white w-44 focus:outline-none focus:border-[#D9FF3F]"
+                      />
+                    </div>
                     <button
-                      key={name}
                       type="button"
-                      onClick={() => handleAssignBot(name)}
-                      className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-[#D9FF3F] hover:text-[#070A11] text-xs font-medium text-white transition-colors"
+                      onClick={() => {
+                        setEditingSlot(null);
+                        setBotPickerQuery("");
+                        setBotPickerSubTier("all");
+                      }}
+                      className="text-slate-400 hover:text-white px-1.5"
                     >
-                      {name}
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+                <div className="flex gap-1 flex-wrap">
+                  {(["all", "diamond", "champ", "gc", "ssl"] as const).map((st) => (
+                    <button
+                      key={st}
+                      type="button"
+                      onClick={() => setBotPickerSubTier(st)}
+                      className={`px-2 py-0.5 rounded text-[10px] font-bold uppercase ${
+                        botPickerSubTier === st
+                          ? "bg-[#D9FF3F] text-[#070A11]"
+                          : "bg-white/8 text-slate-300 hover:bg-white/14"
+                      }`}
+                    >
+                      {st === "all" ? "All Ranks" : st}
+                    </button>
+                  ))}
+                </div>
+                <div className="flex flex-wrap gap-1.5 max-h-40 overflow-y-auto pr-1">
+                  {filteredPickerBots.map((bot) => (
+                    <button
+                      key={bot.name}
+                      type="button"
+                      onClick={() => {
+                        handleAssignBot(bot.name);
+                        setBotPickerQuery("");
+                      }}
+                      className="px-2.5 py-1 rounded-lg bg-white/8 hover:bg-[#D9FF3F] hover:text-[#070A11] text-xs font-medium text-white transition-colors flex items-center gap-1.5"
+                      title={bot.mechanics.join(" • ")}
+                    >
+                      <span>{bot.displayName}</span>
+                      <span className="text-[9px] font-bold uppercase opacity-75">{bot.subTier}</span>
                     </button>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* Primary Launch / Stop CTA Bar */}
+            {/* Primary Launch / Stop CTA Bar (Enforces Party Leader authority in squads!) */}
             <div className="flex items-center gap-3">
               {inOfflineMatch ? (
                 <button
@@ -482,6 +710,15 @@ export function TacticalPitchView() {
                 >
                   <Square className="w-4 h-4 fill-current" />
                   <span>Stop Match & Return to Hub</span>
+                </button>
+              ) : !isPartyLeader ? (
+                <button
+                  type="button"
+                  disabled
+                  className="flex-1 h-12 rounded-xl bg-white/10 border border-amber-400/35 text-amber-200 font-bold text-sm uppercase tracking-wider flex items-center justify-center gap-2.5"
+                >
+                  <Crown className="w-4 h-4 text-amber-300" />
+                  <span>Waiting for Party Leader ({partyLeaderName}) to Launch...</span>
                 </button>
               ) : (
                 <button
@@ -493,8 +730,8 @@ export function TacticalPitchView() {
                   <Play className="w-4 h-4 fill-current" />
                   <span>
                     {launching
-                      ? launchMessage || "Launching Offline Match..."
-                      : `Launch Offline ${selectedMode.toUpperCase()} (${lineup.summaryLabel})`}
+                      ? launchMessage || "Launching Private Offline Match..."
+                      : `Launch Private ${selectedMode.toUpperCase()} (${lineup.summaryLabel})`}
                   </span>
                 </button>
               )}

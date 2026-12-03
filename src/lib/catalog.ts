@@ -1,4 +1,10 @@
-import type { DifficultyTier, GameMode, HardSubTier, RocketHostBot } from "../types/hub";
+import type {
+  DifficultyTier,
+  DiscoveredBot,
+  GameMode,
+  HardSubTier,
+  RocketHostBot,
+} from "../types/hub";
 
 export interface ArenaPreset {
   upk: string;
@@ -44,7 +50,7 @@ export const DIFFICULTY_PROFILES: Record<DifficultyTier, DifficultyProfile> = {
     tagline: "Human-like misreads & solid ground pressure — ideal for Diamond drills & warmups.",
     accentHex: "#38BDF8",
     glowRgba: "rgba(56, 189, 248, 0.24)",
-    defaultLocalBots: ["Element", "Byte", "Element"],
+    defaultLocalBots: ["Phoenix CS", "Element", "Phoenix CS"],
     defaultCloudBots: ["Ordis", "Kilobyte", "Discombobulated-2"],
     stats: { MEC: 74, FLK: 76, AER: 69, DEF: 78, SPD: 79, TMW: 75 },
   },
@@ -56,8 +62,8 @@ export const DIFFICULTY_PROFILES: Record<DifficultyTier, DifficultyProfile> = {
     tagline: "Crisp flicks, disciplined saves, and quick challenges tuned for Champ squads.",
     accentHex: "#A855F7",
     glowRgba: "rgba(168, 85, 247, 0.26)",
-    defaultLocalBots: ["Necto", "Ducky", "Kilobyte"],
-    defaultCloudBots: ["Daizen", "Taipan", "Astra"],
+    defaultLocalBots: ["Kilobyte[Champ I]", "Necto", "Ducky"],
+    defaultCloudBots: ["Taipan", "Discombobulated-3", "Kiyo-v2.2"],
     stats: { MEC: 84, FLK: 89, AER: 81, DEF: 86, SPD: 87, TMW: 85 },
   },
   hard: {
@@ -65,12 +71,12 @@ export const DIFFICULTY_PROFILES: Record<DifficultyTier, DifficultyProfile> = {
     label: "HARD",
     rankLabel: "GC / SSL TIER",
     rating: 96,
-    tagline: "Relentless GC1–SSL neural-network opponents with rapid recoveries and lethal precision.",
+    tagline: "Mechanical GC–SSL aerial, flip-reset, and pro-imitation bots with relentless speed.",
     accentHex: "#F43F5E",
     glowRgba: "rgba(244, 63, 94, 0.28)",
-    defaultLocalBots: ["Nexto", "Ripple v1.1", "Wisp v2"],
-    defaultCloudBots: ["Vortex", "RocketLM", "Hyperion"],
-    stats: { MEC: 96, FLK: 97, AER: 94, DEF: 95, SPD: 98, TMW: 93 },
+    defaultLocalBots: ["ChronosV2.1", "GalactusV2", "Ripple v1.1"],
+    defaultCloudBots: ["Chronos-V2.2", "Vortex", "RocketLM"],
+    stats: { MEC: 96, FLK: 97, AER: 96, DEF: 95, SPD: 98, TMW: 94 },
   },
 };
 
@@ -79,31 +85,65 @@ export function getPresetBotsForMatch(
   hardSubTier: HardSubTier,
   transport: "rockethost" | "p2p",
   count: number,
-  liveCloudBots?: RocketHostBot[]
+  liveCloudBots?: RocketHostBot[],
+  mode: GameMode = "3v3",
+  liveLocalBots?: DiscoveredBot[]
 ): string[] {
   if (count <= 0) return [];
   let pool: string[] = [];
 
   if (transport === "rockethost" && liveCloudBots && liveCloudBots.length > 0) {
+    const byMode = (list: RocketHostBot[]) => {
+      const m = list.filter((b) => !b.supportedModes || b.supportedModes.includes(mode));
+      return m.length > 0 ? m : list;
+    };
     const exact =
       difficulty === "hard"
-        ? liveCloudBots.filter((b) => b.tier === "hard" && b.subTier === hardSubTier)
-        : liveCloudBots.filter((b) => b.tier === difficulty);
-    const matched =
-      exact.length > 0
-        ? exact
-        : liveCloudBots.filter((b) => b.tier === difficulty);
-    pool = (matched.length > 0 ? matched : liveCloudBots).map((b) => b.name);
+        ? byMode(liveCloudBots.filter((b) => b.tier === "hard" && b.subTier === hardSubTier))
+        : byMode(liveCloudBots.filter((b) => b.tier === difficulty));
+    const matched = exact.length > 0 ? exact : byMode(liveCloudBots.filter((b) => b.tier === difficulty));
+    // Prioritize flashy mechanical aerial/flip-reset bots at the front of SSL!
+    const sorted =
+      difficulty === "hard" && hardSubTier === "ssl"
+        ? [...(matched.length > 0 ? matched : liveCloudBots)].sort((a, b) => {
+            const rank = (n: string) => {
+              const l = n.toLowerCase();
+              if (l.includes("chronos")) return 0;
+              if (l.includes("vortex")) return 1;
+              if (l.includes("rocketlm")) return 2;
+              if (l.includes("kiyo-v4")) return 3;
+              if (l.includes("hyperion")) return 4;
+              if (l.includes("vora")) return 5;
+              return 10;
+            };
+            return rank(a.name) - rank(b.name);
+          })
+        : matched.length > 0
+          ? matched
+          : liveCloudBots;
+    pool = sorted.map((b) => b.name);
+  } else if (transport === "p2p" && liveLocalBots && liveLocalBots.length > 0) {
+    const clean = liveLocalBots.filter((b) => !b.excludedFromDefaults);
+    const byMode = (list: DiscoveredBot[]) => {
+      const m = list.filter((b) => !b.supportedModes || b.supportedModes.includes(mode));
+      return m.length > 0 ? m : list;
+    };
+    const exact =
+      difficulty === "hard"
+        ? byMode(clean.filter((b) => b.tier === "hard" && b.subTier === hardSubTier))
+        : byMode(clean.filter((b) => b.tier === difficulty));
+    const matched = exact.length > 0 ? exact : byMode(clean.filter((b) => b.tier === difficulty));
+    pool = (matched.length > 0 ? matched : clean).map((b) => b.name);
   } else if (difficulty === "hard" && hardSubTier === "gc") {
     pool =
       transport === "rockethost"
-        ? ["Wisp", "Kiyo-v3.0", "Zeus"]
-        : ["Nexto", "Nexto", "Wisp v2"];
+        ? ["Wisp", "Kiyo-v3.0", "Pulsar-2.5"]
+        : ["Wisp v2-75B", "Nexto", "Megabyte"];
   } else if (difficulty === "hard" && hardSubTier === "ssl") {
     pool =
       transport === "rockethost"
-        ? ["Vortex", "RocketLM", "Hyperion"]
-        : ["Ripple v1.1", "Fury", "SeerV6"];
+        ? ["Chronos-V2.2", "Vortex", "RocketLM"]
+        : ["ChronosV2.1", "GalactusV2", "Ripple v1.1"];
   } else {
     const profile = DIFFICULTY_PROFILES[difficulty];
     pool = transport === "rockethost" ? profile.defaultCloudBots : profile.defaultLocalBots;
@@ -140,6 +180,7 @@ export function computeMatchLineup(params: {
   customBlueBots?: string[];
   customOrangeBots?: string[];
   liveCloudBots?: RocketHostBot[];
+  liveLocalBots?: DiscoveredBot[];
 }): ResolvedLineup {
   const teamSize = getTeamSizeForMode(params.mode);
   const blueHumans = params.humans.filter((h) => h.team === "blue").slice(0, teamSize);
@@ -155,14 +196,18 @@ export function computeMatchLineup(params: {
     params.hardSubTier,
     params.transport,
     neededBlueBots,
-    params.liveCloudBots
+    params.liveCloudBots,
+    params.mode,
+    params.liveLocalBots
   );
   const defaultOrange = getPresetBotsForMatch(
     params.difficulty,
     params.hardSubTier,
     params.transport,
     neededOrangeBots,
-    params.liveCloudBots
+    params.liveCloudBots,
+    params.mode,
+    params.liveLocalBots
   );
 
   const blueBots =

@@ -156,16 +156,24 @@ export function decodeCoreMessageType(flatbufBytes: Uint8Array): number {
 
 /**
  * Verified Unreal Engine 3 LAN listen-server command matching RocketPlugin.cpp & RLBot Wiki.
- * ALWAYS sets PlayerCount8 & NumPublicConnections=10 so bots NEVER despawn after demolitions!
+ * ALWAYS sets PlayerCount8 & NumPublicConnections=10 so bots NEVER despawn after demolitions,
+ * AND supports ?Password=<secret> so nobody outside your squad can ever join!
  */
-export function buildLanHostCommand(mapUpk: string, extraMutators: string[] = []): string {
+export function buildLanHostCommand(
+  mapUpk: string,
+  extraMutators: string[] = [],
+  password = ""
+): string {
   const safeMap = mapUpk.replace(/[^a-zA-Z0-9_]/g, "") || "Stadium_P";
+  const safePassword = password.replace(/[^a-zA-Z0-9]/g, "");
   const tags = ["BotsNone", "PlayerCount8", ...extraMutators.filter(Boolean)].join(",");
-  return `open ${safeMap}?Playtest?game=TAGame.GameInfo_Soccar_TA?GameTags=${tags}?NumPublicConnections=10?NumOpenPublicConnections=10?Lan?Listen`;
+  const pwPart = safePassword ? `?Password=${safePassword}` : "";
+  return `open ${safeMap}?Playtest?game=TAGame.GameInfo_Soccar_TA?GameTags=${tags}?NumPublicConnections=10?NumOpenPublicConnections=10?Lan?Listen${pwPart}`;
 }
 
 export function buildLanJoinCommand(hostIp: string, port = 7777, password = ""): string {
-  return `open ${hostIp}:${port}?Lan?Password=${password}`;
+  const safePassword = password.replace(/[^a-zA-Z0-9]/g, "");
+  return `open ${hostIp}:${port}?Lan?Password=${safePassword}`;
 }
 
 export interface DiscoveredBot {
@@ -178,6 +186,9 @@ export interface DiscoveredBot {
   funFact: string;
   language: string;
   tags: string[];
+  supportedModes: Array<"1v1" | "2v2" | "3v3">;
+  mechanics: string[];
+  excludedFromDefaults: boolean;
   hivemind: boolean;
   tier: "easy" | "medium" | "hard";
   subTier: "diamond" | "champ" | "gc" | "ssl";
@@ -203,42 +214,162 @@ function parseSimpleTomlStrings(content: string): Record<string, string> {
   return map;
 }
 
-function classifyBot(name: string, agentId: string): {
+function classifyBot(
+  name: string,
+  agentId: string,
+  tags: string[] = [],
+  description = ""
+): {
   tier: "easy" | "medium" | "hard";
   subTier: "diamond" | "champ" | "gc" | "ssl";
   cpuCost: "low" | "medium" | "high";
   requiresFiveMinMatch: boolean;
+  mechanics: string[];
+  supportedModes: Array<"1v1" | "2v2" | "3v3">;
+  excludedFromDefaults: boolean;
 } {
   const hay = `${name} ${agentId}`.toLowerCase();
-  if (hay.includes("element") || hay.includes("tensor") || hay.includes("beast") || hay.includes("phoenix")) {
-    return { tier: "easy", subTier: "diamond", cpuCost: "low", requiresFiveMinMatch: false };
+  const lowTags = tags.map((t) => t.toLowerCase());
+  const lowDesc = description.toLowerCase();
+
+  // Exclude bots that sit in net, break on multiplayer joins, play Hoops only, or are meme bots!
+  const excludedFromDefaults =
+    lowTags.includes("memebot") ||
+    lowTags.includes("heatseeker") ||
+    lowTags.includes("hoops") ||
+    hay.includes("justin") ||
+    hay.includes("caya") ||
+    hay.includes("swishy") ||
+    hay.includes("mirror") ||
+    hay.includes("bowie") ||
+    hay.includes("noob") ||
+    hay.includes("party") ||
+    hay.includes("toxic") ||
+    hay.includes("kickoffonly");
+
+  const supportedModes: Array<"1v1" | "2v2" | "3v3"> = [];
+  if (lowTags.includes("1v1")) supportedModes.push("1v1");
+  if (lowTags.includes("2v2") || lowTags.includes("teamplay") || lowTags.includes("teamwork")) {
+    supportedModes.push("2v2");
   }
-  if (hay.includes("necto") && !hay.includes("nexto")) {
-    return { tier: "medium", subTier: "champ", cpuCost: "low", requiresFiveMinMatch: false };
+  if (lowTags.includes("3v3") || lowTags.includes("teamplay") || lowTags.includes("teamwork") || lowDesc.includes("3v3")) {
+    supportedModes.push("3v3");
   }
-  if (hay.includes("kilobyte") || hay.includes("ducky")) {
-    return { tier: "medium", subTier: "champ", cpuCost: "medium", requiresFiveMinMatch: false };
+  if (supportedModes.length === 0) supportedModes.push("1v1", "2v2", "3v3");
+
+  // Easy — Diamond tier
+  if (
+    hay.includes("element") ||
+    hay.includes("tensor") ||
+    hay.includes("beast") ||
+    hay.includes("phoenix") ||
+    hay.includes("kira")
+  ) {
+    return {
+      tier: "easy",
+      subTier: "diamond",
+      cpuCost: "low",
+      requiresFiveMinMatch: false,
+      mechanics: hay.includes("phoenix") ? ["Rotations", "Teamplay"] : ["Dribbles", "Ground Shots"],
+      supportedModes,
+      excludedFromDefaults,
+    };
   }
-  if (hay.includes("nexto") || hay.includes("wisp")) {
-    return { tier: "hard", subTier: "gc", cpuCost: "medium", requiresFiveMinMatch: false };
+
+  // Medium — Champion tier
+  if (
+    (hay.includes("necto") && !hay.includes("nexto")) ||
+    hay.includes("kilobyte") ||
+    hay.includes("ducky") ||
+    hay.includes("willo")
+  ) {
+    return {
+      tier: "medium",
+      subTier: "champ",
+      cpuCost: "low",
+      requiresFiveMinMatch: false,
+      mechanics: hay.includes("willo")
+        ? ["3v3 Positioning", "Possession"]
+        : ["Flicks", "Teamplay", "Saves"],
+      supportedModes,
+      excludedFromDefaults,
+    };
   }
+
+  // Hard — Grand Champion tier
+  if (
+    hay.includes("nexto") ||
+    hay.includes("wisp") ||
+    hay.includes("megabyte") ||
+    hay.includes("rain") ||
+    hay.includes("chadgpt") ||
+    hay.includes("dice")
+  ) {
+    return {
+      tier: "hard",
+      subTier: "gc",
+      cpuCost: "medium",
+      requiresFiveMinMatch: false,
+      mechanics: hay.includes("wisp")
+        ? ["Aerials", "Possession", "Teamplay"]
+        : hay.includes("chadgpt")
+          ? ["3v3 Hivemind Passing", "Rotations"]
+          : ["Flicks", "Aerials", "Fast Challenges"],
+      supportedModes,
+      excludedFromDefaults,
+    };
+  }
+
+  // Hard — SSL tier (Aerials, Flip Resets, Double Taps, Pro Replays!)
   if (hay.includes("seer") || hay.includes("lebot")) {
-    return { tier: "hard", subTier: "ssl", cpuCost: "high", requiresFiveMinMatch: true };
+    return {
+      tier: "hard",
+      subTier: "ssl",
+      cpuCost: "high",
+      requiresFiveMinMatch: true,
+      mechanics: ["Flip Resets", "SSL Mechanics", "Teamplay"],
+      supportedModes,
+      excludedFromDefaults,
+    };
   }
   if (
+    hay.includes("chronos") ||
+    hay.includes("galactus") ||
     hay.includes("ripple") ||
     hay.includes("vortex") ||
     hay.includes("fury") ||
-    hay.includes("galactus") ||
-    hay.includes("dice") ||
-    hay.includes("megabyte") ||
-    hay.includes("byte") ||
-    hay.includes("chronos") ||
-    hay.includes("kira")
+    name.trim() === "?" ||
+    hay.includes("questionmark")
   ) {
-    return { tier: "hard", subTier: "ssl", cpuCost: "high", requiresFiveMinMatch: false };
+    const mechanics = hay.includes("chronos")
+      ? ["Flip Resets", "Air Dribbles", "Flashy Mechanics"]
+      : hay.includes("galactus")
+        ? ["Flip Resets", "Aerials", "Multi-Mode"]
+        : hay.includes("ripple")
+          ? ["RLCS Replays", "Aerials", "Double Taps"]
+          : hay.includes("fury")
+            ? ["200B Steps", "Dribbles & Passes", "Aerials"]
+            : ["1.6T Steps SSL", "Aerials", "Flip Resets"];
+    return {
+      tier: "hard",
+      subTier: "ssl",
+      cpuCost: "high",
+      requiresFiveMinMatch: false,
+      mechanics,
+      supportedModes,
+      excludedFromDefaults,
+    };
   }
-  return { tier: "easy", subTier: "diamond", cpuCost: "low", requiresFiveMinMatch: false };
+
+  return {
+    tier: "medium",
+    subTier: "champ",
+    cpuCost: "low",
+    requiresFiveMinMatch: false,
+    mechanics: ["Soccar"],
+    supportedModes,
+    excludedFromDefaults,
+  };
 }
 
 export function scanInstalledBots(): DiscoveredBot[] {
@@ -269,9 +400,9 @@ export function scanInstalledBots(): DiscoveredBot[] {
           const kv = parseSimpleTomlStrings(raw);
           const name = kv.name || path.basename(dir);
           const agentId = kv.agent_id || name.toLowerCase();
-          const cls = classifyBot(name, agentId);
           const tagsRaw = kv.tags || "";
           const tags = Array.from(tagsRaw.matchAll(/["']([^"']+)["']/g)).map((m) => m[1]);
+          const cls = classifyBot(name, agentId, tags, kv.description || "");
           bots.push({
             id: `local:${agentId}`,
             name,
@@ -315,7 +446,11 @@ export interface GeneratedMatchTomlInput {
   blueBotConfigPaths: string[];
   orangeBotConfigPaths: string[];
   includeLocalHumanBlue?: boolean;
-  matchLength?: "FiveMinutes" | "TenMinutes" | "Unlimited";
+  matchLength?: "FiveMinutes" | "TenMinutes" | "TwentyMinutes" | "Unlimited";
+  boostAmount?: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge";
+  gameSpeed?: "Default" | "SloMo" | "TimeWarp";
+  maxScore?: "Unlimited" | "ThreeGoals" | "FiveGoals" | "TenGoals";
+  skipReplays?: boolean;
   launcher?: RlbotLauncherName;
   launcherArg?: "" | "heroic" | "legendary";
 }
@@ -337,12 +472,16 @@ export function buildMatchToml(input: GeneratedMatchTomlInput): string {
     "[match]",
     'game_mode = "Soccar"',
     `game_map_upk = "${input.mapUpk}"`,
+    `skip_replays = ${input.skipReplays ? "true" : "false"}`,
     `existing_match_behavior = "${input.existingMatchBehavior}"`,
     "enable_state_setting = true",
     'enable_rendering = "OnByDefault"',
     "",
     "[mutators]",
     `match_length = "${input.matchLength ?? "FiveMinutes"}"`,
+    `boost_amount = "${input.boostAmount ?? "NormalBoost"}"`,
+    `game_speed = "${input.gameSpeed ?? "Default"}"`,
+    `max_score = "${input.maxScore ?? "Unlimited"}"`,
     "",
   ];
 
@@ -668,11 +807,16 @@ export class RLBotServerController {
   }
 
   /**
-   * Sets BelowNormal priority (16384) on local bot worker processes inside %LOCALAPPDATA%\RLBot5\bots
-   * so Rocket League's render/physics loop retains priority on 4–6 core CPUs.
+   * Anti-lag CPU scheduling:
+   * - Promotes offline RocketLeague.exe to AboveNormal (32768) for rock-solid frame pacing.
+   * - Pins local bot worker processes inside %LOCALAPPDATA%\RLBot5\bots to BelowNormal (16384)
+   *   so neural-network inference NEVER causes micro-stutters in Rocket League.
    */
   async deprioritizeBotProcesses(): Promise<void> {
     const ps = `
+      Get-CimInstance Win32_Process -Filter "Name='RocketLeague.exe'" -ErrorAction SilentlyContinue |
+        Where-Object { $_.CommandLine -like '*-rlbot*' } |
+        ForEach-Object { $_.SetPriority(32768) | Out-Null };
       Get-CimInstance Win32_Process -ErrorAction SilentlyContinue |
         Where-Object { $_.ExecutablePath -like '*RLBot5\\bots*' } |
         ForEach-Object { $_.SetPriority(16384) | Out-Null }

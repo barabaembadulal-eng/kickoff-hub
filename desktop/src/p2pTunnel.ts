@@ -139,6 +139,7 @@ export class HostUdpTunnel {
   private readonly externalSock: dgram.Socket;
   private readonly sessionKey: Buffer;
   private readonly rlTargetPort: number;
+  private readonly allowedPeerIds: Set<string> | null;
   private readonly onRelayOut?: (peerId: string, frameB64: string) => void;
   private readonly peers = new Map<
     string,
@@ -158,10 +159,15 @@ export class HostUdpTunnel {
   constructor(options: {
     sessionKey: Buffer;
     rlTargetPort?: number;
+    allowedPeerIds?: string[];
     onRelayOut?: (peerId: string, frameB64: string) => void;
   }) {
     this.sessionKey = options.sessionKey;
     this.rlTargetPort = options.rlTargetPort ?? 7777;
+    this.allowedPeerIds =
+      options.allowedPeerIds && options.allowedPeerIds.length > 0
+        ? new Set(options.allowedPeerIds)
+        : null;
     this.onRelayOut = options.onRelayOut;
     this.externalSock = dgram.createSocket("udp4");
   }
@@ -171,6 +177,12 @@ export class HostUdpTunnel {
       this.externalSock.once("error", reject);
       this.externalSock.bind(bindPort, "0.0.0.0", () => {
         this.externalSock.off("error", reject);
+        try {
+          this.externalSock.setRecvBufferSize(1024 * 1024);
+          this.externalSock.setSendBufferSize(1024 * 1024);
+        } catch {
+          // OS may cap UDP buffer sizes
+        }
         resolve();
       });
     });
@@ -182,6 +194,7 @@ export class HostUdpTunnel {
     this.externalSock.on("message", (msg, rinfo) => {
       const decoded = decryptTunnelFrame(this.sessionKey, msg);
       if (!decoded) return;
+      if (this.allowedPeerIds && !this.allowedPeerIds.has(decoded.peerId)) return;
       this.handleInboundFrame(decoded.peerId, decoded.magic, decoded.payload, rinfo.address, rinfo.port);
     });
 
@@ -195,6 +208,7 @@ export class HostUdpTunnel {
     const raw = Buffer.from(frameB64, "base64");
     const decoded = decryptTunnelFrame(this.sessionKey, raw);
     if (!decoded) return;
+    if (this.allowedPeerIds && !this.allowedPeerIds.has(decoded.peerId)) return;
     this.handleInboundFrame(decoded.peerId, decoded.magic, decoded.payload, null, null);
   }
 

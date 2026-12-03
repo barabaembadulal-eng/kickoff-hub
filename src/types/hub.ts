@@ -6,6 +6,15 @@ export type TransportMode = "rockethost" | "p2p";
 export type TeamSlot = "blue" | "orange" | "spectator";
 export type PresenceStatus = "offline" | "online_hub" | "in_lobby" | "voting" | "in_match";
 export type LauncherPlatform = "steam" | "epic" | "heroic" | "legendary";
+export type SquadPrivacy = "invite_only" | "friends_only" | "code_join";
+
+export interface MatchMutators {
+  matchLength: "FiveMinutes" | "TenMinutes" | "TwentyMinutes" | "Unlimited";
+  boostAmount: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge";
+  gameSpeed: "Default" | "SloMo" | "TimeWarp";
+  maxScore: "Unlimited" | "ThreeGoals" | "FiveGoals" | "TenGoals";
+  skipReplays: boolean;
+}
 
 export interface DetectedInstall {
   platform: "steam" | "epic" | "custom";
@@ -71,6 +80,9 @@ export interface DiscoveredBot {
   funFact: string;
   language: string;
   tags: string[];
+  supportedModes?: GameMode[];
+  mechanics?: string[];
+  excludedFromDefaults?: boolean;
   hivemind: boolean;
   tier: DifficultyTier;
   subTier: "diamond" | "champ" | "gc" | "ssl";
@@ -96,6 +108,8 @@ export interface RocketHostBot {
   description: string;
   developer: string;
   tags: string[];
+  supportedModes?: GameMode[];
+  mechanics?: string[];
   tier: DifficultyTier;
   subTier: "diamond" | "champ" | "gc" | "ssl";
 }
@@ -143,9 +157,23 @@ export interface SquadState {
   squadId: string;
   inviteCode: string;
   hostUserId: string;
+  leaderName?: string;
+  privacy?: SquadPrivacy;
+  invitedUserIds?: string[];
   status: "lobby" | "voting" | "launching" | "in_match";
   tieBreakMode: "random" | "host";
   members: SquadMember[];
+  matchConfig?: {
+    mode?: GameMode;
+    difficulty?: DifficultyTier;
+    hardSubTier?: HardSubTier;
+    arena?: string;
+    transport?: TransportMode;
+    fillTeammateBots?: boolean;
+    customBlueBots?: string[];
+    customOrangeBots?: string[];
+    mutators?: Partial<MatchMutators>;
+  } | null;
   tally: {
     mode: GameMode;
     difficulty: DifficultyTier;

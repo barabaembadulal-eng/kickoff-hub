@@ -113,7 +113,7 @@ HOW TO PLAY PRIVATE MULTIPLAYER WITH FRIENDS (ZERO EAC!):
    then press "Launch Offline Match"!
 
 LIVE FRIENDS SERVER (ALREADY PRE-CONFIGURED):
-  wss://kickoff-hub.charlofg.workers.dev/ws
+  wss://kickoff-hub.dreccandevelopment.workers.dev/ws
 
 SAFETY GUARANTEE:
   Kickoff Hub launches strictly through RLBotServer.exe v5 (Steam / Epic / Heroic / Legendary

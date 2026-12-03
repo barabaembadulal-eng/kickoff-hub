@@ -32,14 +32,16 @@ function generateFriendCode(displayName, existingCodes) {
 function generateInviteCode(existing) {
   const chars = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
   for (let attempt = 0; attempt < 60; attempt++) {
-    let suffix = "";
+    let p1 = "";
+    let p2 = "";
     for (let i = 0; i < 4; i++) {
-      suffix += chars[randomInt(0, chars.length)];
+      p1 += chars[randomInt(0, chars.length)];
+      p2 += chars[randomInt(0, chars.length)];
     }
-    const code = `KICK-${suffix}`;
+    const code = `KICK-${p1}-${p2}`;
     if (!existing.has(code)) return code;
   }
-  return `KICK-${randomInt(1000, 9999)}`;
+  return `KICK-${randomInt(1000, 9999)}-${randomInt(1000, 9999)}`;
 }
 
 function tallyVotes(members, hostUserId, tieBreakMode) {
@@ -301,15 +303,20 @@ export class KickoffHubDO extends DurableObject {
 
   serializeSquad(room) {
     const tally = tallyVotes(room.members, room.hostUserId, room.tieBreakMode);
+    const leader = room.members.find((m) => m.userId === room.hostUserId) || room.members[0];
     return {
       squadId: room.squadId,
       inviteCode: room.inviteCode,
       hostUserId: room.hostUserId,
+      leaderName: leader?.displayName || "Leader",
+      privacy: room.privacy || "invite_only",
+      invitedUserIds: Array.isArray(room.invitedUserIds) ? room.invitedUserIds : [],
       status: room.status,
       tieBreakMode: room.tieBreakMode,
       members: room.members,
       tally,
       lockedResult: room.lockedResult ?? null,
+      matchConfig: room.matchConfig ?? null,
       activeMatch: room.activeMatch ?? null,
     };
   }
@@ -335,6 +342,13 @@ export class KickoffHubDO extends DurableObject {
               : "in_lobby"
           : "online_hub";
 
+      const canSeeJoinCode =
+        sq &&
+        ((sq.privacy || "invite_only") === "code_join" ||
+          sq.privacy === "friends_only" ||
+          (Array.isArray(sq.invitedUserIds) && sq.invitedUserIds.includes(userId)) ||
+          sq.members.some((m) => m.userId === userId));
+
       out.push({
         userId: f.userId,
         displayName: f.displayName,
@@ -343,14 +357,14 @@ export class KickoffHubDO extends DurableObject {
         avatarColor: f.avatarColor,
         status,
         squadId: sq?.squadId ?? null,
-        inviteCode: sq?.inviteCode ?? null,
+        inviteCode: canSeeJoinCode ? sq?.inviteCode ?? null : null,
         squadSize: sq ? sq.members.length : 0,
         activitySummary: !isOnline
           ? "Offline"
           : sq
             ? sq.status === "in_match" && sq.activeMatch
-              ? `${String(sq.activeMatch.mode).toUpperCase()} vs ${String(sq.activeMatch.difficulty).toUpperCase()} Bots`
-              : `In Squad (${sq.members.length}/6)`
+              ? `Private ${String(sq.activeMatch.mode).toUpperCase()} vs ${String(sq.activeMatch.difficulty).toUpperCase()} Bots`
+              : `In Private Squad (${sq.members.length}/6)`
             : "Online — In Hub",
       });
     }
@@ -539,6 +553,10 @@ export class KickoffHubDO extends DurableObject {
           squadId: crypto.randomUUID(),
           inviteCode: generateInviteCode(existingInvites),
           hostUserId: me.userId,
+          privacy: ["invite_only", "friends_only", "code_join"].includes(msg.privacy)
+            ? msg.privacy
+            : "invite_only",
+          invitedUserIds: [],
           status: "lobby",
           tieBreakMode: msg.tieBreakMode === "host" ? "host" : "random",
           members: [
@@ -547,11 +565,12 @@ export class KickoffHubDO extends DurableObject {
               displayName: me.displayName,
               friendCode: me.friendCode,
               avatarColor: me.avatarColor,
-              ready: false,
+              ready: true,
               team: "blue",
             },
           ],
           lockedResult: null,
+          matchConfig: null,
           activeMatch: null,
         };
         this.saveSquad(room);
@@ -565,13 +584,35 @@ export class KickoffHubDO extends DurableObject {
         if (!room) {
           this.sendJson(ws, {
             type: "ERROR",
-            message: `Squad "${lookup.toUpperCase()}" was not found or closed.`,
+            message: `Private squad "${lookup.toUpperCase()}" was not found or closed.`,
           });
           return;
         }
-        if (room.members.length >= 6 && !room.members.some((m) => m.userId === me.userId)) {
-          this.sendJson(ws, { type: "ERROR", message: "Squad is full (max 6 players)." });
-          return;
+        const alreadyIn = room.members.some((m) => m.userId === me.userId);
+        if (!alreadyIn) {
+          const privacy = room.privacy || "invite_only";
+          const invitedList = Array.isArray(room.invitedUserIds) ? room.invitedUserIds : [];
+          if (privacy === "invite_only" && !invitedList.includes(me.userId)) {
+            this.sendJson(ws, {
+              type: "ERROR",
+              message: "This squad is Private (Invite-Only). Ask the Party Leader to invite you.",
+            });
+            return;
+          }
+          if (privacy === "friends_only") {
+            const leaderFriends = this.getFriendIds(room.hostUserId);
+            if (!leaderFriends.includes(me.userId) && !invitedList.includes(me.userId)) {
+              this.sendJson(ws, {
+                type: "ERROR",
+                message: "This squad is Friends-Only. Add the Party Leader as a friend first.",
+              });
+              return;
+            }
+          }
+          if (room.members.length >= 6) {
+            this.sendJson(ws, { type: "ERROR", message: "Squad is full (max 6 players)." });
+            return;
+          }
         }
         this.removeUserFromSquad(me.userId);
         const refreshed = this.findSquadByLookup(room.squadId);
@@ -585,6 +626,7 @@ export class KickoffHubDO extends DurableObject {
           ready: false,
           team: blueCount < 3 ? "blue" : "orange",
         });
+        refreshed.invitedUserIds = (refreshed.invitedUserIds || []).filter((id) => id !== me.userId);
         this.saveSquad(refreshed);
         this.broadcastSquad(refreshed);
         break;
@@ -602,10 +644,22 @@ export class KickoffHubDO extends DurableObject {
           this.sendJson(ws, { type: "ERROR", message: "Create a squad before sending invites." });
           return;
         }
+        if ((room.privacy || "invite_only") === "invite_only" && room.hostUserId !== me.userId) {
+          this.sendJson(ws, {
+            type: "ERROR",
+            message: "Only the Party Leader can invite players to an Invite-Only squad.",
+          });
+          return;
+        }
         const targetWs = this.getOnlineSocketMap().get(targetId);
         if (!targetWs) {
           this.sendJson(ws, { type: "ERROR", message: "That friend is currently offline." });
           return;
+        }
+        if (!Array.isArray(room.invitedUserIds)) room.invitedUserIds = [];
+        if (!room.invitedUserIds.includes(targetId)) {
+          room.invitedUserIds.push(targetId);
+          this.saveSquad(room);
         }
         this.sendJson(targetWs, {
           type: "SQUAD_INVITE",
@@ -615,7 +669,68 @@ export class KickoffHubDO extends DurableObject {
           inviteCode: room.inviteCode,
           memberCount: room.members.length,
         });
+        this.pushFriendsTo(targetId);
         this.sendJson(ws, { type: "INVITE_SENT", targetUserId: targetId });
+        break;
+      }
+
+      case "TRANSFER_LEADER": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) {
+          this.sendJson(ws, { type: "ERROR", message: "Only the Party Leader can transfer leadership." });
+          return;
+        }
+        const targetId = String(msg.targetUserId || "");
+        const targetMember = room.members.find((m) => m.userId === targetId);
+        if (!targetMember) {
+          this.sendJson(ws, { type: "ERROR", message: "Selected player is not in your squad." });
+          return;
+        }
+        room.hostUserId = targetId;
+        this.saveSquad(room);
+        this.broadcastSquad(room);
+        break;
+      }
+
+      case "KICK_MEMBER": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) {
+          this.sendJson(ws, { type: "ERROR", message: "Only the Party Leader can kick squad members." });
+          return;
+        }
+        const targetId = String(msg.targetUserId || "");
+        if (!targetId || targetId === me.userId) return;
+        room.members = room.members.filter((m) => m.userId !== targetId);
+        room.invitedUserIds = (room.invitedUserIds || []).filter((id) => id !== targetId);
+        this.saveSquad(room);
+        const targetWs = this.getOnlineSocketMap().get(targetId);
+        this.sendJson(targetWs, { type: "SQUAD_UPDATE", squad: null });
+        this.sendJson(targetWs, { type: "ERROR", message: "You were removed from the squad by the Party Leader." });
+        this.broadcastSquad(room);
+        this.notifyFriendsOf(targetId);
+        break;
+      }
+
+      case "SET_SQUAD_PRIVACY": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) {
+          this.sendJson(ws, { type: "ERROR", message: "Only the Party Leader can change lobby privacy." });
+          return;
+        }
+        if (["invite_only", "friends_only", "code_join"].includes(msg.privacy)) {
+          room.privacy = msg.privacy;
+          this.saveSquad(room);
+          this.broadcastSquad(room);
+        }
+        break;
+      }
+
+      case "SET_SQUAD_CONFIG": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) return;
+        room.matchConfig = msg.matchConfig && typeof msg.matchConfig === "object" ? msg.matchConfig : null;
+        this.saveSquad(room);
+        this.broadcastSquad(room);
         break;
       }
 
@@ -717,7 +832,10 @@ export class KickoffHubDO extends DurableObject {
       }
 
       case "P2P_SIGNAL": {
-        const targetWs = this.getOnlineSocketMap().get(String(msg.targetUserId || ""));
+        const targetId = String(msg.targetUserId || "");
+        const mySquad = this.findSquadByUser(me.userId);
+        if (!mySquad || !mySquad.members.some((m) => m.userId === targetId)) return;
+        const targetWs = this.getOnlineSocketMap().get(targetId);
         if (targetWs) {
           this.sendJson(targetWs, {
             type: "P2P_SIGNAL",
@@ -729,7 +847,10 @@ export class KickoffHubDO extends DurableObject {
       }
 
       case "RELAY_PACKET": {
-        const targetWs = this.getOnlineSocketMap().get(String(msg.targetUserId || ""));
+        const targetId = String(msg.targetUserId || "");
+        const mySquad = this.findSquadByUser(me.userId);
+        if (!mySquad || !mySquad.members.some((m) => m.userId === targetId)) return;
+        const targetWs = this.getOnlineSocketMap().get(targetId);
         if (targetWs) {
           this.sendJson(targetWs, {
             type: "RELAY_PACKET",
