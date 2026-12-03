@@ -141,6 +141,7 @@ export interface SquadVote {
   hardSubTier: HardSubTier;
   arena: string;
   transport: TransportMode;
+  preferredBot?: string;
 }
 
 export interface SquadMember {
@@ -180,6 +181,7 @@ export interface SquadState {
     hardSubTier: HardSubTier;
     arena: string;
     transport: TransportMode;
+    preferredBot?: string;
     wasTieBreak: boolean;
     modeCounts: Record<GameMode, number>;
     difficultyCounts: Record<DifficultyTier, number>;

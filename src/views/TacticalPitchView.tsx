@@ -3,12 +3,14 @@ import {
   Cloud,
   Cpu,
   Crown,
+  Eye,
   Lock,
   Play,
   RefreshCw,
   Search,
   ShieldAlert,
   ShieldCheck,
+  Shuffle,
   SlidersHorizontal,
   Square,
   Users,
@@ -31,6 +33,7 @@ export function TacticalPitchView() {
     selectedHardSubTier,
     selectedArena,
     selectedTransport,
+    selectedPreferredBot,
     fillTeammateBots,
     customBlueBots,
     customOrangeBots,
@@ -54,6 +57,7 @@ export function TacticalPitchView() {
     stopOfflineMatch,
     toggleReady,
     setMemberTeam,
+    shuffleSquadLineup,
   } = useHubStore();
 
   const [editingSlot, setEditingSlot] = useState<{ team: "blue" | "orange"; idx: number } | null>(
@@ -247,6 +251,29 @@ export function TacticalPitchView() {
                   ))}
                 </div>
               )}
+            </div>
+
+            <div>
+              <label
+                htmlFor="opponent-bot-select"
+                className="block text-[11px] font-bold uppercase tracking-wider text-slate-400"
+              >
+                Opponent Bot Choice
+              </label>
+              <select
+                id="opponent-bot-select"
+                disabled={!isPartyLeader}
+                value={selectedPreferredBot}
+                onChange={(e) => setMatchConfig({ preferredBot: e.target.value })}
+                className="mt-1.5 w-full h-9 px-3 rounded-lg bg-[#090E19] border border-white/14 text-xs text-white focus:outline-none focus:border-[#D9FF3F] disabled:opacity-50"
+              >
+                <option value="">Auto (Best for {selectedDifficulty === "easy" ? "Diamond" : selectedDifficulty === "medium" ? "Champ" : selectedHardSubTier.toUpperCase()})</option>
+                {selectableBots.map((b) => (
+                  <option key={b.name} value={b.name}>
+                    {b.displayName} [{b.subTier.toUpperCase()}]
+                  </option>
+                ))}
+              </select>
             </div>
 
             <div>
@@ -696,6 +723,96 @@ export function TacticalPitchView() {
                       <span className="text-[9px] font-bold uppercase opacity-75">{bot.subTier}</span>
                     </button>
                   ))}
+                </div>
+              </div>
+            )}
+
+            {/* Party Player Selector & Random Shuffle (Choose who plays vs Spectates in 1v1 / 2v2 / 3v3!) */}
+            {squad && squad.members.length > 0 && (
+              <div className="rounded-xl p-3.5 bg-[#090F1D]/90 border border-white/10 space-y-2.5">
+                <div className="flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2">
+                    <Users className="w-3.5 h-3.5 text-sky-400" />
+                    <span className="text-[11px] font-bold uppercase tracking-wider text-white">
+                      Party Lineup ({lineup.blueHumans.length}/{lineup.teamSize} Playing
+                      {lineup.spectators.length > 0 ? ` · ${lineup.spectators.length} Spectating` : ""})
+                    </span>
+                  </div>
+                  {isPartyLeader && (
+                    <button
+                      type="button"
+                      onClick={() => shuffleSquadLineup(selectedMode)}
+                      className="h-7 px-3 rounded-lg bg-[#D9FF3F]/18 hover:bg-[#D9FF3F] text-[#D9FF3F] hover:text-[#070A11] border border-[#D9FF3F]/40 text-[11px] font-bold uppercase tracking-wider flex items-center gap-1.5 transition-colors press-scale"
+                    >
+                      <Shuffle className="w-3 h-3" />
+                      <span>
+                        {selectedMode === "1v1"
+                          ? "Random Shuffle 1 Player"
+                          : selectedMode === "2v2"
+                            ? "Random Shuffle 2 Players"
+                            : "Shuffle / All 3 Playing"}
+                      </span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="flex flex-wrap gap-2">
+                  {squad.members.map((m) => {
+                    const isPlayingBlue = lineup.blueHumans.some((h) => h.userId === m.userId);
+                    const isPlayingOrange = lineup.orangeHumans.some((h) => h.userId === m.userId);
+                    const isSpec = !isPlayingBlue && !isPlayingOrange;
+                    return (
+                      <div
+                        key={m.userId}
+                        className={`flex items-center gap-2 pl-2.5 pr-1.5 py-1 rounded-lg border text-xs ${
+                          isPlayingBlue
+                            ? "bg-sky-500/14 border-sky-400/45 text-white"
+                            : isPlayingOrange
+                              ? "bg-orange-500/14 border-orange-400/45 text-white"
+                              : "bg-white/[0.03] border-white/10 text-slate-300"
+                        }`}
+                      >
+                        <span
+                          className="w-5 h-5 rounded-full flex items-center justify-center text-[10px] font-bold text-[#070A11]"
+                          style={{ backgroundColor: m.avatarColor }}
+                        >
+                          {m.displayName.slice(0, 2).toUpperCase()}
+                        </span>
+                        <span className="font-semibold max-w-[96px] truncate">{m.displayName}</span>
+                        {isPartyLeader ? (
+                          <div className="flex items-center gap-1 ml-1">
+                            <button
+                              type="button"
+                              onClick={() => setMemberTeam("blue", m.userId)}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                                isPlayingBlue
+                                  ? "bg-sky-400 text-[#070A11]"
+                                  : "bg-white/8 text-slate-300 hover:bg-white/16"
+                              }`}
+                            >
+                              Play
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setMemberTeam("spectator", m.userId)}
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase flex items-center gap-0.5 ${
+                                isSpec
+                                  ? "bg-amber-400 text-[#070A11]"
+                                  : "bg-white/8 text-slate-300 hover:bg-white/16"
+                              }`}
+                            >
+                              <Eye className="w-2.5 h-2.5" />
+                              Spec
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="text-[10px] font-bold uppercase px-1.5 py-0.5 rounded bg-black/40 text-slate-200">
+                            {isSpec ? "Spectating" : isPlayingBlue ? "Playing" : "Orange"}
+                          </span>
+                        )}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
             )}

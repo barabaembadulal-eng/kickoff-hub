@@ -314,6 +314,7 @@ export async function startDesktopDaemon() {
         const orangeBotCount = Number(body.orangeBotCount ?? orangeBotNames.length);
         const launchBakkesMod = Boolean(body.launchBakkesMod);
         const isSquad = Boolean(body.isSquad);
+        const hostTeam = String(body.hostTeam || "blue");
         const allowedPeerIds = Array.isArray(body.allowedPeerIds)
           ? (body.allowedPeerIds as string[]).filter(Boolean)
           : [];
@@ -431,8 +432,13 @@ export async function startDesktopDaemon() {
             },
           });
 
-          // Anti-lag CPU boost for RocketLeague.exe
+          // Anti-lag CPU boost for RocketLeague.exe + place host into Blue/Orange/Spectator after travel
           rlbotController.deprioritizeBotProcesses().catch(() => {});
+          const postTeamCmd =
+            hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+          setTimeout(() => {
+            rlbotController.sendConsoleCommands([postTeamCmd]).catch(() => {});
+          }, 3800);
 
           broadcastSse("launch-stage", {
             stage: "in_match",
@@ -573,7 +579,9 @@ export async function startDesktopDaemon() {
           message: `Spawning ${bluePaths.length + orangePaths.length} offline RLBot agents...`,
         });
         await rlbotController.startMatchFromToml(matchToml);
-        await rlbotController.sendConsoleCommands(["ChangeTeam 0"]);
+        const p2pHostCmd =
+          hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+        await rlbotController.sendConsoleCommands([p2pHostCmd]);
 
         broadcastSse("launch-stage", {
           stage: "in_match",
@@ -603,6 +611,7 @@ export async function startDesktopDaemon() {
         const body = await readJsonBody(req);
         const platform = String(body.platform || "steam").toLowerCase();
         const mapUpk = String(body.mapUpk || "Stadium_P");
+        const joinTeam = String(body.team || "blue");
         const matchPassword = String(body.matchPassword || "").replace(/[^a-zA-Z0-9]/g, "");
 
         broadcastSse("launch-stage", { stage: "verifying_no_eac", message: "Verifying Zero-EAC offline guard..." });
@@ -639,6 +648,11 @@ export async function startDesktopDaemon() {
             getCommands: async () => [`open ${body.rocketHostAddress}?Lan?Password=${matchPassword}`],
           });
           rlbotController.deprioritizeBotProcesses().catch(() => {});
+          const postJoinCmd =
+            joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+          setTimeout(() => {
+            rlbotController.sendConsoleCommands([postJoinCmd]).catch(() => {});
+          }, 3800);
           broadcastSse("launch-stage", { stage: "in_match", message: "Joined Party Leader's Private Match" });
           sendJson(res, 200, { ok: true, joinedAddress: body.rocketHostAddress });
           return;
@@ -673,6 +687,11 @@ export async function startDesktopDaemon() {
           getCommands: async () => [joinCmd],
         });
         rlbotController.deprioritizeBotProcesses().catch(() => {});
+        const p2pJoinCmd =
+          joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+        setTimeout(() => {
+          rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
+        }, 3800);
 
         broadcastSse("launch-stage", { stage: "in_match", message: "Connected via Encrypted Private Tunnel" });
         sendJson(res, 200, { ok: true, tunnel: clientInfo });

@@ -1,4 +1,4 @@
-import { ArrowRight, Check, Crown, Shield, Swords, Users } from "lucide-react";
+import { ArrowRight, Check, Crown, Shield, Shuffle, Swords, Users } from "lucide-react";
 import { DIFFICULTY_PROFILES, getPresetBotsForMatch } from "../lib/catalog";
 import { useHubStore } from "../store/hubStore";
 import type { DifficultyTier, GameMode } from "../types/hub";
@@ -104,18 +104,29 @@ function RankCrest({ tier, accent }: { tier: DifficultyTier; accent: string }) {
 
 export function PlayVoteView() {
   const {
+    profile,
     squad,
     selectedMode,
     selectedDifficulty,
     selectedHardSubTier,
     selectedTransport,
+    selectedPreferredBot,
     rocketHostBots,
+    localBots,
     setMatchConfig,
     castSquadVote,
+    shuffleSquadLineup,
     setActiveTab,
   } = useHubStore();
 
   const members = squad?.members ?? [];
+  const isLeader = Boolean(squad && profile?.userId && squad.hostUserId === profile.userId);
+  const selectableBots =
+    selectedTransport === "rockethost"
+      ? rocketHostBots.map((b) => ({ name: b.name, label: `${b.displayName || b.name} [${b.subTier.toUpperCase()}]` }))
+      : localBots
+          .filter((b) => !b.excludedFromDefaults)
+          .map((b) => ({ name: b.name, label: `${b.name} [${b.subTier.toUpperCase()}]` }));
 
   const handleConfirmVote = () => {
     castSquadVote();
@@ -381,6 +392,44 @@ export function PlayVoteView() {
           </div>
         </div>
 
+        {/* SECTION 3: Optional Specific Bot Picker & Party Shuffle Shortcut */}
+        <div className="rounded-2xl p-4 glass-panel flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-3 flex-wrap">
+            <span className="text-xs font-bold uppercase tracking-wider text-slate-300">
+              Step 3 — Specific Bot (Optional)
+            </span>
+            <select
+              value={selectedPreferredBot}
+              onChange={(e) => setMatchConfig({ preferredBot: e.target.value })}
+              className="h-9 px-3 rounded-lg bg-[#090E19] border border-white/14 text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
+            >
+              <option value="">Auto (Best Bots for Selected Rank)</option>
+              {selectableBots.map((b) => (
+                <option key={b.name} value={b.name}>
+                  {b.label}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          {isLeader && members.length > 1 && (
+            <button
+              type="button"
+              onClick={() => shuffleSquadLineup(selectedMode)}
+              className="h-9 px-4 rounded-lg bg-white/8 hover:bg-[#D9FF3F] text-white hover:text-[#070A11] text-xs font-bold uppercase tracking-wider flex items-center gap-2 transition-colors press-scale"
+            >
+              <Shuffle className="w-3.5 h-3.5" />
+              <span>
+                {selectedMode === "1v1"
+                  ? "Random Shuffle 1 Player"
+                  : selectedMode === "2v2"
+                    ? "Random Shuffle 2 Players"
+                    : "All 3 Playing"}
+              </span>
+            </button>
+          )}
+        </div>
+
         {/* Single Centered Luminous CTA (Ref 4) */}
         <div className="flex justify-center pt-1">
           <button
@@ -390,8 +439,12 @@ export function PlayVoteView() {
           >
             <span>
               {squad
-                ? `Cast Vote (${selectedMode.toUpperCase()} · ${DIFFICULTY_PROFILES[selectedDifficulty].label}) & View Pitch`
-                : `Lock ${selectedMode.toUpperCase()} · ${DIFFICULTY_PROFILES[selectedDifficulty].label} & Open Pitch`}
+                ? `Cast Vote (${selectedMode.toUpperCase()} · ${DIFFICULTY_PROFILES[selectedDifficulty].label}${
+                    selectedPreferredBot ? ` · ${selectedPreferredBot}` : ""
+                  }) & View Pitch`
+                : `Lock ${selectedMode.toUpperCase()} · ${DIFFICULTY_PROFILES[selectedDifficulty].label}${
+                    selectedPreferredBot ? ` · ${selectedPreferredBot}` : ""
+                  } & Open Pitch`}
             </span>
             <ArrowRight className="w-4 h-4" />
           </button>

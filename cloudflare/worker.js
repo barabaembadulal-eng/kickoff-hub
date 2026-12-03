@@ -53,9 +53,10 @@ function tallyVotes(members, hostUserId, tieBreakMode) {
     return {
       mode: "3v3",
       difficulty: "medium",
-      hardSubTier: "gc",
+      hardSubTier: "ssl",
       arena: "Stadium_P",
       transport: "rockethost",
+      preferredBot: "",
       wasTieBreak: false,
       modeCounts: { "1v1": 0, "2v2": 0, "3v3": 0 },
       difficultyCounts: { easy: 0, medium: 0, hard: 0 },
@@ -90,9 +91,10 @@ function tallyVotes(members, hostUserId, tieBreakMode) {
 
   const modeRes = pickWinner((v) => v.mode, "3v3");
   const diffRes = pickWinner((v) => v.difficulty, "medium");
-  const subRes = pickWinner((v) => v.hardSubTier, "gc");
+  const subRes = pickWinner((v) => v.hardSubTier, "ssl");
   const arenaRes = pickWinner((v) => v.arena, "Stadium_P");
   const transportRes = pickWinner((v) => v.transport, "rockethost");
+  const botRes = pickWinner((v) => v.preferredBot || "", "");
 
   return {
     mode: modeRes.winner,
@@ -100,6 +102,7 @@ function tallyVotes(members, hostUserId, tieBreakMode) {
     hardSubTier: subRes.winner,
     arena: arenaRes.winner,
     transport: transportRes.winner,
+    preferredBot: botRes.winner || "",
     wasTieBreak,
     modeCounts: {
       "1v1": modeRes.counts["1v1"] || 0,
@@ -734,6 +737,70 @@ export class KickoffHubDO extends DurableObject {
         break;
       }
 
+      case "SHUFFLE_LINEUP": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) {
+          this.sendJson(ws, { type: "ERROR", message: "Only the Party Leader can shuffle players." });
+          return;
+        }
+        const tally = tallyVotes(room.members, room.hostUserId, room.tieBreakMode);
+        const mode = ["1v1", "2v2", "3v3"].includes(msg.mode)
+          ? msg.mode
+          : room.matchConfig?.mode || tally.mode || "3v3";
+        const slots = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+
+        // Cryptographically fair Fisher-Yates shuffle across all squad members
+        const ids = room.members.map((m) => m.userId);
+        for (let i = ids.length - 1; i > 0; i--) {
+          const j = randomInt(0, i + 1);
+          const tmp = ids[i];
+          ids[i] = ids[j];
+          ids[j] = tmp;
+        }
+        const playingSet = new Set(ids.slice(0, Math.min(slots, ids.length)));
+        const playingNames = [];
+        const spectatingNames = [];
+        for (const m of room.members) {
+          if (playingSet.has(m.userId)) {
+            m.team = "blue";
+            playingNames.push(m.displayName);
+          } else {
+            m.team = "spectator";
+            spectatingNames.push(m.displayName);
+          }
+        }
+        room.matchConfig = { ...(room.matchConfig || {}), mode };
+        this.saveSquad(room);
+        const onlineMap = this.getOnlineSocketMap();
+        for (const m of room.members) {
+          this.sendJson(onlineMap.get(m.userId), {
+            type: "LINEUP_SHUFFLED",
+            mode,
+            playingNames,
+            spectatingNames,
+          });
+        }
+        this.broadcastSquad(room);
+        break;
+      }
+
+      case "SET_LINEUP_PLAYERS": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) {
+          this.sendJson(ws, { type: "ERROR", message: "Only the Party Leader can choose playing members." });
+          return;
+        }
+        const playingIds = new Set(
+          Array.isArray(msg.playingUserIds) ? msg.playingUserIds.map((x) => String(x)) : []
+        );
+        for (const m of room.members) {
+          m.team = playingIds.has(m.userId) ? "blue" : "spectator";
+        }
+        this.saveSquad(room);
+        this.broadcastSquad(room);
+        break;
+      }
+
       case "CAST_VOTE": {
         const room = this.findSquadByUser(me.userId);
         if (!room) {
@@ -748,6 +815,7 @@ export class KickoffHubDO extends DurableObject {
           hardSubTier: msg.hardSubTier === "ssl" ? "ssl" : "gc",
           arena: typeof msg.arena === "string" && msg.arena ? msg.arena : "Stadium_P",
           transport: msg.transport === "p2p" ? "p2p" : "rockethost",
+          preferredBot: typeof msg.preferredBot === "string" ? msg.preferredBot.trim().slice(0, 48) : "",
         };
         room.status = "voting";
         this.saveSquad(room);

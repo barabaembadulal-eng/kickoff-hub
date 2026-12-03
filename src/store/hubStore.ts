@@ -107,6 +107,7 @@ interface HubStore {
   selectedHardSubTier: HardSubTier;
   selectedArena: string;
   selectedTransport: TransportMode;
+  selectedPreferredBot: string;
   fillTeammateBots: boolean;
   customBlueBots: string[];
   customOrangeBots: string[];
@@ -117,6 +118,7 @@ interface HubStore {
     hardSubTier?: HardSubTier;
     arena?: string;
     transport?: TransportMode;
+    preferredBot?: string;
     fillTeammateBots?: boolean;
     customBlueBots?: string[];
     customOrangeBots?: string[];
@@ -145,6 +147,8 @@ interface HubStore {
   castSquadVote: () => void;
   toggleReady: () => void;
   setMemberTeam: (team: TeamSlot, targetUserId?: string) => void;
+  shuffleSquadLineup: (modeOverride?: GameMode) => void;
+  setSquadPlayingPlayers: (playingUserIds: string[]) => void;
   transferLeader: (targetUserId: string) => void;
   kickSquadMember: (targetUserId: string) => void;
   setSquadPrivacy: (privacy: SquadPrivacy) => void;
@@ -279,6 +283,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
   selectedHardSubTier: "ssl",
   selectedArena: "Stadium_P",
   selectedTransport: "rockethost",
+  selectedPreferredBot: "",
   fillTeammateBots: true,
   customBlueBots: [],
   customOrangeBots: [],
@@ -290,20 +295,42 @@ export const useHubStore = create<HubStore>((set, get) => ({
     skipReplays: false,
   },
   setMatchConfig: (patch) => {
-    set((s) => ({
-      selectedMode: patch.mode ?? s.selectedMode,
-      selectedDifficulty: patch.difficulty ?? s.selectedDifficulty,
-      selectedHardSubTier: patch.hardSubTier ?? s.selectedHardSubTier,
-      selectedArena: patch.arena ?? s.selectedArena,
-      selectedTransport: patch.transport ?? s.selectedTransport,
-      fillTeammateBots: patch.fillTeammateBots ?? s.fillTeammateBots,
-      customBlueBots:
-        patch.customBlueBots ??
-        (patch.difficulty || patch.hardSubTier || patch.mode || patch.transport ? [] : s.customBlueBots),
-      customOrangeBots:
+    set((s) => {
+      const nextMode = patch.mode ?? s.selectedMode;
+      const nextTeamSize = nextMode === "1v1" ? 1 : nextMode === "2v2" ? 2 : 3;
+      const nextPreferredBot =
+        patch.preferredBot !== undefined
+          ? patch.preferredBot
+          : patch.difficulty || patch.hardSubTier || patch.transport
+            ? ""
+            : s.selectedPreferredBot;
+
+      let nextCustomOrange =
         patch.customOrangeBots ??
-        (patch.difficulty || patch.hardSubTier || patch.mode || patch.transport ? [] : s.customOrangeBots),
-    }));
+        (patch.difficulty || patch.hardSubTier || patch.mode || patch.transport ? [] : s.customOrangeBots);
+
+      if (patch.preferredBot !== undefined) {
+        nextCustomOrange = patch.preferredBot
+          ? Array.from({ length: nextTeamSize }, () => patch.preferredBot!)
+          : [];
+      } else if (patch.mode && nextPreferredBot && !patch.customOrangeBots) {
+        nextCustomOrange = Array.from({ length: nextTeamSize }, () => nextPreferredBot);
+      }
+
+      return {
+        selectedMode: nextMode,
+        selectedDifficulty: patch.difficulty ?? s.selectedDifficulty,
+        selectedHardSubTier: patch.hardSubTier ?? s.selectedHardSubTier,
+        selectedArena: patch.arena ?? s.selectedArena,
+        selectedTransport: patch.transport ?? s.selectedTransport,
+        selectedPreferredBot: nextPreferredBot,
+        fillTeammateBots: patch.fillTeammateBots ?? s.fillTeammateBots,
+        customBlueBots:
+          patch.customBlueBots ??
+          (patch.difficulty || patch.hardSubTier || patch.mode || patch.transport ? [] : s.customBlueBots),
+        customOrangeBots: nextCustomOrange,
+      };
+    });
     const next = get();
     if (
       next.squad &&
@@ -562,14 +589,29 @@ export const useHubStore = create<HubStore>((set, get) => ({
               }));
             } else if (nextSquad?.tally && nextSquad.status === "voting") {
               const t = nextSquad.tally;
+              const teamSize = t.mode === "1v1" ? 1 : t.mode === "2v2" ? 2 : 3;
               set({
                 selectedMode: t.mode,
                 selectedDifficulty: t.difficulty,
                 selectedHardSubTier: t.hardSubTier,
                 selectedArena: t.arena,
                 selectedTransport: t.transport,
+                selectedPreferredBot: t.preferredBot || "",
+                customOrangeBots: t.preferredBot
+                  ? Array.from({ length: teamSize }, () => t.preferredBot!)
+                  : [],
               });
             }
+            break;
+          }
+          case "LINEUP_SHUFFLED": {
+            const playing = Array.isArray(msg.playingNames) ? msg.playingNames.join(" & ") : "";
+            const specs = Array.isArray(msg.spectatingNames) ? msg.spectatingNames.join(", ") : "";
+            toast.success(
+              `Shuffled for ${String(msg.mode || "").toUpperCase()}: ${playing} playing${
+                specs ? ` • ${specs} spectating` : ""
+              }`
+            );
             break;
           }
           case "SQUAD_INVITE":
@@ -678,10 +720,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
           hardSubTier: s.selectedHardSubTier,
           arena: s.selectedArena,
           transport: s.selectedTransport,
+          preferredBot: s.selectedPreferredBot || "",
         })
       );
       toast.success(
-        `Vote cast: ${s.selectedMode.toUpperCase()} • ${s.selectedDifficulty.toUpperCase()}`
+        `Vote cast: ${s.selectedMode.toUpperCase()} • ${s.selectedDifficulty.toUpperCase()}${
+          s.selectedPreferredBot ? ` • ${s.selectedPreferredBot}` : ""
+        }`
       );
     } else {
       toast.success(
@@ -696,6 +741,19 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   setMemberTeam: (team, targetUserId) => {
     signalingWs?.send(JSON.stringify({ type: "SET_TEAM", team, targetUserId }));
+  },
+
+  shuffleSquadLineup: (modeOverride) => {
+    const mode = modeOverride ?? get().selectedMode;
+    if (!get().squad) {
+      toast.info("Create or join a squad in Friends to shuffle party players.");
+      return;
+    }
+    signalingWs?.send(JSON.stringify({ type: "SHUFFLE_LINEUP", mode }));
+  },
+
+  setSquadPlayingPlayers: (playingUserIds) => {
+    signalingWs?.send(JSON.stringify({ type: "SET_LINEUP_PLAYERS", playingUserIds }));
   },
 
   transferLeader: (targetUserId) => {
@@ -792,6 +850,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
       const allowedPeerIds = s.squad
         ? s.squad.members.filter((m) => m.userId !== s.profile?.userId).map((m) => m.userId)
         : [];
+      const meId = s.profile?.userId || "local";
+      const hostTeam: TeamSlot = lineup.blueHumans.some((h) => h.userId === meId)
+        ? "blue"
+        : lineup.orangeHumans.some((h) => h.userId === meId)
+          ? "orange"
+          : lineup.spectators.some((h) => h.userId === meId)
+            ? "spectator"
+            : "blue";
+
       const result = await desktopApi.launchMatch({
         platform: s.selectedPlatform,
         transport: s.selectedTransport,
@@ -807,6 +874,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         rocketHostServer: s.selectedRocketHostServer,
         launchBakkesMod: s.useBakkesModOffline,
         isSquad: Boolean(s.squad && s.squad.members.length > 1),
+        hostTeam,
         allowedPeerIds,
       });
 
@@ -815,12 +883,12 @@ export const useHubStore = create<HubStore>((set, get) => ({
         get().setLowPowerMode(true);
       }
 
-      // Broadcast MATCH_READY to squad friends so they auto-join in No-EAC mode!
+      // Broadcast MATCH_READY to squad friends using EXACT lineup assignments (extra players auto-spectate!)
       if (s.squad && s.squad.hostUserId === s.profile?.userId && signalingWs?.readyState === WebSocket.OPEN) {
         const teamAssignments: Record<string, TeamSlot> = {};
-        for (const m of s.squad.members) {
-          teamAssignments[m.userId] = m.team;
-        }
+        for (const h of lineup.blueHumans) teamAssignments[h.userId] = "blue";
+        for (const h of lineup.orangeHumans) teamAssignments[h.userId] = "orange";
+        for (const h of lineup.spectators) teamAssignments[h.userId] = "spectator";
         signalingWs.send(
           JSON.stringify({
             type: "PUBLISH_HOST_MATCH",
