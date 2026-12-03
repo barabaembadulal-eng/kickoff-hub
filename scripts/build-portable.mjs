@@ -47,8 +47,8 @@ set "DAEMON_JS=%~dp0app\\daemon.cjs"
 set "KICKOFF_DIST_DIR=%~dp0app\\dist"
 set "KICKOFF_APP_PORT=43120"
 
-:: Start signed OpenJS Node.js backend daemon minimized (zero console clutter)
-start "KickoffHubEngine" /min "%NODE_BIN%" "%DAEMON_JS%"
+:: Start signed OpenJS Node.js backend hidden (no extra console window)
+powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -FilePath $env:NODE_BIN -ArgumentList ('\\"' + $env:DAEMON_JS + '\\"')"
 
 :: Wait up to 8s for local controller to come ready
 powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 32;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:43120/api/safety -TimeoutSec 1;if($r.StatusCode -eq 200){exit 0}}catch{};Start-Sleep -Milliseconds 250}"
@@ -90,9 +90,13 @@ const howToTxt = `==============================================================
   KICKOFF HUB — OFFLINE ROCKET LEAGUE & RLBOT MULTIPLAYER (PORTABLE)
 ======================================================================
 
-NO INSTALL REQUIRED — NO NODE.JS, NO PYTHON, NO HAMACHI, NO RADMIN!
-Every executable inside this bundle (node.exe, Edge, Windows tar.exe)
-is officially digitally signed & trusted by Windows Smart App Control.
+NO INSTALL REQUIRED - NO NODE.JS, NO PYTHON, NO HAMACHI, NO RADMIN!
+The only program inside is node.exe, digitally signed by the OpenJS
+Foundation, so Windows Smart App Control lets it run.
+
+BEFORE UNZIPPING (avoids Windows "unknown file" warnings):
+  Right-click KickoffHub-Portable-win64.zip -> Properties -> tick
+  "Unblock" -> OK. Then extract.
 
 HOW TO PLAY WITH FRIENDS (3 STEPS):
 1. Unzip this entire folder anywhere (e.g. Desktop or Documents).
