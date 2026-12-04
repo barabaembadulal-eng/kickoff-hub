@@ -445,3 +445,30 @@ test("Private HostUdpTunnel strictly blocks uninvited strangers and empty allowl
   hostTunnel.close();
   mockRlServer.close();
 });
+
+test("Bidirectional Host-initiated NAT punch upgrades ClientUdpTunnel to direct_p2p cleanly", async () => {
+  const sessionKey = generateSessionKey();
+  const hostTunnel = new HostUdpTunnel({
+    sessionKey,
+    rlTargetPort: 7777,
+    allowedPeerIds: ["friend-punch"],
+  });
+  const hostInfo = await hostTunnel.start(0);
+  assert.ok(hostInfo.localPort > 0);
+
+  // Client starts WITHOUT knowing Host's port yet, then receives Host's PUNCH directly
+  const clientTunnel = new ClientUdpTunnel({
+    peerId: "friend-punch",
+    sessionKey,
+    hostLanIp: "127.0.0.1",
+    hostLanPort: hostInfo.localPort,
+  });
+  const clientInfo = await clientTunnel.start(0);
+  assert.ok(clientInfo.localPort > 0);
+
+  await new Promise((r) => setTimeout(r, 300));
+  assert.equal(clientTunnel.getStatus().mode, "direct_p2p");
+
+  clientTunnel.close();
+  hostTunnel.close();
+});

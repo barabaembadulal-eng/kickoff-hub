@@ -311,6 +311,10 @@ export class HostUdpTunnel {
       return;
     }
 
+    if (magic === PACKET_MAGIC_PONG) {
+      return;
+    }
+
     if (magic === PACKET_MAGIC_DATA) {
       peer.packetsForwarded += 1;
       peer.localSock.send(payload, this.rlTargetPort, "127.0.0.1");
@@ -370,6 +374,8 @@ export class ClientUdpTunnel {
   private mode: "direct_p2p" | "relayed" = "relayed";
   private rttMs: number | null = null;
   private localPort = 0;
+  private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+  private closed = false;
 
   constructor(options: {
     peerId: string;
@@ -437,6 +443,19 @@ export class ClientUdpTunnel {
     this.externalSock.on("message", (msg, rinfo) => {
       const decoded = decryptTunnelFrame(this.sessionKey, msg);
       if (!decoded) return;
+      if (decoded.magic === PACKET_MAGIC_PUNCH) {
+        // Host's NAT hole-punch reached us directly! Upgrade to direct P2P and reply PONG immediately.
+        this.mode = "direct_p2p";
+        this.activeHostIp = rinfo.address;
+        this.activeHostPort = rinfo.port;
+        const pong = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_PONG, this.peerId, decoded.payload);
+        try {
+          this.externalSock.send(pong, rinfo.port, rinfo.address);
+        } catch {
+          // ignore
+        }
+        return;
+      }
       if (decoded.magic === PACKET_MAGIC_PONG) {
         this.mode = "direct_p2p";
         this.activeHostIp = rinfo.address;
@@ -457,9 +476,43 @@ export class ClientUdpTunnel {
 
     if ((this.hostIp && this.hostPort) || (this.hostLanIp && this.hostLanPort)) {
       this.sendPunch();
+      // Keep NAT pinhole alive while Rocket League launches and throughout the match
+      let tickCount = 0;
+      this.keepaliveTimer = setInterval(() => {
+        if (this.closed) return;
+        tickCount += 1;
+        if (this.mode === "direct_p2p" && tickCount % 4 !== 0) return; // every 8s once direct
+        this.sendSingleKeepalive();
+      }, 2000);
+      this.keepaliveTimer.unref?.();
     }
 
     return { localPort: this.localPort, publicEndpoint };
+  }
+
+  private sendSingleKeepalive() {
+    if (this.closed) return;
+    const targets: Array<{ ip: string; port: number }> = [];
+    if (this.activeHostIp && this.activeHostPort) {
+      targets.push({ ip: this.activeHostIp, port: this.activeHostPort });
+    } else {
+      if (this.hostIp && this.hostPort) targets.push({ ip: this.hostIp, port: this.hostPort });
+      if (this.hostLanIp && this.hostLanPort) {
+        if (this.hostLanIp !== this.hostIp || this.hostLanPort !== this.hostPort) {
+          targets.push({ ip: this.hostLanIp, port: this.hostLanPort });
+        }
+      }
+    }
+    if (targets.length === 0) return;
+    const stamp = Buffer.from(String(Date.now()), "utf8");
+    const frame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_PUNCH, this.peerId, stamp);
+    for (const t of targets) {
+      try {
+        this.externalSock.send(frame, t.port, t.ip);
+      } catch {
+        // ignore
+      }
+    }
   }
 
   sendPunch() {
@@ -505,6 +558,11 @@ export class ClientUdpTunnel {
   }
 
   close() {
+    this.closed = true;
+    if (this.keepaliveTimer) {
+      clearInterval(this.keepaliveTimer);
+      this.keepaliveTimer = null;
+    }
     try {
       this.localProxySock.close();
     } catch {

@@ -2,10 +2,8 @@ import { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
-  Crown,
   Dices,
   Download,
-  Eye,
   Lock,
   Minus,
   Play,
@@ -20,6 +18,7 @@ import {
 } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 import { ARENA_PRESETS, computeMatchLineup } from "../lib/catalog";
+import { CinematicPitchView } from "../components/CinematicPitchView";
 import {
   formatMode,
   parseModeSizes,
@@ -101,6 +100,8 @@ export function MatchArenaView() {
     fillTeammateBots,
     customBlueBots,
     customOrangeBots,
+    kickoffSlots,
+    setKickoffSlot,
     matchMutators,
     setMatchConfig,
     setMatchMutators,
@@ -280,6 +281,7 @@ export function MatchArenaView() {
     inOfflineMatch && !isLoadingPhase && (!isMultiSquad || !squadLoad || squadLoad.allLoaded);
 
   const isPurePvp = lineup.blueBots.length === 0 && lineup.orangeBots.length === 0;
+  const activeArenaPreset = ARENA_PRESETS.find((a) => a.upk === selectedArena) || ARENA_PRESETS[0];
 
   return (
     <div className="h-full w-full grid grid-cols-1 lg:grid-cols-[344px_1fr] overflow-hidden bg-[#090A0D]">
@@ -677,10 +679,10 @@ export function MatchArenaView() {
         </div>
       </aside>
 
-      {/* RIGHT MAIN STAGE — Active Lineup (Blue / Orange / Spectate) + Private Bot Roster ONLY */}
+      {/* RIGHT MAIN STAGE — Cinematic Tactical Pitch + Private Bot Roster ONLY */}
       <section className="h-full flex flex-col overflow-hidden">
-        {/* TOP STRIP: Active Blue vs Orange Lineup & Human Team / Spectate Assignment */}
-        <div className="px-6 py-4 border-b border-[#1E222E] bg-[#0B0C10] shrink-0 space-y-3">
+        {/* TOP STRIP: Header + Cinematic Interactive Field View */}
+        <div className="px-6 py-3.5 border-b border-[#1E222E] bg-[#0B0C10] shrink-0 space-y-3">
           <div className="flex items-center justify-between gap-4 flex-wrap">
             <div className="flex items-baseline gap-3.5">
               <h1 className="font-fc text-3xl text-white tracking-[-0.03em]">
@@ -743,227 +745,22 @@ export function MatchArenaView() {
             </div>
           </div>
 
-          {/* Human Team & Spectate Controls (BLU | ORG | SPEC for EVERY human) */}
-          <div className="flex items-center gap-2 flex-wrap">
-            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6D7588] mr-1">
-              {squad ? "Party Teams:" : "Your Slot:"}
-            </span>
-            {humans.map((h) => {
-              const canEdit = !squad || isLeader || h.userId === profile?.userId;
-              const isSquadLeader = squad?.hostUserId === h.userId;
-              return (
-                <div
-                  key={h.userId}
-                  className="h-8 pl-2.5 pr-1 rounded bg-[#12151D] border border-[#232734] flex items-center gap-2"
-                >
-                  <span className="text-xs font-medium text-white flex items-center gap-1">
-                    <span>{h.displayName}</span>
-                    {isSquadLeader && <Crown className="w-3 h-3 text-[#D9FF3F]" />}
-                  </span>
-                  <div className="inline-flex rounded bg-[#0B0C10] p-0.5 gap-0.5">
-                    {(
-                      [
-                        ["blue", "BLU", "bg-sky-500 text-[#090A0D]"],
-                        ["orange", "ORG", "bg-orange-500 text-[#090A0D]"],
-                        ["spectator", "SPEC", "bg-[#2C3244] text-white"],
-                      ] as Array<[TeamSlot, string, string]>
-                    ).map(([slot, label, activeCls]) => (
-                      <button
-                        key={slot}
-                        type="button"
-                        disabled={!canEdit}
-                        onClick={() => setHumanTeam(h.userId, slot)}
-                        className={`h-6 px-2 rounded text-[10px] font-fc tracking-wide transition-colors disabled:opacity-40 ${
-                          h.team === slot ? activeCls : "text-[#6D7588] hover:text-white"
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-              );
-            })}
-          </div>
-
-          {/* Compact 2-column Lineup: BOTH Blue and Orange support Humans + Private Bots */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {/* BLUE SIDE */}
-            <div className="space-y-1">
-              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-sky-400">
-                Blue ({lineup.blueHumans.length + lineup.blueBots.length})
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {lineup.blueHumans.map((h) => {
-                  const isMe = h.userId === (profile?.userId || "local");
-                  const isSquadLeader = squad?.hostUserId === h.userId;
-                  const canMove = !squad || isLeader || isMe;
-                  return (
-                    <div
-                      key={`bh-${h.userId}`}
-                      className="h-10 px-3 rounded bg-[#12151D] border border-[#222736] border-l-2 border-l-sky-400 flex items-center justify-between gap-1.5"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs font-semibold text-white truncate">{h.displayName}</span>
-                        {isSquadLeader && <Crown className="w-3 h-3 text-[#D9FF3F] shrink-0" />}
-                      </div>
-                      <div className="flex items-center gap-1 shrink-0">
-                        {isMe && carLoadout.titleText && (
-                          <span
-                            className="text-[9px] font-semibold uppercase tracking-wider truncate max-w-[70px] hidden xl:inline"
-                            style={{ color: carLoadout.titleColor }}
-                          >
-                            {carLoadout.titleText}
-                          </span>
-                        )}
-                        {canMove && (
-                          <button
-                            type="button"
-                            onClick={() => setHumanTeam(h.userId, "spectator")}
-                            className="h-6 px-1.5 rounded bg-[#1B1F2B] hover:bg-[#2A3042] text-[9px] font-semibold text-[#9AA3B5] hover:text-white flex items-center gap-1"
-                            title="Move player to Spectate"
-                          >
-                            <Eye className="w-2.5 h-2.5" />
-                            <span>SPEC</span>
-                          </button>
-                        )}
-                      </div>
-                    </div>
-                  );
-                })}
-                {lineup.blueBots.map((botName, idx) => {
-                  const selected =
-                    typeof targetSlot === "object" &&
-                    targetSlot.side === "blue" &&
-                    targetSlot.index === idx;
-                  return (
-                    <button
-                      key={`bb-${idx}`}
-                      type="button"
-                      onClick={() => setTargetSlot({ side: "blue", index: idx })}
-                      className={`h-10 px-3 rounded bg-[#12151D] border border-l-2 border-l-sky-500/60 flex items-center justify-between text-left press-scale ${
-                        selected ? "border-[#D9FF3F]" : "border-[#222736] hover:bg-[#171B25]"
-                      }`}
-                    >
-                      <span className="text-xs font-medium text-white truncate">{botName}</span>
-                      <span className="text-[9px] font-mono-num text-[#7D8599]">
-                        {selected ? "PICK" : "AI"}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            {/* ORANGE SIDE (Supports Human PvP Players + Private Bots!) */}
-            <div className="space-y-1">
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400">
-                  Orange ({lineup.orangeHumans.length + lineup.orangeBots.length})
-                </span>
-                {lineup.orangeBots.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setTargetSlot("all_orange")}
-                    className={`text-[10px] font-semibold uppercase tracking-wider ${
-                      targetSlot === "all_orange" ? "text-[#D9FF3F]" : "text-[#6D7588] hover:text-white"
-                    }`}
-                  >
-                    {targetSlot === "all_orange" ? "Target: All Orange Bots" : "Target All Bots"}
-                  </button>
-                )}
-              </div>
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
-                {lineup.orangeHumans.map((h) => {
-                  const isMe = h.userId === (profile?.userId || "local");
-                  const isSquadLeader = squad?.hostUserId === h.userId;
-                  const canMove = !squad || isLeader || isMe;
-                  return (
-                    <div
-                      key={`oh-${h.userId}`}
-                      className="h-10 px-3 rounded bg-[#12151D] border border-[#222736] border-l-2 border-l-orange-500 flex items-center justify-between gap-1.5"
-                    >
-                      <div className="flex items-center gap-1.5 min-w-0">
-                        <span className="text-xs font-semibold text-white truncate">{h.displayName}</span>
-                        {isSquadLeader && <Crown className="w-3 h-3 text-[#D9FF3F] shrink-0" />}
-                      </div>
-                      {canMove && (
-                        <button
-                          type="button"
-                          onClick={() => setHumanTeam(h.userId, "spectator")}
-                          className="h-6 px-1.5 rounded bg-[#1B1F2B] hover:bg-[#2A3042] text-[9px] font-semibold text-[#9AA3B5] hover:text-white flex items-center gap-1 shrink-0"
-                          title="Move player to Spectate"
-                        >
-                          <Eye className="w-2.5 h-2.5" />
-                          <span>SPEC</span>
-                        </button>
-                      )}
-                    </div>
-                  );
-                })}
-                {lineup.orangeBots.map((botName, idx) => {
-                  const selected =
-                    typeof targetSlot === "object" &&
-                    targetSlot.side === "orange" &&
-                    targetSlot.index === idx;
-                  return (
-                    <button
-                      key={`ob-${idx}`}
-                      type="button"
-                      onClick={() => setTargetSlot({ side: "orange", index: idx })}
-                      className={`h-10 px-3 rounded bg-[#12151D] border border-l-2 border-l-orange-500/70 flex items-center justify-between text-left press-scale ${
-                        selected ? "border-[#D9FF3F]" : "border-[#222736] hover:bg-[#171B25]"
-                      }`}
-                    >
-                      <span className="text-xs font-semibold text-white truncate">{botName}</span>
-                      <span className="text-[9px] font-mono-num text-[#8B94A7]">
-                        {selected ? "PICK" : `#${idx + 1}`}
-                      </span>
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-          </div>
-
-          {/* Spectators Row (visible whenever 1+ humans are spectating) */}
-          {lineup.spectators.length > 0 && (
-            <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-[#1A1E29]">
-              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6D7588] flex items-center gap-1">
-                <Eye className="w-3 h-3" />
-                <span>Spectating ({lineup.spectators.length}):</span>
-              </span>
-              {lineup.spectators.map((sp) => {
-                const canMove = !squad || isLeader || sp.userId === profile?.userId;
-                return (
-                  <div
-                    key={`sp-${sp.userId}`}
-                    className="h-7 pl-2.5 pr-1 rounded bg-[#12151D] border border-[#232734] text-xs text-[#9AA3B5] flex items-center gap-1.5"
-                  >
-                    <span>{sp.displayName}</span>
-                    {canMove && (
-                      <>
-                        <button
-                          type="button"
-                          onClick={() => setHumanTeam(sp.userId, "blue")}
-                          className="h-5 px-1.5 rounded bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-[#090A0D] text-[9px] font-fc"
-                        >
-                          +BLU
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => setHumanTeam(sp.userId, "orange")}
-                          className="h-5 px-1.5 rounded bg-orange-500/20 hover:bg-orange-500 text-orange-300 hover:text-[#090A0D] text-[9px] font-fc"
-                        >
-                          +ORG
-                        </button>
-                      </>
-                    )}
-                  </div>
-                );
-              })}
-            </div>
-          )}
+          <CinematicPitchView
+            arenaName={activeArenaPreset.name}
+            modeLabel={selectedMode.toUpperCase()}
+            summaryLabel={lineup.summaryLabel}
+            lineup={lineup}
+            kickoffSlots={kickoffSlots}
+            myUserId={profile?.userId || "local"}
+            leaderUserId={squad?.hostUserId}
+            myTitleText={carLoadout.titleText}
+            myTitleColor={carLoadout.titleColor}
+            canManageAll={isLeader}
+            targetSlot={targetSlot}
+            onSelectTargetSlot={setTargetSlot}
+            onMoveHumanTeam={setHumanTeam}
+            onAssignKickoffPad={setKickoffSlot}
+          />
         </div>
 
         {/* BOTTOM MAIN AREA: PRIVATE BOTS ONLY (Zero Cloud Bots!) */}
@@ -1117,12 +914,12 @@ export function MatchArenaView() {
                           {bot.description}
                         </p>
 
-                        <div className="flex items-center gap-1.5 text-[10px] text-emerald-300/90">
-                          <Lock className="w-3 h-3 text-emerald-400" />
-                          <span>Private Bot · Local Host</span>
+                        <div className="flex items-center gap-1.5 text-[10px] text-emerald-300/90 min-w-0">
+                          <Lock className="w-3 h-3 text-emerald-400 shrink-0" />
+                          <span className="whitespace-nowrap shrink-0">Private Bot</span>
                           {bot.mechanics.length > 0 && (
                             <>
-                              <span className="text-[#2B3040]">•</span>
+                              <span className="text-[#2B3040] shrink-0">•</span>
                               <span className="truncate text-[#7D8599]">
                                 {bot.mechanics.slice(0, 2).join(", ")}
                               </span>

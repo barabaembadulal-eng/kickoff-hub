@@ -21,6 +21,7 @@ import {
   HardwareAdvice,
   HubTab,
   IncomingInvite,
+  KickoffPadId,
   LauncherPlatform,
   MatchMutators,
   ProcessSafetyReport,
@@ -54,6 +55,8 @@ function saveLocalPref(key: string, val: unknown) {
 }
 
 let signalingWs: WebSocket | null = null;
+let signalingReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let signalingReconnectAttempt = 0;
 let sseSource: EventSource | null = null;
 
 interface HubStore {
@@ -139,6 +142,8 @@ interface HubStore {
   fillTeammateBots: boolean;
   customBlueBots: string[];
   customOrangeBots: string[];
+  kickoffSlots: Record<string, KickoffPadId>;
+  setKickoffSlot: (entityKey: string, padId: KickoffPadId) => void;
   matchMutators: MatchMutators;
   setMatchConfig: (patch: {
     mode?: GameMode;
@@ -396,6 +401,36 @@ export const useHubStore = create<HubStore>((set, get) => ({
   fillTeammateBots: true,
   customBlueBots: [],
   customOrangeBots: [],
+  kickoffSlots: {},
+  setKickoffSlot: (entityKey, padId) => {
+    set((s) => ({
+      kickoffSlots: { ...s.kickoffSlots, [entityKey]: padId },
+    }));
+    const next = get();
+    if (
+      next.squad &&
+      next.squad.hostUserId === next.profile?.userId &&
+      signalingWs?.readyState === WebSocket.OPEN
+    ) {
+      signalingWs.send(
+        JSON.stringify({
+          type: "SET_SQUAD_CONFIG",
+          matchConfig: {
+            mode: next.selectedMode,
+            difficulty: next.selectedDifficulty,
+            hardSubTier: next.selectedHardSubTier,
+            arena: next.selectedArena,
+            transport: next.selectedTransport,
+            fillTeammateBots: next.fillTeammateBots,
+            customBlueBots: next.customBlueBots,
+            customOrangeBots: next.customOrangeBots,
+            kickoffSlots: next.kickoffSlots,
+            mutators: next.matchMutators,
+          },
+        })
+      );
+    }
+  },
   matchMutators: {
     matchLength: "FiveMinutes",
     boostAmount: "NormalBoost",
@@ -458,6 +493,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             fillTeammateBots: next.fillTeammateBots,
             customBlueBots: next.customBlueBots,
             customOrangeBots: next.customOrangeBots,
+            kickoffSlots: next.kickoffSlots,
             mutators: next.matchMutators,
           },
         })
@@ -484,6 +520,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             fillTeammateBots: next.fillTeammateBots,
             customBlueBots: next.customBlueBots,
             customOrangeBots: next.customOrangeBots,
+            kickoffSlots: next.kickoffSlots,
             mutators: next.matchMutators,
           },
         })
@@ -678,6 +715,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   connectSignaling: (urlOverride) => {
     const url = urlOverride || get().signalingUrl;
+    if (signalingReconnectTimer) {
+      clearTimeout(signalingReconnectTimer);
+      signalingReconnectTimer = null;
+    }
     if (signalingWs) {
       try {
         signalingWs.close();
@@ -691,6 +732,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
       signalingWs = ws;
 
       ws.addEventListener("open", () => {
+        signalingReconnectAttempt = 0;
         set({ signalingConnected: true });
         ws.send(
           JSON.stringify({
@@ -739,6 +781,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
                 fillTeammateBots: mc.fillTeammateBots ?? s.fillTeammateBots,
                 customBlueBots: mc.customBlueBots ?? s.customBlueBots,
                 customOrangeBots: mc.customOrangeBots ?? s.customOrangeBots,
+                kickoffSlots: mc.kickoffSlots ?? s.kickoffSlots,
                 matchMutators: mc.mutators ? { ...s.matchMutators, ...mc.mutators } : s.matchMutators,
               }));
             } else if (nextSquad?.tally && nextSquad.status === "voting") {
@@ -862,7 +905,16 @@ export const useHubStore = create<HubStore>((set, get) => ({
       });
 
       ws.addEventListener("close", () => {
+        if (signalingWs !== ws) return;
         set({ signalingConnected: false });
+        signalingReconnectAttempt = Math.min(signalingReconnectAttempt + 1, 5);
+        const delayMs = Math.min(8000, 1800 * signalingReconnectAttempt);
+        if (signalingReconnectTimer) clearTimeout(signalingReconnectTimer);
+        signalingReconnectTimer = setTimeout(() => {
+          if (signalingWs === ws && !get().signalingConnected) {
+            get().connectSignaling(url);
+          }
+        }, delayMs);
       });
     } catch {
       set({ signalingConnected: false });
@@ -1079,6 +1131,25 @@ export const useHubStore = create<HubStore>((set, get) => ({
             ? "spectator"
             : "blue";
 
+      const padOrder: Record<KickoffPadId, number> = {
+        left_diagonal: 0,
+        right_diagonal: 1,
+        left_back: 2,
+        right_back: 3,
+        far_back: 4,
+      };
+      const sortBotsByKickoff = (bots: string[], side: "blue" | "orange") =>
+        bots
+          .map((name, idx) => ({
+            name,
+            rank: padOrder[s.kickoffSlots[`bot:${side}:${idx}`]] ?? idx + 10,
+          }))
+          .sort((a, b) => a.rank - b.rank)
+          .map((x) => x.name);
+
+      const orderedBlueBots = sortBotsByKickoff(lineup.blueBots, "blue");
+      const orderedOrangeBots = sortBotsByKickoff(lineup.orangeBots, "orange");
+
       const result = await desktopApi.launchMatch({
         platform: s.selectedPlatform,
         transport: "p2p",
@@ -1087,10 +1158,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
         difficulty: s.selectedDifficulty,
         hardSubTier: s.selectedHardSubTier,
         mutators: s.matchMutators,
-        blueBots: lineup.blueBots,
-        orangeBots: lineup.orangeBots,
-        blueBotCount: lineup.blueBots.length,
-        orangeBotCount: lineup.orangeBots.length,
+        blueBots: orderedBlueBots,
+        orangeBots: orderedOrangeBots,
+        blueBotCount: orderedBlueBots.length,
+        orangeBotCount: orderedOrangeBots.length,
         launchBakkesMod: s.useBakkesModOffline,
         isSquad: isMultiPlayerSquad,
         hostTeam,

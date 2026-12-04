@@ -17,6 +17,12 @@ export type DifficultyTier = "easy" | "medium" | "hard";
 export type HardSubTier = "gc" | "ssl";
 export type TransportMode = "rockethost" | "p2p";
 export type TeamSlot = "blue" | "orange" | "spectator";
+export type KickoffPadId =
+  | "left_diagonal"
+  | "right_diagonal"
+  | "left_back"
+  | "right_back"
+  | "far_back";
 export type PresenceStatus = "offline" | "online_hub" | "in_lobby" | "voting" | "in_match";
 export type LauncherPlatform = "steam" | "epic" | "heroic" | "legendary";
 export type SquadPrivacy = "invite_only" | "friends_only" | "code_join";
@@ -213,6 +219,7 @@ export interface SquadState {
     fillTeammateBots?: boolean;
     customBlueBots?: string[];
     customOrangeBots?: string[];
+    kickoffSlots?: Record<string, KickoffPadId>;
     mutators?: Partial<MatchMutators>;
   } | null;
   tally: {

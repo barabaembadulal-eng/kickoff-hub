@@ -666,6 +666,7 @@ export async function startDesktopDaemon() {
             existingMatchBehavior: "ContinueAndSpawn",
             blueBotConfigPaths: bluePaths,
             orangeBotConfigPaths: orangePaths,
+            includeLocalHumanBlue: hostTeam === "blue",
             matchLength: mutators.matchLength ?? "FiveMinutes",
             boostAmount: mutators.boostAmount ?? "NormalBoost",
             gameSpeed: mutators.gameSpeed ?? "Default",
@@ -684,8 +685,13 @@ export async function startDesktopDaemon() {
 
         const p2pHostCmd =
           hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
-        await new Promise((r) => setTimeout(r, 400));
+        await new Promise((r) => setTimeout(r, 500));
         await rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
+        if (hostTeam !== "blue") {
+          setTimeout(() => {
+            rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
+          }, 1600);
+        }
 
         broadcastSse("launch-stage", {
           stage: "in_match",
@@ -847,7 +853,11 @@ export async function startDesktopDaemon() {
               message: "Rocket League ready — joining Party Leader's Private Server...",
             });
           },
-          getCommands: async () => [joinCmd],
+          getCommands: async () => {
+            // Re-punch NAT pinhole right before UE3 initiates the LAN handshake
+            activeClientTunnel?.sendPunch();
+            return [joinCmd];
+          },
           onSecondFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "joining_match",
@@ -861,6 +871,9 @@ export async function startDesktopDaemon() {
           joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
         await new Promise((r) => setTimeout(r, 500));
         await rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
+        setTimeout(() => {
+          rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
+        }, 1600);
 
         broadcastSse("launch-stage", {
           stage: "in_match",
