@@ -20,6 +20,13 @@ export type RankTierFamily =
   | "Grand Champion"
   | "Supersonic Legend";
 
+export interface RankDivisionBand {
+  division: 1 | 2 | 3 | 4;
+  roman: "I" | "II" | "III" | "IV";
+  minMmr: number;
+  maxMmr: number;
+}
+
 export interface RankInfo {
   tierIndex: number; // 0..22
   family: RankTierFamily;
@@ -30,12 +37,19 @@ export interface RankInfo {
   mmr: number;
   minMmr: number;
   maxMmr: number;
+  divisionMinMmr: number;
+  divisionMaxMmr: number;
+  divisionProgressPct: number; // 0..100 inside current division
+  mmrToNextDivision: number;
+  mmrToNextRank: number;
+  nextDivisionLabel: string | null;
+  nextTierName: string | null;
   progressPct: number; // 0..100 inside current tier
   colorHex: string;
   accentHex: string;
 }
 
-interface RankBand {
+export interface RankBand {
   family: RankTierFamily;
   tierName: string;
   shortName: string;
@@ -87,29 +101,107 @@ const ROMAN: Record<1 | 2 | 3 | 4, "I" | "II" | "III" | "IV"> = {
   4: "IV",
 };
 
+export function getRankDivisions(band: RankBand): RankDivisionBand[] {
+  if (band.family === "Supersonic Legend") {
+    return [{ division: 1, roman: "I", minMmr: band.minMmr, maxMmr: band.maxMmr }];
+  }
+  const span = Math.max(4, band.maxMmr - band.minMmr);
+  const divisions: Array<1 | 2 | 3 | 4> = [1, 2, 3, 4];
+  return divisions.map((div, i) => {
+    const start = Math.round(band.minMmr + (span * i) / 4);
+    const end = i === 3 ? band.maxMmr : Math.round(band.minMmr + (span * (i + 1)) / 4);
+    return {
+      division: div,
+      roman: ROMAN[div],
+      minMmr: start,
+      maxMmr: end,
+    };
+  });
+}
+
 export function getRankFromMmr(rawMmr: number): RankInfo {
   const mmr = Math.max(100, Math.round(rawMmr));
   let idx = RANK_BANDS.findIndex((b) => mmr >= b.minMmr && mmr < b.maxMmr);
   if (idx === -1) idx = mmr >= 1860 ? RANK_BANDS.length - 1 : 0;
   const band = RANK_BANDS[idx];
+  const nextBand = idx + 1 < RANK_BANDS.length ? RANK_BANDS[idx + 1] : null;
   const span = Math.max(1, band.maxMmr - band.minMmr);
   const ratio = Math.max(0, Math.min(0.999, (mmr - band.minMmr) / span));
-  const division = (band.family === "Supersonic Legend" ? 1 : Math.floor(ratio * 4) + 1) as 1 | 2 | 3 | 4;
+
+  const divs = getRankDivisions(band);
+  let activeDiv = divs[0];
+  for (const d of divs) {
+    if (mmr >= d.minMmr && mmr < d.maxMmr) {
+      activeDiv = d;
+      break;
+    }
+    if (mmr >= d.minMmr) activeDiv = d;
+  }
+
+  const divSpan = Math.max(1, activeDiv.maxMmr - activeDiv.minMmr);
+  const divRatio = Math.max(0, Math.min(1, (mmr - activeDiv.minMmr) / divSpan));
+  const isSsl = band.family === "Supersonic Legend";
+  const mmrToNextRank = isSsl || !nextBand ? 0 : Math.max(1, nextBand.minMmr - mmr);
+  const mmrToNextDivision = isSsl
+    ? 0
+    : activeDiv.division < 4
+      ? Math.max(1, activeDiv.maxMmr - mmr)
+      : mmrToNextRank;
+  const nextDivisionLabel = isSsl
+    ? null
+    : activeDiv.division < 4
+      ? `Div ${ROMAN[(activeDiv.division + 1) as 2 | 3 | 4]}`
+      : nextBand
+        ? `${nextBand.tierName} Div I`
+        : null;
 
   return {
     tierIndex: idx + 1,
     family: band.family,
     tierName: band.tierName,
     shortName: band.shortName,
-    division,
-    divisionRoman: ROMAN[division],
+    division: activeDiv.division,
+    divisionRoman: activeDiv.roman,
     mmr,
     minMmr: band.minMmr,
     maxMmr: band.maxMmr,
+    divisionMinMmr: activeDiv.minMmr,
+    divisionMaxMmr: activeDiv.maxMmr,
+    divisionProgressPct: Math.round(divRatio * 100),
+    mmrToNextDivision,
+    mmrToNextRank,
+    nextDivisionLabel,
+    nextTierName: nextBand?.tierName ?? null,
     progressPct: Math.round(ratio * 100),
     colorHex: band.colorHex,
     accentHex: band.accentHex,
   };
+}
+
+export function describeRankDivisionDelta(
+  mmrBefore: number,
+  mmrAfter: number
+): {
+  kind: "rank_up" | "rank_down" | "div_up" | "div_down" | "same";
+  label: string;
+  before: RankInfo;
+  after: RankInfo;
+} {
+  const before = getRankFromMmr(mmrBefore);
+  const after = getRankFromMmr(mmrAfter);
+  if (after.tierIndex > before.tierIndex) {
+    return { kind: "rank_up", label: `PROMOTED TO ${after.tierName.toUpperCase()}!`, before, after };
+  }
+  if (after.tierIndex < before.tierIndex) {
+    return { kind: "rank_down", label: `DEMOTED TO ${after.tierName.toUpperCase()}`, before, after };
+  }
+  if (after.division > before.division) {
+    return { kind: "div_up", label: `DIVISION UP · DIV ${after.divisionRoman}!`, before, after };
+  }
+  if (after.division < before.division) {
+    return { kind: "div_down", label: `DIVISION DOWN · DIV ${after.divisionRoman}`, before, after };
+  }
+  return { kind: "same", label: `${after.tierName.toUpperCase()} · DIV ${after.divisionRoman}`, before, after };
 }
 
 /**

@@ -22,21 +22,27 @@ export function FriendsDrawer() {
     setFriendsDrawerOpen,
     profile,
     friends,
+    incomingFriendRequests,
+    outgoingFriendRequests,
     squad,
     incomingInvite,
-    dismissInvite,
+    acceptSquadInvite,
+    declineSquadInvite,
     signalingConnected,
     addFriendByCode,
+    respondToFriendRequest,
     createSquad,
     joinSquad,
     leaveSquad,
     inviteFriend,
+    inviteByFriendCode,
     transferLeader,
     kickSquadMember,
     setSquadPrivacy,
   } = useHubStore();
 
   const [friendCodeInput, setFriendCodeInput] = useState("");
+  const [directInviteInput, setDirectInviteInput] = useState("");
   const [joinCodeInput, setJoinCodeInput] = useState("");
   const [copied, setCopied] = useState(false);
 
@@ -107,17 +113,18 @@ export function FriendsDrawer() {
             )}
           </div>
 
-          {/* Incoming Squad Invite Banner */}
+          {/* Incoming Squad Invite Banner (Accept / Decline) */}
           {incomingInvite && (
-            <div className="rounded-xl p-4 bg-[#D9FF3F]/10 border border-[#D9FF3F]/40 space-y-3">
+            <div className="rounded-xl p-4 bg-[#D9FF3F]/10 border border-[#D9FF3F]/45 space-y-3">
               <div className="flex items-center justify-between">
                 <span className="text-xs font-bold uppercase tracking-wider text-[#D9FF3F]">
                   Squad Invite
                 </span>
                 <button
                   type="button"
-                  onClick={dismissInvite}
+                  onClick={declineSquadInvite}
                   className="text-slate-400 hover:text-white"
+                  aria-label="Decline Invite"
                 >
                   <X className="w-3.5 h-3.5" />
                 </button>
@@ -126,13 +133,78 @@ export function FriendsDrawer() {
                 <span className="font-semibold">{incomingInvite.fromDisplayName}</span> invited you
                 to squad <span className="font-mono-num text-[#D9FF3F]">{incomingInvite.inviteCode}</span>.
               </p>
-              <button
-                type="button"
-                onClick={() => joinSquad(incomingInvite.inviteCode)}
-                className="w-full py-2 rounded-lg bg-[#D9FF3F] text-[#070A11] font-semibold text-xs uppercase tracking-wider hover:bg-[#e5ff70] press-scale"
-              >
-                Accept & Join Squad
-              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={acceptSquadInvite}
+                  className="py-2 rounded-lg bg-[#D9FF3F] text-[#070A11] font-semibold text-xs uppercase tracking-wider hover:bg-[#e5ff70] press-scale"
+                >
+                  Accept &amp; Join
+                </button>
+                <button
+                  type="button"
+                  onClick={declineSquadInvite}
+                  className="py-2 rounded-lg bg-white/8 hover:bg-rose-600/80 text-slate-200 hover:text-white font-semibold text-xs uppercase tracking-wider press-scale"
+                >
+                  Decline
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Pending Incoming & Outgoing Friend Requests (Accept / Decline) */}
+          {(incomingFriendRequests.length > 0 || outgoingFriendRequests.length > 0) && (
+            <div className="rounded-xl p-4 bg-sky-500/8 border border-sky-400/35 space-y-2.5">
+              <div className="text-[11px] font-bold uppercase tracking-wider text-sky-300">
+                Friend Requests ({incomingFriendRequests.length} incoming)
+              </div>
+              {incomingFriendRequests.map((req) => (
+                <div
+                  key={req.requestId}
+                  className="p-2.5 rounded-lg bg-[#0A101C] border border-white/10 space-y-2"
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="min-w-0">
+                      <div className="text-xs font-semibold text-white truncate">
+                        {req.fromDisplayName}
+                        {req.fromPlatform && (
+                          <span className="ml-1.5 text-[9px] font-fc px-1 py-0.5 rounded bg-sky-500/20 text-sky-300">
+                            {req.fromPlatform.toUpperCase()}
+                          </span>
+                        )}
+                      </div>
+                      <div className="text-[10px] font-mono-num text-slate-400">{req.fromFriendCode}</div>
+                    </div>
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => respondToFriendRequest(req.requestId, true)}
+                      className="h-7 rounded bg-emerald-400 hover:bg-emerald-300 text-[#070A11] font-fc text-[11px] tracking-wider flex items-center justify-center gap-1 press-scale"
+                    >
+                      <Check className="w-3 h-3" />
+                      <span>ACCEPT</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => respondToFriendRequest(req.requestId, false)}
+                      className="h-7 rounded bg-white/8 hover:bg-rose-600/80 text-slate-200 hover:text-white font-fc text-[11px] tracking-wider flex items-center justify-center gap-1 press-scale"
+                    >
+                      <X className="w-3 h-3" />
+                      <span>DECLINE</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+              {outgoingFriendRequests.map((req) => (
+                <div
+                  key={req.requestId}
+                  className="px-2.5 py-2 rounded-lg bg-white/[0.03] border border-white/8 flex items-center justify-between text-xs"
+                >
+                  <span className="text-slate-200 truncate">{req.toDisplayName} ({req.toFriendCode})</span>
+                  <span className="text-[10px] font-mono-num text-amber-300 shrink-0">Pending...</span>
+                </div>
+              ))}
             </div>
           )}
 
@@ -323,7 +395,34 @@ export function FriendsDrawer() {
             )}
           </div>
 
-          {/* Add Friend Form */}
+          {/* Invite Any Player Directly to Squad (No Friend Required!) */}
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              if (directInviteInput.trim()) {
+                inviteByFriendCode(directInviteInput);
+                setDirectInviteInput("");
+              }
+            }}
+            className="flex gap-2"
+          >
+            <input
+              type="text"
+              value={directInviteInput}
+              onChange={(e) => setDirectInviteInput(e.target.value)}
+              placeholder="Invite anyone by Code (e.g. ALEX#4821)"
+              className="flex-1 h-10 px-3 rounded-lg bg-[#070A11] border border-white/12 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-sky-400"
+            />
+            <button
+              type="submit"
+              className="px-3.5 h-10 rounded-lg bg-[#D9FF3F]/15 hover:bg-[#D9FF3F]/25 border border-[#D9FF3F]/40 text-xs font-semibold text-[#D9FF3F] flex items-center gap-1.5 press-scale"
+            >
+              <Send className="w-3.5 h-3.5" />
+              Invite
+            </button>
+          </form>
+
+          {/* Send Friend Request Form (Requires Accept/Decline) */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
@@ -338,7 +437,7 @@ export function FriendsDrawer() {
               type="text"
               value={friendCodeInput}
               onChange={(e) => setFriendCodeInput(e.target.value)}
-              placeholder="Add Friend Code (e.g. ALEX#4821)"
+              placeholder="Send Friend Request (e.g. ALEX#4821)"
               className="flex-1 h-10 px-3 rounded-lg bg-[#070A11] border border-white/12 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D9FF3F]"
             />
             <button
@@ -346,7 +445,7 @@ export function FriendsDrawer() {
               className="px-3.5 h-10 rounded-lg bg-white/10 hover:bg-white/18 text-xs font-semibold text-white flex items-center gap-1.5 press-scale"
             >
               <UserPlus className="w-3.5 h-3.5" />
-              Add
+              Request
             </button>
           </form>
 

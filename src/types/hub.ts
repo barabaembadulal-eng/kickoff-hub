@@ -301,9 +301,34 @@ export interface SquadState {
 export interface IncomingInvite {
   fromUserId: string;
   fromDisplayName: string;
+  fromFriendCode?: string;
+  fromPlatform?: AccountPlatform;
+  fromPlatformHandle?: string;
   squadId: string;
   inviteCode: string;
   memberCount: number;
+}
+
+export interface FriendRequestIncoming {
+  requestId: string;
+  fromUserId: string;
+  fromDisplayName: string;
+  fromFriendCode: string;
+  fromAvatarColor: string;
+  fromPlatform?: AccountPlatform;
+  fromPlatformHandle?: string;
+  createdAt: number;
+}
+
+export interface FriendRequestOutgoing {
+  requestId: string;
+  toUserId: string;
+  toDisplayName: string;
+  toFriendCode: string;
+  toAvatarColor: string;
+  toPlatform?: AccountPlatform;
+  toPlatformHandle?: string;
+  createdAt: number;
 }
 
 export interface TrackerMatchLog {

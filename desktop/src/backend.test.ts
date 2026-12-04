@@ -48,9 +48,12 @@ import {
   pickNextArena,
 } from "../../src/lib/catalog.ts";
 import {
+  RANK_BANDS,
   calculateMmrDelta,
   computeCompetitorRating,
+  describeRankDivisionDelta,
   getHumanConsistencyForMmr,
+  getRankDivisions,
   getRankFromMmr,
   PERSISTENT_BOT_ROSTER,
   resolvePermanentBotIdentity,
@@ -993,4 +996,43 @@ test("v1.4.0 Steam loginusers.vdf & Rocket League Launch.log account detector ex
 
   const local = detectLocalPlatformAccounts();
   assert.ok(Array.isArray(local));
+});
+
+test("v1.5.0 Rank Ladder computes contiguous Div I–IV MMR thresholds & detects division/rank changes", () => {
+  assert.equal(RANK_BANDS.length, 22);
+  // Every non-SSL rank has 4 contiguous non-overlapping divisions
+  for (const band of RANK_BANDS) {
+    const divs = getRankDivisions(band);
+    if (band.family === "Supersonic Legend") {
+      assert.equal(divs.length, 1);
+    } else {
+      assert.equal(divs.length, 4);
+      assert.equal(divs[0].minMmr, band.minMmr);
+      assert.equal(divs[3].maxMmr, band.maxMmr);
+      for (let i = 0; i < 3; i++) {
+        assert.equal(divs[i].maxMmr, divs[i + 1].minMmr);
+      }
+    }
+  }
+
+  // Gold III (595..655): 600 = Div I, 612 = Div II (+12 MMR causes Division Up!)
+  const g3d1 = getRankFromMmr(600);
+  assert.equal(g3d1.tierName, "Gold III");
+  assert.equal(g3d1.divisionRoman, "I");
+  assert.equal(g3d1.nextDivisionLabel, "Div II");
+  assert.equal(g3d1.mmrToNextDivision, 10);
+  assert.equal(g3d1.mmrToNextRank, 55);
+
+  const divUp = describeRankDivisionDelta(600, 614);
+  assert.equal(divUp.kind, "div_up");
+  assert.equal(divUp.after.divisionRoman, "II");
+
+  const divDown = describeRankDivisionDelta(614, 602);
+  assert.equal(divDown.kind, "div_down");
+  assert.equal(divDown.after.divisionRoman, "I");
+
+  const rankUp = describeRankDivisionDelta(648, 660);
+  assert.equal(rankUp.kind, "rank_up");
+  assert.equal(rankUp.after.tierName, "Platinum I");
+  assert.equal(rankUp.after.divisionRoman, "I");
 });

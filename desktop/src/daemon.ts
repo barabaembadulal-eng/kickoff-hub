@@ -278,7 +278,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.4.0",
+          appVersion: "1.5.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,

@@ -1,5 +1,9 @@
 import { Award, BarChart3, Play, ShieldAlert, TrendingDown, TrendingUp, Trophy, X } from "lucide-react";
-import { computeCompetitorRating, getRankFromMmr, type PlaylistId } from "../lib/mmrEngine";
+import {
+  computeCompetitorRating,
+  describeRankDivisionDelta,
+  type PlaylistId,
+} from "../lib/mmrEngine";
 import { RankEmblem } from "./RankEmblem";
 import type { MatchTelemetrySummary } from "../types/hub";
 
@@ -18,10 +22,12 @@ export function PostMatchModal({
   onOpenMyStats,
   onOpenCoach,
 }: PostMatchModalProps) {
-  const rankAfter = getRankFromMmr(summary.mmrAfter);
-  const rankBefore = getRankFromMmr(summary.mmrBefore);
-  const promoted = rankAfter.tierIndex > rankBefore.tierIndex;
-  const demoted = rankAfter.tierIndex < rankBefore.tierIndex;
+  const deltaRank = describeRankDivisionDelta(summary.mmrBefore, summary.mmrAfter);
+  const rankAfter = deltaRank.after;
+  const promoted = deltaRank.kind === "rank_up";
+  const demoted = deltaRank.kind === "rank_down";
+  const divUp = deltaRank.kind === "div_up";
+  const divDown = deltaRank.kind === "div_down";
   const isForfeit = summary.endReason === "forfeit" && !summary.won;
   const isMercy = summary.endReason === "mercy_rule";
 
@@ -127,7 +133,7 @@ export function PostMatchModal({
             <div className="flex items-center gap-3.5 min-w-0">
               <RankEmblem rank={rankAfter} size="lg" />
               <div>
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-fc text-lg text-white tracking-wide">
                     {rankAfter.tierName.toUpperCase()} · DIV {rankAfter.divisionRoman}
                   </span>
@@ -141,13 +147,30 @@ export function PostMatchModal({
                       DEMOTED
                     </span>
                   )}
+                  {divUp && (
+                    <span className="px-2 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-emerald-300 font-fc text-[10px] tracking-wider">
+                      DIVISION UP!
+                    </span>
+                  )}
+                  {divDown && (
+                    <span className="px-2 py-0.5 rounded bg-amber-500/20 border border-amber-400/40 text-amber-300 font-fc text-[10px] tracking-wider">
+                      DIVISION DOWN
+                    </span>
+                  )}
                 </div>
-                <div className="text-[11px] text-[#8B94A7] mt-0.5">{summary.mmrReason}</div>
+                <div className="text-[11px] text-[#8B94A7] mt-0.5">
+                  {summary.mmrReason}
+                  {rankAfter.nextDivisionLabel && (
+                    <span className="text-[#C4CBD9] font-mono-num">
+                      {" "}· +{rankAfter.mmrToNextDivision} MMR to {rankAfter.nextDivisionLabel}
+                    </span>
+                  )}
+                </div>
                 <div className="w-56 h-1.5 rounded-full bg-black/60 overflow-hidden mt-2">
                   <div
                     className="h-full transition-all duration-500"
                     style={{
-                      width: `${Math.max(8, rankAfter.progressPct)}%`,
+                      width: `${Math.max(8, rankAfter.divisionProgressPct)}%`,
                       backgroundColor: rankAfter.colorHex,
                     }}
                   />

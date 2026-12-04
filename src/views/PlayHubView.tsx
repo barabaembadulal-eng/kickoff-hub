@@ -128,6 +128,7 @@ export function PlayHubView() {
     selectedArena,
     setMatchConfig,
     setMyStatsModalOpen,
+    setRankLadderOpen,
     startMatchQueue,
     cancelMatchQueue,
     joinLeaderActiveMatch,
@@ -295,6 +296,16 @@ export function PlayHubView() {
 
           <button
             type="button"
+            onClick={() => setRankLadderOpen(true)}
+            className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] flex items-center gap-1.5 press-scale"
+            title="View full Bronze–SSL Rank Ladder and exact MMR needed for every Rank & Division"
+          >
+            <Award className="w-3.5 h-3.5 text-[#D9FF3F]" />
+            <span>Rank Ladder</span>
+          </button>
+
+          <button
+            type="button"
             onClick={() => setMyStatsModalOpen(true)}
             className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
           >
@@ -437,7 +448,7 @@ export function PlayHubView() {
                         <div
                           className="h-full transition-all duration-300"
                           style={{
-                            width: `${Math.max(8, rank.progressPct)}%`,
+                            width: `${Math.max(8, rank.divisionProgressPct)}%`,
                             backgroundColor: rank.colorHex,
                           }}
                         />
@@ -448,8 +459,8 @@ export function PlayHubView() {
                           {rec.wins}W – {rec.losses}L
                         </span>
                         <span>
-                          {rec.matchesPlayed < 10 && !isCasual
-                            ? `PLACEMENT ${rec.matchesPlayed}/10`
+                          {rank.nextDivisionLabel
+                            ? `+${rank.mmrToNextDivision} → ${rank.nextDivisionLabel}`
                             : `PEAK ${rec.peakMmr}`}
                         </span>
                       </div>

@@ -8,6 +8,8 @@ import { SetupModal } from "./components/SetupModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { EacBlockModal } from "./components/EacBlockModal";
 import { AccountVerifyModal } from "./components/AccountVerifyModal";
+import { RankLadderModal } from "./components/RankLadderModal";
+import { NotificationOverlay } from "./components/NotificationOverlay";
 import { PostMatchModal } from "./components/PostMatchModal";
 import { CompetitorTrackerModal } from "./components/CompetitorTrackerModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -175,6 +177,8 @@ export function App() {
       <SetupModal />
       <SettingsModal />
       <AccountVerifyModal />
+      <RankLadderModal />
+      <NotificationOverlay />
       <EacBlockModal />
 
       {postMatchModalOpen && latestMatchReport && (

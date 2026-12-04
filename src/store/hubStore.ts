@@ -8,6 +8,15 @@ import {
   pickNextArena,
 } from "../lib/catalog";
 import {
+  playAcceptChime,
+  playDeclineTone,
+  playDivisionChangeChime,
+  playFriendRequestPing,
+  playMatchFoundPing,
+  playSquadInvitePing,
+} from "../lib/soundEffects";
+import { describeRankDivisionDelta, type PlaylistId } from "../lib/mmrEngine";
+import {
   DEFAULT_BLUE_CAR,
   DEFAULT_CAR_LOADOUT,
   DEFAULT_ORANGE_CAR,
@@ -24,6 +33,8 @@ import {
   type DetectedPlatformAccount,
   DifficultyTier,
   DiscoveredBot,
+  FriendRequestIncoming,
+  FriendRequestOutgoing,
   FriendView,
   GameMode,
   HardSubTier,
@@ -49,7 +60,6 @@ import {
   TransportMode,
   UserProfile,
 } from "../types/hub";
-import type { PlaylistId } from "../lib/mmrEngine";
 
 function loadLocalPref<T>(key: string, fallback: T): T {
   try {
@@ -100,6 +110,8 @@ interface HubStore {
   setFriendsDrawerOpen: (open: boolean) => void;
   accountModalOpen: boolean;
   setAccountModalOpen: (open: boolean) => void;
+  rankLadderOpen: boolean;
+  setRankLadderOpen: (open: boolean) => void;
   detectedAccounts: DetectedPlatformAccount[];
   linkedAccount: { platform: AccountPlatform; platformId: string; platformHandle: string } | null;
   accountAuthPending: boolean;
@@ -175,9 +187,13 @@ interface HubStore {
   setDisplayName: (name: string) => void;
   profile: UserProfile | null;
   friends: FriendView[];
+  incomingFriendRequests: FriendRequestIncoming[];
+  outgoingFriendRequests: FriendRequestOutgoing[];
   squad: SquadState | null;
   incomingInvite: IncomingInvite | null;
   dismissInvite: () => void;
+  acceptSquadInvite: () => void;
+  declineSquadInvite: () => void;
 
   // Match Config & Local Vote Choices (works both Solo and in Squad!)
   soloTeam: TeamSlot;
@@ -271,10 +287,13 @@ interface HubStore {
   closeOnlineRl: () => Promise<void>;
   connectSignaling: (urlOverride?: string) => void;
   addFriendByCode: (code: string) => void;
+  sendFriendRequestToUser: (targetUserId: string) => void;
+  respondToFriendRequest: (requestId: string, accept: boolean) => void;
   createSquad: () => void;
   joinSquad: (codeOrId: string) => void;
   leaveSquad: () => void;
   inviteFriend: (targetUserId: string) => void;
+  inviteByFriendCode: (friendCode: string) => void;
   castSquadVote: () => void;
   toggleReady: () => void;
   setMemberTeam: (team: TeamSlot, targetUserId?: string) => void;
@@ -341,6 +360,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
   setFriendsDrawerOpen: (friendsDrawerOpen) => set({ friendsDrawerOpen }),
   accountModalOpen: false,
   setAccountModalOpen: (accountModalOpen) => set({ accountModalOpen, accountAuthError: "" }),
+  rankLadderOpen: false,
+  setRankLadderOpen: (rankLadderOpen) => set({ rankLadderOpen }),
   detectedAccounts: [],
   linkedAccount: loadLocalPref<{ platform: AccountPlatform; platformId: string; platformHandle: string } | null>(
     "linkedAccount",
@@ -544,9 +565,33 @@ export const useHubStore = create<HubStore>((set, get) => ({
   },
   profile: null,
   friends: [],
+  incomingFriendRequests: [],
+  outgoingFriendRequests: [],
   squad: null,
   incomingInvite: null,
   dismissInvite: () => set({ incomingInvite: null }),
+  acceptSquadInvite: () => {
+    const inv = get().incomingInvite;
+    if (!inv) return;
+    playAcceptChime();
+    get().joinSquad(inv.inviteCode);
+  },
+  declineSquadInvite: () => {
+    const inv = get().incomingInvite;
+    if (!inv) return;
+    playDeclineTone();
+    if (signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+      signalingWs.send(
+        JSON.stringify({
+          type: "DECLINE_SQUAD_INVITE",
+          squadId: inv.squadId,
+          fromUserId: inv.fromUserId,
+        })
+      );
+    }
+    set({ incomingInvite: null });
+    toast.info(`Declined squad invite from ${inv.fromDisplayName}.`);
+  },
 
   soloTeam: loadLocalPref<TeamSlot>("soloTeam", "blue"),
   setSoloTeam: (soloTeam) => {
@@ -938,6 +983,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
           return;
         }
         if (elapsed >= botFallbackDuration) {
+          playMatchFoundPing();
           set({ queueState: { ...cur, phase: "found", searchStage: "bots", elapsedSec: elapsed, countdownSec: 3 } });
           if (get().squad && (get().squad?.members.length ?? 0) > 1) {
             sendSignalingReliable({
@@ -1306,6 +1352,12 @@ export const useHubStore = create<HubStore>((set, get) => ({
             summary: MatchTelemetrySummary;
             career: CareerProfile;
           };
+          const deltaInfo = describeRankDivisionDelta(data.summary.mmrBefore, data.summary.mmrAfter);
+          if (deltaInfo.kind === "rank_up" || deltaInfo.kind === "div_up") {
+            playDivisionChangeChime(true);
+          } else if (deltaInfo.kind === "rank_down" || deltaInfo.kind === "div_down") {
+            playDivisionChangeChime(false);
+          }
           set({
             career: data.career,
             latestMatchReport: data.summary,
@@ -1521,6 +1573,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
             set({
               profile: msg.profile,
               friends: msg.friends || [],
+              incomingFriendRequests: msg.friendRequests?.incoming || [],
+              outgoingFriendRequests: msg.friendRequests?.outgoing || [],
               squad: msg.squad || null,
               leaderboard: Array.isArray(msg.leaderboard) ? msg.leaderboard : get().leaderboard,
               tournaments: Array.isArray(msg.tournaments) ? msg.tournaments : get().tournaments,
@@ -1643,6 +1697,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
                   : `LIVE PLAYER FOUND: ${opp.displayName} (${opp.mmr} MMR) — joining private match...`,
             }));
             toast.success(`Live Opponent Found: ${opp.displayName} (${opp.mmr} MMR)!`);
+            playMatchFoundPing();
 
             if (role === "host") {
               const st = get();
@@ -1711,6 +1766,41 @@ export const useHubStore = create<HubStore>((set, get) => ({
           case "FRIENDS_SYNC":
             set({ friends: msg.friends || [] });
             break;
+          case "FRIEND_REQUESTS_SYNC":
+            set({
+              incomingFriendRequests: Array.isArray(msg.incoming) ? msg.incoming : [],
+              outgoingFriendRequests: Array.isArray(msg.outgoing) ? msg.outgoing : [],
+            });
+            break;
+          case "FRIEND_REQUEST_SENT":
+            toast.success(`Friend request sent to ${msg.target?.displayName || "player"} (waiting for accept).`);
+            break;
+          case "FRIEND_REQUEST_RECEIVED":
+            playFriendRequestPing();
+            if (msg.request) {
+              set((s) => ({
+                incomingFriendRequests: [
+                  msg.request as FriendRequestIncoming,
+                  ...s.incomingFriendRequests.filter((r) => r.requestId !== msg.request.requestId),
+                ],
+              }));
+              toast(`${msg.request.fromDisplayName} sent you a Friend Request!`, {
+                action: {
+                  label: "Accept",
+                  onClick: () => get().respondToFriendRequest(msg.request.requestId, true),
+                },
+              });
+            }
+            break;
+          case "FRIEND_REQUEST_ACCEPTED":
+            playAcceptChime();
+            toast.success(`Now friends with ${msg.friend?.displayName || "player"} (${msg.friend?.friendCode || ""})!`);
+            break;
+          case "FRIEND_REQUEST_DECLINED":
+            if (!msg.byMe) {
+              toast.info(`${msg.otherName || "Player"} declined your friend request.`);
+            }
+            break;
           case "FRIEND_ADDED":
             toast.success(`Added ${msg.friend.displayName} (${msg.friend.friendCode})`);
             break;
@@ -1776,13 +1866,14 @@ export const useHubStore = create<HubStore>((set, get) => ({
             break;
           }
           case "SQUAD_INVITE":
+            playSquadInvitePing();
             set({ incomingInvite: msg as IncomingInvite });
-            toast(`${msg.fromDisplayName} invited you to a squad (${msg.inviteCode})`, {
-              action: {
-                label: "Join",
-                onClick: () => get().joinSquad(msg.inviteCode),
-              },
-            });
+            break;
+          case "INVITE_SENT":
+            toast.success(`Squad invite sent to ${msg.targetDisplayName || "player"}!`);
+            break;
+          case "SQUAD_INVITE_DECLINED":
+            toast.info(`${msg.byDisplayName || "Player"} declined your squad invite.`);
             break;
           case "MATCH_READY": {
             await get().joinLeaderActiveMatch(msg.match);
@@ -1860,6 +1951,27 @@ export const useHubStore = create<HubStore>((set, get) => ({
     signalingWs.send(JSON.stringify({ type: "ADD_FRIEND", friendCode: code.trim() }));
   },
 
+  sendFriendRequestToUser: (targetUserId) => {
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      toast.error("Signaling server offline.");
+      return;
+    }
+    signalingWs.send(JSON.stringify({ type: "ADD_FRIEND", targetUserId }));
+  },
+
+  respondToFriendRequest: (requestId, accept) => {
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      toast.error("Signaling server offline.");
+      return;
+    }
+    if (accept) playAcceptChime();
+    else playDeclineTone();
+    signalingWs.send(JSON.stringify({ type: "RESPOND_FRIEND_REQUEST", requestId, accept }));
+    set((s) => ({
+      incomingFriendRequests: s.incomingFriendRequests.filter((r) => r.requestId !== requestId),
+    }));
+  },
+
   createSquad: () => {
     if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
       toast.error("Connect to Friends Server first.");
@@ -1886,15 +1998,19 @@ export const useHubStore = create<HubStore>((set, get) => ({
   },
 
   inviteFriend: (targetUserId) => {
-    if (!get().squad) {
-      get().createSquad();
-      setTimeout(() => {
-        signalingWs?.send(JSON.stringify({ type: "INVITE_FRIEND", targetUserId }));
-      }, 250);
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      toast.error("Connect to Friends Server first.");
       return;
     }
-    signalingWs?.send(JSON.stringify({ type: "INVITE_FRIEND", targetUserId }));
-    toast.success("Squad invite sent!");
+    signalingWs.send(JSON.stringify({ type: "INVITE_FRIEND", targetUserId }));
+  },
+
+  inviteByFriendCode: (friendCode) => {
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      toast.error("Connect to Friends Server first.");
+      return;
+    }
+    signalingWs.send(JSON.stringify({ type: "INVITE_FRIEND", friendCode: friendCode.trim() }));
   },
 
   castSquadVote: () => {

@@ -230,6 +230,13 @@ export class KickoffHubDO extends DurableObject {
           friend_id TEXT NOT NULL,
           PRIMARY KEY (user_id, friend_id)
         );
+        CREATE TABLE IF NOT EXISTS friend_requests (
+          request_id TEXT PRIMARY KEY,
+          from_user_id TEXT NOT NULL,
+          to_user_id TEXT NOT NULL,
+          created_at INTEGER NOT NULL,
+          UNIQUE(from_user_id, to_user_id)
+        );
         CREATE TABLE IF NOT EXISTS squads (
           squad_id TEXT PRIMARY KEY,
           invite_code TEXT NOT NULL UNIQUE,
@@ -492,6 +499,63 @@ export class KickoffHubDO extends DurableObject {
       .exec("SELECT friend_id FROM friends WHERE user_id = ?", userId)
       .toArray()
       .map((r) => r.friend_id);
+  }
+
+  getFriendRequestsFor(userId) {
+    const incomingRows = this.ctx.storage.sql
+      .exec(
+        "SELECT request_id, from_user_id, created_at FROM friend_requests WHERE to_user_id = ? ORDER BY created_at DESC",
+        userId
+      )
+      .toArray();
+    const outgoingRows = this.ctx.storage.sql
+      .exec(
+        "SELECT request_id, to_user_id, created_at FROM friend_requests WHERE from_user_id = ? ORDER BY created_at DESC",
+        userId
+      )
+      .toArray();
+    const incoming = [];
+    for (const r of incomingRows) {
+      const u = this.getUser(r.from_user_id);
+      if (!u) continue;
+      incoming.push({
+        requestId: r.request_id,
+        fromUserId: u.userId,
+        fromDisplayName: u.displayName,
+        fromFriendCode: u.friendCode,
+        fromAvatarColor: u.avatarColor,
+        fromPlatform: u.platform,
+        fromPlatformHandle: u.platformHandle,
+        createdAt: r.created_at,
+      });
+    }
+    const outgoing = [];
+    for (const r of outgoingRows) {
+      const u = this.getUser(r.to_user_id);
+      if (!u) continue;
+      outgoing.push({
+        requestId: r.request_id,
+        toUserId: u.userId,
+        toDisplayName: u.displayName,
+        toFriendCode: u.friendCode,
+        toAvatarColor: u.avatarColor,
+        toPlatform: u.platform,
+        toPlatformHandle: u.platformHandle,
+        createdAt: r.created_at,
+      });
+    }
+    return { incoming, outgoing };
+  }
+
+  pushFriendRequestsTo(userId) {
+    const ws = this.getOnlineSocketMap().get(userId);
+    if (!ws) return;
+    const reqs = this.getFriendRequestsFor(userId);
+    this.sendJson(ws, {
+      type: "FRIEND_REQUESTS_SYNC",
+      incoming: reqs.incoming,
+      outgoing: reqs.outgoing,
+    });
   }
 
   loadAllSquads() {
@@ -1219,6 +1283,7 @@ export class KickoffHubDO extends DurableObject {
         seasonEpoch: CURRENT_SEASON_EPOCH,
         cloudCareer,
         friends: this.getFriendViews(profile.userId),
+        friendRequests: this.getFriendRequestsFor(profile.userId),
         squad: room ? this.serializeSquad(room) : null,
         leaderboard: this.getLeaderboard(),
         tournaments: this.loadAllTournaments(),
@@ -1334,6 +1399,7 @@ export class KickoffHubDO extends DurableObject {
             seasonEpoch: CURRENT_SEASON_EPOCH,
             cloudCareer,
             friends: this.getFriendViews(targetUserId),
+            friendRequests: this.getFriendRequestsFor(targetUserId),
             squad: room ? this.serializeSquad(room) : null,
             leaderboard: this.getLeaderboard(),
             tournaments: this.loadAllTournaments(),
@@ -1385,6 +1451,7 @@ export class KickoffHubDO extends DurableObject {
           seasonEpoch: CURRENT_SEASON_EPOCH,
           cloudCareer: msg.careerJson || null,
           friends: this.getFriendViews(me.userId),
+          friendRequests: this.getFriendRequestsFor(me.userId),
           squad: room ? this.serializeSquad(room) : null,
           leaderboard: this.getLeaderboard(),
           tournaments: this.loadAllTournaments(),
@@ -1575,12 +1642,15 @@ export class KickoffHubDO extends DurableObject {
       }
 
       case "ADD_FRIEND": {
-        const code = String(msg.friendCode || "").trim().toUpperCase();
-        const target = this.getUserByFriendCode(code);
+        const rawCode = String(msg.friendCode || "").trim().toUpperCase();
+        const rawTargetId = String(msg.targetUserId || "").trim();
+        const target = rawTargetId ? this.getUser(rawTargetId) : this.getUserByFriendCode(rawCode);
         if (!target) {
           this.sendJson(ws, {
             type: "ERROR",
-            message: `No Kickoff Hub player found with friend code "${code}".`,
+            message: rawCode
+              ? `No Kickoff Hub player found with friend code "${rawCode}".`
+              : "Player not found.",
           });
           return;
         }
@@ -1588,26 +1658,151 @@ export class KickoffHubDO extends DurableObject {
           this.sendJson(ws, { type: "ERROR", message: "You cannot add yourself as a friend." });
           return;
         }
+        const alreadyFriends = this.getFriendIds(me.userId).includes(target.userId);
+        if (alreadyFriends) {
+          this.sendJson(ws, {
+            type: "ERROR",
+            message: `You are already friends with ${target.displayName}.`,
+          });
+          return;
+        }
+
+        // If target already sent us a pending request, accept it immediately!
+        const reverseReq = this.ctx.storage.sql
+          .exec(
+            "SELECT request_id FROM friend_requests WHERE from_user_id = ? AND to_user_id = ?",
+            target.userId,
+            me.userId
+          )
+          .toArray()[0];
+        if (reverseReq) {
+          this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE request_id = ?", reverseReq.request_id);
+          this.ctx.storage.sql.exec("INSERT OR IGNORE INTO friends (user_id, friend_id) VALUES (?, ?)", me.userId, target.userId);
+          this.ctx.storage.sql.exec("INSERT OR IGNORE INTO friends (user_id, friend_id) VALUES (?, ?)", target.userId, me.userId);
+          this.pushFriendsTo(me.userId);
+          this.pushFriendsTo(target.userId);
+          this.pushFriendRequestsTo(me.userId);
+          this.pushFriendRequestsTo(target.userId);
+          const payload = {
+            type: "FRIEND_REQUEST_ACCEPTED",
+            friend: {
+              userId: target.userId,
+              displayName: target.displayName,
+              friendCode: target.friendCode,
+            },
+          };
+          this.sendJson(ws, payload);
+          const targetWs = this.getOnlineSocketMap().get(target.userId);
+          if (targetWs) {
+            this.sendJson(targetWs, {
+              type: "FRIEND_REQUEST_ACCEPTED",
+              friend: { userId: me.userId, displayName: me.displayName, friendCode: me.friendCode },
+            });
+          }
+          break;
+        }
+
+        const existingReq = this.ctx.storage.sql
+          .exec(
+            "SELECT request_id FROM friend_requests WHERE from_user_id = ? AND to_user_id = ?",
+            me.userId,
+            target.userId
+          )
+          .toArray()[0];
+        if (existingReq) {
+          this.sendJson(ws, {
+            type: "ERROR",
+            message: `Friend request already sent to ${target.displayName} (waiting for accept).`,
+          });
+          return;
+        }
+
+        const requestId = `fr-${crypto.randomUUID().slice(0, 8)}`;
+        const now = Date.now();
         this.ctx.storage.sql.exec(
-          "INSERT OR IGNORE INTO friends (user_id, friend_id) VALUES (?, ?)",
+          "INSERT INTO friend_requests (request_id, from_user_id, to_user_id, created_at) VALUES (?, ?, ?, ?)",
+          requestId,
           me.userId,
-          target.userId
-        );
-        this.ctx.storage.sql.exec(
-          "INSERT OR IGNORE INTO friends (user_id, friend_id) VALUES (?, ?)",
           target.userId,
-          me.userId
+          now
         );
-        this.pushFriendsTo(me.userId);
-        this.pushFriendsTo(target.userId);
+        this.pushFriendRequestsTo(me.userId);
+        this.pushFriendRequestsTo(target.userId);
         this.sendJson(ws, {
-          type: "FRIEND_ADDED",
-          friend: {
+          type: "FRIEND_REQUEST_SENT",
+          requestId,
+          target: {
             userId: target.userId,
             displayName: target.displayName,
             friendCode: target.friendCode,
           },
         });
+        const targetWs = this.getOnlineSocketMap().get(target.userId);
+        if (targetWs) {
+          this.sendJson(targetWs, {
+            type: "FRIEND_REQUEST_RECEIVED",
+            request: {
+              requestId,
+              fromUserId: me.userId,
+              fromDisplayName: me.displayName,
+              fromFriendCode: me.friendCode,
+              fromAvatarColor: me.avatarColor,
+              fromPlatform: me.platform,
+              fromPlatformHandle: me.platformHandle,
+              createdAt: now,
+            },
+          });
+        }
+        break;
+      }
+
+      case "RESPOND_FRIEND_REQUEST": {
+        const requestId = String(msg.requestId || "").trim();
+        const accept = Boolean(msg.accept);
+        const row = this.ctx.storage.sql
+          .exec("SELECT * FROM friend_requests WHERE request_id = ?", requestId)
+          .toArray()[0];
+        if (!row || row.to_user_id !== me.userId) {
+          this.sendJson(ws, { type: "ERROR", message: "Friend request not found or already handled." });
+          return;
+        }
+        this.ctx.storage.sql.exec("DELETE FROM friend_requests WHERE request_id = ?", requestId);
+        const sender = this.getUser(row.from_user_id);
+        const senderWs = this.getOnlineSocketMap().get(row.from_user_id);
+
+        if (accept && sender) {
+          this.ctx.storage.sql.exec("INSERT OR IGNORE INTO friends (user_id, friend_id) VALUES (?, ?)", me.userId, sender.userId);
+          this.ctx.storage.sql.exec("INSERT OR IGNORE INTO friends (user_id, friend_id) VALUES (?, ?)", sender.userId, me.userId);
+          this.pushFriendsTo(me.userId);
+          this.pushFriendsTo(sender.userId);
+          this.sendJson(ws, {
+            type: "FRIEND_REQUEST_ACCEPTED",
+            friend: { userId: sender.userId, displayName: sender.displayName, friendCode: sender.friendCode },
+          });
+          if (senderWs) {
+            this.sendJson(senderWs, {
+              type: "FRIEND_REQUEST_ACCEPTED",
+              friend: { userId: me.userId, displayName: me.displayName, friendCode: me.friendCode },
+            });
+          }
+        } else {
+          this.sendJson(ws, {
+            type: "FRIEND_REQUEST_DECLINED",
+            requestId,
+            byMe: true,
+            otherName: sender?.displayName || "Player",
+          });
+          if (senderWs) {
+            this.sendJson(senderWs, {
+              type: "FRIEND_REQUEST_DECLINED",
+              requestId,
+              byMe: false,
+              otherName: me.displayName,
+            });
+          }
+        }
+        this.pushFriendRequestsTo(me.userId);
+        if (sender) this.pushFriendRequestsTo(sender.userId);
         break;
       }
 
@@ -1703,11 +1898,51 @@ export class KickoffHubDO extends DurableObject {
       }
 
       case "INVITE_FRIEND": {
-        const targetId = String(msg.targetUserId || "");
-        const room = this.findSquadByUser(me.userId);
-        if (!room) {
-          this.sendJson(ws, { type: "ERROR", message: "Create a squad before sending invites." });
+        const rawTargetId = String(msg.targetUserId || "").trim();
+        const rawFriendCode = String(msg.friendCode || "").trim().toUpperCase();
+        const targetUser = rawTargetId ? this.getUser(rawTargetId) : this.getUserByFriendCode(rawFriendCode);
+        if (!targetUser) {
+          this.sendJson(ws, {
+            type: "ERROR",
+            message: rawFriendCode
+              ? `No player found with code "${rawFriendCode}".`
+              : "Target player not found.",
+          });
           return;
+        }
+        if (targetUser.userId === me.userId) {
+          this.sendJson(ws, { type: "ERROR", message: "You cannot invite yourself." });
+          return;
+        }
+        const targetId = targetUser.userId;
+        let room = this.findSquadByUser(me.userId);
+        if (!room) {
+          // Auto-create a private squad so inviting anyone works in 1 click!
+          const existingInvites = new Set(this.loadAllSquads().map((s) => s.inviteCode));
+          room = {
+            squadId: crypto.randomUUID(),
+            inviteCode: generateInviteCode(existingInvites),
+            hostUserId: me.userId,
+            privacy: "invite_only",
+            invitedUserIds: [],
+            status: "lobby",
+            tieBreakMode: "random",
+            members: [
+              {
+                userId: me.userId,
+                displayName: me.displayName,
+                friendCode: me.friendCode,
+                avatarColor: me.avatarColor,
+                ready: true,
+                team: "blue",
+              },
+            ],
+            lockedResult: null,
+            matchConfig: null,
+            activeMatch: null,
+          };
+          this.saveSquad(room);
+          this.broadcastSquad(room);
         }
         if ((room.privacy || "invite_only") === "invite_only" && room.hostUserId !== me.userId) {
           this.sendJson(ws, {
@@ -1718,7 +1953,7 @@ export class KickoffHubDO extends DurableObject {
         }
         const targetWs = this.getOnlineSocketMap().get(targetId);
         if (!targetWs) {
-          this.sendJson(ws, { type: "ERROR", message: "That friend is currently offline." });
+          this.sendJson(ws, { type: "ERROR", message: `${targetUser.displayName} is currently offline.` });
           return;
         }
         if (!Array.isArray(room.invitedUserIds)) room.invitedUserIds = [];
@@ -1730,12 +1965,38 @@ export class KickoffHubDO extends DurableObject {
           type: "SQUAD_INVITE",
           fromUserId: me.userId,
           fromDisplayName: me.displayName,
+          fromFriendCode: me.friendCode,
+          fromPlatform: me.platform,
+          fromPlatformHandle: me.platformHandle,
           squadId: room.squadId,
           inviteCode: room.inviteCode,
           memberCount: room.members.length,
         });
         this.pushFriendsTo(targetId);
-        this.sendJson(ws, { type: "INVITE_SENT", targetUserId: targetId });
+        this.sendJson(ws, {
+          type: "INVITE_SENT",
+          targetUserId: targetId,
+          targetDisplayName: targetUser.displayName,
+        });
+        break;
+      }
+
+      case "DECLINE_SQUAD_INVITE": {
+        const squadId = String(msg.squadId || "").trim();
+        const fromUserId = String(msg.fromUserId || "").trim();
+        const room = squadId ? this.findSquadByLookup(squadId) : null;
+        if (room && Array.isArray(room.invitedUserIds)) {
+          room.invitedUserIds = room.invitedUserIds.filter((id) => id !== me.userId);
+          this.saveSquad(room);
+        }
+        const inviterWs = fromUserId ? this.getOnlineSocketMap().get(fromUserId) : null;
+        if (inviterWs) {
+          this.sendJson(inviterWs, {
+            type: "SQUAD_INVITE_DECLINED",
+            byUserId: me.userId,
+            byDisplayName: me.displayName,
+          });
+        }
         break;
       }
 

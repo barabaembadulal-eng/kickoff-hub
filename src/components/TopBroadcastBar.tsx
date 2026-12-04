@@ -25,9 +25,12 @@ export function TopBroadcastBar() {
     latestVersions,
     squad,
     friends,
+    incomingInvite,
+    incomingFriendRequests,
     profile,
     setFriendsDrawerOpen,
     setAccountModalOpen,
+    setRankLadderOpen,
     setSetupModalOpen,
     setSettingsModalOpen,
     setEacModalOpen,
@@ -35,6 +38,7 @@ export function TopBroadcastBar() {
   } = useHubStore();
 
   const onlineFriends = friends.filter((f) => f.status !== "offline").length;
+  const pendingSocialAlerts = (incomingInvite ? 1 : 0) + incomingFriendRequests.length;
   const needsSetup = !provisioning || !provisioning.fastJoinReady;
   const updateCount = (provisioning?.components ?? []).filter((c) => {
     const latest = latestVersions[c.id]?.latestVersion;
@@ -124,13 +128,15 @@ export function TopBroadcastBar() {
         ) : (
           <button
             type="button"
-            onClick={() => setActiveTab("leaderboard")}
-            className="hidden xl:flex items-center gap-2 px-2.5 h-8 rounded bg-[#121620] border border-[#222838] hover:border-[#343E57] transition-colors"
-            title={`Peak Rank: ${topRank.tierName} Div ${topRank.divisionRoman} (${peakMmr} MMR)`}
+            onClick={() => setRankLadderOpen(true)}
+            className="hidden xl:flex items-center gap-2 px-2.5 h-8 rounded bg-[#121620] border border-[#222838] hover:border-[#D9FF3F]/60 transition-colors"
+            title={`Peak Rank: ${topRank.tierName} Div ${topRank.divisionRoman} (${peakMmr} MMR) — Click to open full Rank Ladder`}
           >
             <RankEmblem rank={topRank} size="sm" />
             <span className="font-mono-num text-[11px] font-bold text-white">{peakMmr}</span>
-            <span className="text-[10px] font-fc text-[#9AA3B5]">{topRank.shortName}</span>
+            <span className="text-[10px] font-fc text-[#9AA3B5]">
+              {topRank.shortName} · {topRank.divisionRoman}
+            </span>
           </button>
         )}
 
@@ -172,12 +178,22 @@ export function TopBroadcastBar() {
         <button
           type="button"
           onClick={() => setFriendsDrawerOpen(true)}
-          className="h-8 px-2.5 rounded bg-[#151821] hover:bg-[#1C202C] border border-[#252A38] text-xs font-medium text-[#E6EBF5] flex items-center gap-1.5 transition-colors press-scale"
+          className={`relative h-8 px-2.5 rounded text-xs font-medium flex items-center gap-1.5 border transition-colors press-scale ${
+            pendingSocialAlerts > 0
+              ? "bg-[#D9FF3F]/15 border-[#D9FF3F]/60 text-[#D9FF3F] hover:bg-[#D9FF3F]/25"
+              : "bg-[#151821] hover:bg-[#1C202C] border-[#252A38] text-[#E6EBF5]"
+          }`}
         >
-          <Users className="w-3.5 h-3.5 text-[#8B94A7]" />
+          <Users className={`w-3.5 h-3.5 ${pendingSocialAlerts > 0 ? "text-[#D9FF3F]" : "text-[#8B94A7]"}`} />
           <span className="hidden sm:inline">{squad ? `Squad ${squad.members.length}/6` : "Squad"}</span>
-          {onlineFriends > 0 && (
-            <span className="font-mono-num text-[10px] text-[#D9FF3F]">{onlineFriends}</span>
+          {pendingSocialAlerts > 0 ? (
+            <span className="px-1.5 py-0.5 rounded-full bg-[#D9FF3F] text-[#090A0D] font-mono-num text-[10px] font-bold leading-none animate-pulse">
+              {pendingSocialAlerts}
+            </span>
+          ) : (
+            onlineFriends > 0 && (
+              <span className="font-mono-num text-[10px] text-[#D9FF3F]">{onlineFriends}</span>
+            )
           )}
         </button>
 

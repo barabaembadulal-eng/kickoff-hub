@@ -1,6 +1,18 @@
 import { useMemo, useState } from "react";
 import { motion } from "motion/react";
-import { BarChart3, Bot, Crown, Radar, Search, ShieldCheck, Trophy, User } from "lucide-react";
+import {
+  Award,
+  BarChart3,
+  Bot,
+  Crown,
+  Radar,
+  Search,
+  Send,
+  ShieldCheck,
+  Trophy,
+  User,
+  UserPlus,
+} from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 import {
   computeCompetitorRating,
@@ -15,7 +27,17 @@ type BoardSort = "peak" | "1v1" | "2v2" | "3v3" | "tournaments";
 type BoardFilter = "all" | "players" | "bots";
 
 export function LeaderboardView() {
-  const { leaderboard, profile, setMyStatsModalOpen, setAccountModalOpen } = useHubStore();
+  const {
+    leaderboard,
+    profile,
+    friends,
+    setMyStatsModalOpen,
+    setAccountModalOpen,
+    setRankLadderOpen,
+    sendFriendRequestToUser,
+    inviteFriend,
+  } = useHubStore();
+  const friendIdSet = useMemo(() => new Set(friends.map((f) => f.userId)), [friends]);
   const [sortBy, setSortBy] = useState<BoardSort>("peak");
   const [filterBy, setFilterBy] = useState<BoardFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -92,6 +114,14 @@ export function LeaderboardView() {
               <span>LINK STEAM / EPIC</span>
             </button>
           )}
+          <button
+            type="button"
+            onClick={() => setRankLadderOpen(true)}
+            className="h-9 px-3 rounded bg-[#151A26] hover:bg-[#1E2536] border border-[#2A3348] text-[#D7DCE7] hover:text-white font-fc text-xs tracking-wider flex items-center gap-1.5 press-scale"
+          >
+            <Award className="w-3.5 h-3.5 text-[#D9FF3F]" />
+            <span>RANK LADDER</span>
+          </button>
           <button
             type="button"
             onClick={() => setMyStatsModalOpen(true)}
@@ -398,10 +428,40 @@ export function LeaderboardView() {
                           {total === 0 ? "" : ""}
                         </td>
                         <td className="py-3 px-4 text-right">
-                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#161C2A] hover:bg-[#D9FF3F] text-[#C4CBD9] hover:text-[#090A0D] font-fc text-[10px] tracking-wider transition-colors">
-                            <Radar className="w-3 h-3" />
-                            <span>CARD</span>
-                          </span>
+                          <div className="inline-flex items-center justify-end gap-1.5">
+                            {!entry.isBot && !isMe && !friendIdSet.has(entry.userId) && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  sendFriendRequestToUser(entry.userId);
+                                }}
+                                title="Send Friend Request"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-sky-500/15 hover:bg-sky-500/30 border border-sky-400/35 text-sky-300 font-fc text-[10px] tracking-wider transition-colors"
+                              >
+                                <UserPlus className="w-3 h-3" />
+                                <span>ADD</span>
+                              </button>
+                            )}
+                            {!entry.isBot && !isMe && entry.online && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  inviteFriend(entry.userId);
+                                }}
+                                title="Invite to Squad (no friend required)"
+                                className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#D9FF3F]/15 hover:bg-[#D9FF3F] border border-[#D9FF3F]/40 text-[#D9FF3F] hover:text-[#090A0D] font-fc text-[10px] tracking-wider transition-colors"
+                              >
+                                <Send className="w-3 h-3" />
+                                <span>INVITE</span>
+                              </button>
+                            )}
+                            <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#161C2A] hover:bg-[#D9FF3F] text-[#C4CBD9] hover:text-[#090A0D] font-fc text-[10px] tracking-wider transition-colors">
+                              <Radar className="w-3 h-3" />
+                              <span>CARD</span>
+                            </span>
+                          </div>
                         </td>
                       </tr>
                     );
