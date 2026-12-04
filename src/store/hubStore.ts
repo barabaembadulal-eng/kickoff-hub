@@ -11,6 +11,7 @@ import {
 } from "../lib/bakkesLoadout";
 import {
   parseModeSizes,
+  type CareerProfile,
   type ComponentStatus,
   DetectedInstall,
   DifficultyTier,
@@ -23,7 +24,9 @@ import {
   IncomingInvite,
   KickoffPadId,
   LauncherPlatform,
+  LeaderboardEntry,
   MatchMutators,
+  MatchTelemetrySummary,
   ProcessSafetyReport,
   ProvisioningSnapshot,
   ProvisionProgressEvent,
@@ -33,9 +36,12 @@ import {
   SquadPrivacy,
   SquadState,
   TeamSlot,
+  TournamentMatch,
+  TournamentRecord,
   TransportMode,
   UserProfile,
 } from "../types/hub";
+import type { PlaylistId } from "../lib/mmrEngine";
 
 function loadLocalPref<T>(key: string, fallback: T): T {
   try {
@@ -58,6 +64,7 @@ let signalingWs: WebSocket | null = null;
 let signalingReconnectTimer: ReturnType<typeof setTimeout> | null = null;
 let signalingReconnectAttempt = 0;
 let sseSource: EventSource | null = null;
+let queueInterval: ReturnType<typeof setInterval> | null = null;
 
 interface HubStore {
   activeTab: HubTab;
@@ -165,6 +172,33 @@ interface HubStore {
   launching: boolean;
   inOfflineMatch: boolean;
   activeMatchInfo: Record<string, any> | null;
+
+  // Career MMR, Ranked/Casual Queue, Tournaments, Leaderboard & Live Coach
+  career: CareerProfile | null;
+  latestMatchReport: MatchTelemetrySummary | null;
+  leaderboard: LeaderboardEntry[];
+  tournaments: TournamentRecord[];
+  queueState: {
+    active: boolean;
+    phase: "idle" | "searching" | "found" | "launching";
+    playlist: PlaylistId;
+    mode: "1v1" | "2v2" | "3v3";
+    elapsedSec: number;
+    countdownSec: number;
+    targetMmr: number;
+  };
+  refreshCareer: () => Promise<void>;
+  calibrateSkillMmr: (mmr: number) => Promise<void>;
+  syncCareerToLeaderboard: () => void;
+  startMatchQueue: (playlist: PlaylistId, mode: "1v1" | "2v2" | "3v3") => void;
+  cancelMatchQueue: () => void;
+  createTournament: (opts: { name: string; mode: "1v1" | "2v2" | "3v3"; maxTeams: 4 | 8 }) => void;
+  registerTournament: (tournamentId: string) => void;
+  leaveTournament: (tournamentId: string) => void;
+  startTournament: (tournamentId: string) => void;
+  launchTournamentMatch: (tournament: TournamentRecord, match: TournamentMatch) => Promise<void>;
+  reportTournamentResult: (tournamentId: string, matchId: string, scoreA: number, scoreB: number, winnerTeamId: string) => void;
+  exitApplication: () => Promise<void>;
 
   // Actions
   bootstrap: () => Promise<void>;
@@ -535,8 +569,339 @@ export const useHubStore = create<HubStore>((set, get) => ({
   inOfflineMatch: false,
   activeMatchInfo: null,
 
+  career: null,
+  latestMatchReport: null,
+  leaderboard: [],
+  tournaments: [],
+  queueState: {
+    active: false,
+    phase: "idle",
+    playlist: "ranked_2v2",
+    mode: "2v2",
+    elapsedSec: 0,
+    countdownSec: 3,
+    targetMmr: 600,
+  },
+
+  refreshCareer: async () => {
+    try {
+      const res = await desktopApi.getCareer();
+      set({
+        career: res.career,
+        latestMatchReport: res.career.matchHistory[0] || get().latestMatchReport,
+      });
+      get().syncCareerToLeaderboard();
+    } catch {
+      // ignore if daemon offline
+    }
+  },
+
+  calibrateSkillMmr: async (mmr) => {
+    try {
+      const res = await desktopApi.calibrateCareer(mmr);
+      set({ career: res.career });
+      get().syncCareerToLeaderboard();
+      toast.success(`Calibrated starting MMR to ${mmr}. Bots will match your skill tier.`);
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Failed to calibrate MMR");
+    }
+  },
+
+  syncCareerToLeaderboard: () => {
+    const career = get().career;
+    if (!career || !signalingWs || signalingWs.readyState !== WebSocket.OPEN) return;
+    const r1 = career.playlists.ranked_1v1;
+    const r2 = career.playlists.ranked_2v2;
+    const r3 = career.playlists.ranked_3v3;
+    const totalWins = (r1?.wins || 0) + (r2?.wins || 0) + (r3?.wins || 0) + (career.playlists.tournament?.wins || 0);
+    const totalLosses = (r1?.losses || 0) + (r2?.losses || 0) + (r3?.losses || 0) + (career.playlists.tournament?.losses || 0);
+    signalingWs.send(
+      JSON.stringify({
+        type: "SYNC_CAREER_STATS",
+        mmr1v1: r1?.mmr ?? 600,
+        mmr2v2: r2?.mmr ?? 600,
+        mmr3v3: r3?.mmr ?? 600,
+        wins: totalWins,
+        losses: totalLosses,
+        tournamentWins: career.tournamentWins || 0,
+      })
+    );
+  },
+
+  cancelMatchQueue: () => {
+    if (queueInterval) {
+      clearInterval(queueInterval);
+      queueInterval = null;
+    }
+    set((s) => ({
+      queueState: { ...s.queueState, active: false, phase: "idle", elapsedSec: 0, countdownSec: 3 },
+    }));
+  },
+
+  startMatchQueue: (playlist, mode) => {
+    const s = get();
+    if (s.launching || s.queueState.active) return;
+    if (s.squad && s.profile?.userId && s.squad.hostUserId !== s.profile.userId) {
+      toast.info("Only the Party Leader can start matchmaking.");
+      return;
+    }
+    if (!s.safety.safeToLaunchOffline) {
+      set({ eacModalOpen: true });
+      return;
+    }
+    if (!s.provisioning?.fastJoinReady) {
+      set({ setupModalOpen: true });
+      toast.info("Install RLBot v5 Server Core (~5.6 MB) in Packages first.");
+      return;
+    }
+
+    const targetMmr = s.career?.playlists?.[playlist]?.mmr ?? 600;
+    const searchDuration = 3 + Math.floor(Math.random() * 3); // authentic 3–5s matchmaking search
+    if (queueInterval) clearInterval(queueInterval);
+
+    set({
+      queueState: {
+        active: true,
+        phase: "searching",
+        playlist,
+        mode,
+        elapsedSec: 0,
+        countdownSec: 3,
+        targetMmr,
+      },
+    });
+
+    let elapsed = 0;
+    let countdown = 3;
+    queueInterval = setInterval(async () => {
+      const cur = get().queueState;
+      if (!cur.active) {
+        if (queueInterval) clearInterval(queueInterval);
+        queueInterval = null;
+        return;
+      }
+
+      if (cur.phase === "searching") {
+        elapsed += 1;
+        if (elapsed >= searchDuration) {
+          set({ queueState: { ...cur, phase: "found", elapsedSec: elapsed, countdownSec: 3 } });
+        } else {
+          set({ queueState: { ...cur, elapsedSec: elapsed } });
+        }
+        return;
+      }
+
+      if (cur.phase === "found") {
+        countdown -= 1;
+        if (countdown > 0) {
+          set({ queueState: { ...cur, countdownSec: countdown } });
+          return;
+        }
+        if (queueInterval) clearInterval(queueInterval);
+        queueInterval = null;
+        set({
+          queueState: { ...cur, phase: "launching", countdownSec: 0 },
+          launching: true,
+          launchPercent: 8,
+          launchStage: "verifying_no_eac",
+          launchMessage: `Match found (${targetMmr} MMR) — launching Rocket League...`,
+        });
+
+        const st = get();
+        const isMulti = Boolean(st.squad && st.squad.members.length > 1);
+        const allowedPeerIds = st.squad
+          ? st.squad.members.filter((m) => m.userId !== st.profile?.userId).map((m) => m.userId)
+          : [];
+        const teamSize = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+        const squadBlueHumans = st.squad ? Math.min(teamSize, st.squad.members.length) : 1;
+
+        if (isMulti && signalingWs?.readyState === WebSocket.OPEN) {
+          signalingWs.send(JSON.stringify({ type: "BEGIN_MATCH_LAUNCH" }));
+        }
+
+        try {
+          const result = await desktopApi.launchQueuedMatch({
+            platform: st.selectedPlatform,
+            playlist,
+            mode,
+            mapUpk: st.selectedArena,
+            playerMmr: targetMmr,
+            isSquad: isMulti,
+            squadBlueHumans,
+            squadOrangeHumans: 0,
+            hostTeam: "blue",
+            allowedPeerIds,
+            launchBakkesMod: st.useBakkesModOffline,
+          });
+
+          set({
+            inOfflineMatch: true,
+            launching: false,
+            launchPercent: 100,
+            launchStage: "in_match",
+            activeMatchInfo: result,
+            queueState: { ...get().queueState, active: false, phase: "idle" },
+          });
+
+          if (isMulti && st.squad && signalingWs?.readyState === WebSocket.OPEN) {
+            const teamAssignments: Record<string, TeamSlot> = {};
+            st.squad.members.forEach((m, i) => {
+              teamAssignments[m.userId] = i < teamSize ? "blue" : "spectator";
+            });
+            signalingWs.send(
+              JSON.stringify({
+                type: "PUBLISH_HOST_MATCH",
+                match: { ...result, teamAssignments },
+              })
+            );
+          }
+
+          toast.success(
+            `Match live vs ${(result.orangeBots || []).join(", ") || "MMR Opponents"} — Kickoff Hub moved to background!`
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : "Queue launch failed";
+          set({
+            launching: false,
+            launchStage: "idle",
+            launchPercent: 0,
+            launchMessage: "",
+            queueState: { ...get().queueState, active: false, phase: "idle" },
+          });
+          if (msg.includes("EAC_BLOCKED")) set({ eacModalOpen: true });
+          else toast.error(msg);
+        }
+      }
+    }, 1000);
+  },
+
+  createTournament: (opts) => {
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      toast.error("Connect to Kickoff Hub server first.");
+      return;
+    }
+    signalingWs.send(JSON.stringify({ type: "CREATE_TOURNAMENT", ...opts }));
+    toast.success(`Created ${opts.mode.toUpperCase()} Tournament: ${opts.name}`);
+  },
+
+  registerTournament: (tournamentId) => {
+    signalingWs?.send(JSON.stringify({ type: "REGISTER_TOURNAMENT", tournamentId }));
+    toast.success("Signed in to tournament bracket!");
+  },
+
+  leaveTournament: (tournamentId) => {
+    signalingWs?.send(JSON.stringify({ type: "LEAVE_TOURNAMENT", tournamentId }));
+    toast.info("Withdrew from tournament.");
+  },
+
+  startTournament: (tournamentId) => {
+    signalingWs?.send(JSON.stringify({ type: "START_TOURNAMENT", tournamentId }));
+    toast.success("Tournament bracket generated — Round 1 is live!");
+  },
+
+  launchTournamentMatch: async (tournament, match) => {
+    const s = get();
+    const meId = s.profile?.userId || "";
+    const inTeamA = Boolean(match.teamA?.memberIds.includes(meId));
+    const inTeamB = Boolean(match.teamB?.memberIds.includes(meId));
+    if (!inTeamA && !inTeamB) {
+      toast.info("You are not a participant in this bracket match.");
+      return;
+    }
+    if (!s.safety.safeToLaunchOffline) {
+      set({ eacModalOpen: true });
+      return;
+    }
+
+    const oppTeam = inTeamA ? match.teamB : match.teamA;
+    const myTeamObj = inTeamA ? match.teamA : match.teamB;
+    const isRealVsReal = Boolean(match.teamA && !match.teamA.isBotTeam && match.teamB && !match.teamB.isBotTeam);
+    const allHumanPeers = [
+      ...(match.teamA?.memberIds || []),
+      ...(match.teamB?.memberIds || []),
+    ].filter((id) => id !== meId);
+
+    const teamSize = tournament.mode === "1v1" ? 1 : tournament.mode === "2v2" ? 2 : 3;
+    const targetMmr = oppTeam?.avgMmr || s.career?.playlists?.tournament?.mmr || 600;
+
+    set({
+      launching: true,
+      launchPercent: 10,
+      launchStage: "verifying_no_eac",
+      launchMessage: `Launching Tournament Match vs ${oppTeam?.name || "Opponent"}...`,
+    });
+
+    try {
+      const result = await desktopApi.launchQueuedMatch({
+        platform: s.selectedPlatform,
+        playlist: "tournament",
+        mode: tournament.mode,
+        mapUpk: s.selectedArena,
+        playerMmr: targetMmr,
+        isSquad: isRealVsReal || allHumanPeers.length > 0,
+        squadBlueHumans: inTeamA ? Math.min(teamSize, myTeamObj?.memberIds.length || 1) : Math.min(teamSize, match.teamA?.memberIds.length || 0),
+        squadOrangeHumans: inTeamB ? Math.min(teamSize, myTeamObj?.memberIds.length || 1) : Math.min(teamSize, match.teamB?.memberIds.length || 0),
+        hostTeam: inTeamA ? "blue" : "orange",
+        allowedPeerIds: allHumanPeers,
+        launchBakkesMod: s.useBakkesModOffline,
+        tournamentId: tournament.tournamentId,
+        tournamentMatchId: match.matchId,
+      });
+
+      set({
+        inOfflineMatch: true,
+        launching: false,
+        launchPercent: 100,
+        launchStage: "in_match",
+        activeMatchInfo: result,
+      });
+
+      if (allHumanPeers.length > 0 && signalingWs?.readyState === WebSocket.OPEN) {
+        signalingWs.send(
+          JSON.stringify({
+            type: "PUBLISH_TOURNAMENT_MATCH",
+            tournamentId: tournament.tournamentId,
+            matchId: match.matchId,
+            match: result,
+          })
+        );
+      }
+      toast.success(`Tournament Round ${match.round} live vs ${oppTeam?.name || "Challenger"}!`);
+    } catch (err) {
+      set({ launching: false, launchPercent: 0, launchStage: "idle", launchMessage: "" });
+      toast.error(err instanceof Error ? err.message : "Tournament launch failed");
+    }
+  },
+
+  reportTournamentResult: (tournamentId, matchId, scoreA, scoreB, winnerTeamId) => {
+    signalingWs?.send(
+      JSON.stringify({
+        type: "REPORT_TOURNAMENT_RESULT",
+        tournamentId,
+        matchId,
+        scoreA,
+        scoreB,
+        winnerTeamId,
+      })
+    );
+  },
+
+  exitApplication: async () => {
+    try {
+      await desktopApi.shutdownApp();
+    } catch {
+      // daemon already exiting
+    }
+    try {
+      window.close();
+    } catch {
+      // ignore
+    }
+  },
+
   bootstrap: async () => {
     await get().refreshStatus();
+    get().refreshCareer();
     get().refreshCloudServers();
     get().refreshRlLobbies();
     get().connectSignaling();
@@ -619,6 +984,37 @@ export const useHubStore = create<HubStore>((set, get) => ({
               })
             );
           }
+        });
+        sseSource.addEventListener("match-completed", (e) => {
+          const data = JSON.parse((e as MessageEvent).data) as {
+            summary: MatchTelemetrySummary;
+            career: CareerProfile;
+          };
+          set({
+            career: data.career,
+            latestMatchReport: data.summary,
+            inOfflineMatch: false,
+            launching: false,
+            launchStage: "idle",
+            launchPercent: 0,
+            activeTab: "coach",
+          });
+          get().syncCareerToLeaderboard();
+          if (data.summary.tournamentId && data.summary.tournamentMatchId) {
+            const trn = get().tournaments.find((t) => t.tournamentId === data.summary.tournamentId);
+            const tm = trn?.matches.find((m) => m.matchId === data.summary.tournamentMatchId);
+            if (trn && tm && tm.teamA && tm.teamB) {
+              const sA = data.summary.blueScore;
+              const sB = data.summary.orangeScore;
+              const winId = sB > sA ? tm.teamB.teamId : tm.teamA.teamId;
+              get().reportTournamentResult(trn.tournamentId, tm.matchId, sA, sB, winId);
+            }
+          }
+          toast.success(
+            `${data.summary.won ? "VICTORY" : "MATCH COMPLETE"} (${data.summary.blueScore}–${data.summary.orangeScore}) · ${
+              data.summary.mmrDelta >= 0 ? "+" : ""
+            }${data.summary.mmrDelta} MMR — Coaching Report Ready!`
+          );
         });
       } catch {
         // SSE optional in static preview
@@ -751,7 +1147,16 @@ export const useHubStore = create<HubStore>((set, get) => ({
               profile: msg.profile,
               friends: msg.friends || [],
               squad: msg.squad || null,
+              leaderboard: Array.isArray(msg.leaderboard) ? msg.leaderboard : get().leaderboard,
+              tournaments: Array.isArray(msg.tournaments) ? msg.tournaments : get().tournaments,
             });
+            get().syncCareerToLeaderboard();
+            break;
+          case "LEADERBOARD_UPDATE":
+            set({ leaderboard: Array.isArray(msg.entries) ? msg.entries : [] });
+            break;
+          case "TOURNAMENTS_UPDATE":
+            set({ tournaments: Array.isArray(msg.tournaments) ? msg.tournaments : [] });
             break;
           case "FRIENDS_SYNC":
             set({ friends: msg.friends || [] });

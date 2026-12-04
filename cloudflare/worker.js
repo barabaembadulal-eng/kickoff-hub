@@ -152,6 +152,25 @@ export class KickoffHubDO extends DurableObject {
           data_json TEXT NOT NULL,
           updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS leaderboard (
+          user_id TEXT PRIMARY KEY,
+          display_name TEXT NOT NULL,
+          friend_code TEXT NOT NULL,
+          avatar_color TEXT NOT NULL,
+          mmr_1v1 INTEGER NOT NULL DEFAULT 600,
+          mmr_2v2 INTEGER NOT NULL DEFAULT 600,
+          mmr_3v3 INTEGER NOT NULL DEFAULT 600,
+          peak_mmr INTEGER NOT NULL DEFAULT 600,
+          wins INTEGER NOT NULL DEFAULT 0,
+          losses INTEGER NOT NULL DEFAULT 0,
+          tournament_wins INTEGER NOT NULL DEFAULT 0,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS tournaments (
+          tournament_id TEXT PRIMARY KEY,
+          data_json TEXT NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
       `);
     });
   }
@@ -293,6 +312,127 @@ export class KickoffHubDO extends DurableObject {
 
   deleteSquad(squadId) {
     this.ctx.storage.sql.exec("DELETE FROM squads WHERE squad_id = ?", squadId);
+  }
+
+  upsertLeaderboard(profile, stats = {}) {
+    const existing = this.ctx.storage.sql
+      .exec("SELECT * FROM leaderboard WHERE user_id = ?", profile.userId)
+      .toArray()[0];
+    const mmr1v1 = Math.max(100, Math.min(2500, Math.round(Number(stats.mmr1v1 ?? existing?.mmr_1v1 ?? 600))));
+    const mmr2v2 = Math.max(100, Math.min(2500, Math.round(Number(stats.mmr2v2 ?? existing?.mmr_2v2 ?? 600))));
+    const mmr3v3 = Math.max(100, Math.min(2500, Math.round(Number(stats.mmr3v3 ?? existing?.mmr_3v3 ?? 600))));
+    const peakMmr = Math.max(mmr1v1, mmr2v2, mmr3v3, Number(existing?.peak_mmr ?? 600));
+    const wins = Math.max(0, Math.round(Number(stats.wins ?? existing?.wins ?? 0)));
+    const losses = Math.max(0, Math.round(Number(stats.losses ?? existing?.losses ?? 0)));
+    const tournamentWins = Math.max(
+      Number(existing?.tournament_wins ?? 0),
+      Math.round(Number(stats.tournamentWins ?? existing?.tournament_wins ?? 0))
+    );
+    this.ctx.storage.sql.exec(
+      `INSERT OR REPLACE INTO leaderboard
+       (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      profile.userId,
+      profile.displayName,
+      profile.friendCode,
+      profile.avatarColor,
+      mmr1v1,
+      mmr2v2,
+      mmr3v3,
+      peakMmr,
+      wins,
+      losses,
+      tournamentWins,
+      Date.now()
+    );
+  }
+
+  getLeaderboard() {
+    const onlineMap = this.getOnlineSocketMap();
+    const rows = this.ctx.storage.sql
+      .exec("SELECT * FROM leaderboard ORDER BY peak_mmr DESC, tournament_wins DESC, wins DESC LIMIT 100")
+      .toArray();
+    return rows.map((r, idx) => ({
+      rank: idx + 1,
+      userId: r.user_id,
+      displayName: r.display_name,
+      friendCode: r.friend_code,
+      avatarColor: r.avatar_color,
+      mmr1v1: r.mmr_1v1,
+      mmr2v2: r.mmr_2v2,
+      mmr3v3: r.mmr_3v3,
+      peakMmr: r.peak_mmr,
+      wins: r.wins,
+      losses: r.losses,
+      tournamentWins: r.tournament_wins,
+      online: onlineMap.has(r.user_id),
+      updatedAt: r.updated_at,
+    }));
+  }
+
+  broadcastLeaderboard() {
+    const entries = this.getLeaderboard();
+    for (const ws of this.ctx.getWebSockets()) {
+      this.sendJson(ws, { type: "LEADERBOARD_UPDATE", entries });
+    }
+  }
+
+  loadAllTournaments() {
+    const rows = this.ctx.storage.sql
+      .exec("SELECT data_json FROM tournaments ORDER BY updated_at DESC LIMIT 30")
+      .toArray();
+    const out = [];
+    for (const r of rows) {
+      try {
+        out.push(JSON.parse(r.data_json));
+      } catch {
+        // skip
+      }
+    }
+    return out;
+  }
+
+  getTournament(id) {
+    const rows = this.ctx.storage.sql
+      .exec("SELECT data_json FROM tournaments WHERE tournament_id = ?", id)
+      .toArray();
+    if (rows.length === 0) return null;
+    try {
+      return JSON.parse(rows[0].data_json);
+    } catch {
+      return null;
+    }
+  }
+
+  saveTournament(t) {
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO tournaments (tournament_id, data_json, updated_at) VALUES (?, ?, ?)",
+      t.tournamentId,
+      JSON.stringify(t),
+      Date.now()
+    );
+  }
+
+  broadcastTournaments() {
+    const tournaments = this.loadAllTournaments();
+    for (const ws of this.ctx.getWebSockets()) {
+      this.sendJson(ws, { type: "TOURNAMENTS_UPDATE", tournaments });
+    }
+  }
+
+  areTournamentOpponents(userA, userB) {
+    for (const t of this.loadAllTournaments()) {
+      if (t.status !== "in_progress") continue;
+      for (const m of t.matches || []) {
+        if (m.status === "completed") continue;
+        const ids = [
+          ...(m.teamA?.memberIds || []),
+          ...(m.teamB?.memberIds || []),
+        ];
+        if (ids.includes(userA) && ids.includes(userB)) return true;
+      }
+    }
+    return false;
   }
 
   findSquadByUser(userId) {
@@ -532,6 +672,7 @@ export class KickoffHubDO extends DurableObject {
       }
 
       ws.serializeAttachment({ userId: profile.userId });
+      this.upsertLeaderboard(profile, msg.careerStats || {});
       const room = this.findSquadByUser(profile.userId);
 
       this.sendJson(ws, {
@@ -539,6 +680,8 @@ export class KickoffHubDO extends DurableObject {
         profile,
         friends: this.getFriendViews(profile.userId),
         squad: room ? this.serializeSquad(room) : null,
+        leaderboard: this.getLeaderboard(),
+        tournaments: this.loadAllTournaments(),
       });
       this.notifyFriendsOf(profile.userId);
       return;
@@ -1010,10 +1153,291 @@ export class KickoffHubDO extends DurableObject {
         break;
       }
 
+      case "SYNC_CAREER_STATS": {
+        this.upsertLeaderboard(me, msg);
+        this.broadcastLeaderboard();
+        break;
+      }
+
+      case "GET_LEADERBOARD": {
+        this.sendJson(ws, { type: "LEADERBOARD_UPDATE", entries: this.getLeaderboard() });
+        break;
+      }
+
+      case "GET_TOURNAMENTS": {
+        this.sendJson(ws, { type: "TOURNAMENTS_UPDATE", tournaments: this.loadAllTournaments() });
+        break;
+      }
+
+      case "CREATE_TOURNAMENT": {
+        const mode = ["1v1", "2v2", "3v3"].includes(msg.mode) ? msg.mode : "2v2";
+        const maxTeams = msg.maxTeams === 8 ? 8 : 4;
+        const name =
+          typeof msg.name === "string" && msg.name.trim()
+            ? msg.name.trim().slice(0, 42)
+            : `${mode.toUpperCase()} Championship Cup`;
+        const mySquad = this.findSquadByUser(me.userId);
+        const lbRow = this.getLeaderboard().find((e) => e.userId === me.userId);
+        const myMmr =
+          mode === "1v1"
+            ? lbRow?.mmr1v1 ?? 600
+            : mode === "2v2"
+              ? lbRow?.mmr2v2 ?? 600
+              : lbRow?.mmr3v3 ?? 600;
+        const teamMembers =
+          mySquad && mode !== "1v1"
+            ? mySquad.members.slice(0, mode === "2v2" ? 2 : 3)
+            : [{ userId: me.userId, displayName: me.displayName }];
+        const creatorTeam = {
+          teamId: `tm-${crypto.randomUUID().slice(0, 8)}`,
+          name:
+            teamMembers.length > 1
+              ? `${teamMembers[0].displayName} & ${teamMembers.slice(1).map((m) => m.displayName).join(", ")}`
+              : me.displayName,
+          captainUserId: me.userId,
+          memberIds: teamMembers.map((m) => m.userId),
+          memberNames: teamMembers.map((m) => m.displayName),
+          avgMmr: myMmr,
+          isBotTeam: false,
+        };
+        const t = {
+          tournamentId: `trn-${crypto.randomUUID().slice(0, 8)}`,
+          name,
+          mode,
+          maxTeams,
+          hostUserId: me.userId,
+          hostName: me.displayName,
+          status: "registration",
+          createdAt: Date.now(),
+          teams: [creatorTeam],
+          matches: [],
+          winnerTeam: null,
+        };
+        this.saveTournament(t);
+        this.broadcastTournaments();
+        break;
+      }
+
+      case "REGISTER_TOURNAMENT": {
+        const t = this.getTournament(String(msg.tournamentId || ""));
+        if (!t || t.status !== "registration") {
+          this.sendJson(ws, { type: "ERROR", message: "Tournament is no longer open for registration." });
+          return;
+        }
+        if (t.teams.some((tm) => tm.memberIds.includes(me.userId))) {
+          this.sendJson(ws, { type: "ERROR", message: "You are already signed in to this tournament." });
+          return;
+        }
+        if (t.teams.length >= t.maxTeams) {
+          this.sendJson(ws, { type: "ERROR", message: "Tournament bracket is full." });
+          return;
+        }
+        const mySquad = this.findSquadByUser(me.userId);
+        const lbRow = this.getLeaderboard().find((e) => e.userId === me.userId);
+        const myMmr =
+          t.mode === "1v1"
+            ? lbRow?.mmr1v1 ?? 600
+            : t.mode === "2v2"
+              ? lbRow?.mmr2v2 ?? 600
+              : lbRow?.mmr3v3 ?? 600;
+        const teamMembers =
+          mySquad && t.mode !== "1v1"
+            ? mySquad.members.slice(0, t.mode === "2v2" ? 2 : 3)
+            : [{ userId: me.userId, displayName: me.displayName }];
+        t.teams.push({
+          teamId: `tm-${crypto.randomUUID().slice(0, 8)}`,
+          name:
+            teamMembers.length > 1
+              ? `${teamMembers[0].displayName} & ${teamMembers.slice(1).map((m) => m.displayName).join(", ")}`
+              : me.displayName,
+          captainUserId: me.userId,
+          memberIds: teamMembers.map((m) => m.userId),
+          memberNames: teamMembers.map((m) => m.displayName),
+          avgMmr: myMmr,
+          isBotTeam: false,
+        });
+        this.saveTournament(t);
+        this.broadcastTournaments();
+        break;
+      }
+
+      case "LEAVE_TOURNAMENT": {
+        const t = this.getTournament(String(msg.tournamentId || ""));
+        if (!t || t.status !== "registration") return;
+        t.teams = t.teams.filter((tm) => !tm.memberIds.includes(me.userId));
+        this.saveTournament(t);
+        this.broadcastTournaments();
+        break;
+      }
+
+      case "START_TOURNAMENT": {
+        const t = this.getTournament(String(msg.tournamentId || ""));
+        if (!t || t.hostUserId !== me.userId || t.status !== "registration") {
+          this.sendJson(ws, { type: "ERROR", message: "Only the tournament organizer can start the bracket." });
+          return;
+        }
+        const avgMmr =
+          t.teams.length > 0
+            ? Math.round(t.teams.reduce((a, b) => a + (b.avgMmr || 600), 0) / t.teams.length)
+            : 600;
+        const botChallengerNames = [
+          "zenlover123", "MustyFlick99", "KuxirPinch", "FlipResetAndy",
+          "SquishySave", "SpeedflipPro", "OctaneMain_EU", "DoubleTapDan",
+        ];
+        let botIdx = 0;
+        while (t.teams.length < t.maxTeams) {
+          const bName = botChallengerNames[botIdx % botChallengerNames.length];
+          botIdx += 1;
+          t.teams.push({
+            teamId: `bot-tm-${botIdx}`,
+            name: t.mode === "1v1" ? bName : `${bName} Squad`,
+            captainUserId: "",
+            memberIds: [],
+            memberNames: [bName],
+            avgMmr: Math.max(200, avgMmr + randomInt(-45, 46)),
+            isBotTeam: true,
+          });
+        }
+
+        // Seed bracket so REAL signed-in players face each other when possible!
+        const matches = [];
+        const totalRounds = Math.log2(t.maxTeams);
+        const r1Count = t.maxTeams / 2;
+        for (let i = 0; i < r1Count; i++) {
+          const teamA = t.teams[i * 2];
+          const teamB = t.teams[i * 2 + 1];
+          const bothBots = teamA.isBotTeam && teamB.isBotTeam;
+          const scoreA = bothBots ? randomInt(1, 5) : 0;
+          const scoreB = bothBots ? (scoreA >= 4 ? randomInt(0, 4) : scoreA + 1) : 0;
+          matches.push({
+            matchId: `r1-m${i + 1}`,
+            round: 1,
+            slot: i,
+            teamA,
+            teamB,
+            scoreA,
+            scoreB,
+            winnerTeamId: bothBots ? (scoreA >= scoreB ? teamA.teamId : teamB.teamId) : null,
+            status: bothBots ? "completed" : "ready",
+          });
+        }
+        for (let r = 2; r <= totalRounds; r++) {
+          const count = t.maxTeams / Math.pow(2, r);
+          for (let i = 0; i < count; i++) {
+            matches.push({
+              matchId: `r${r}-m${i + 1}`,
+              round: r,
+              slot: i,
+              teamA: null,
+              teamB: null,
+              scoreA: 0,
+              scoreB: 0,
+              winnerTeamId: null,
+              status: "pending",
+            });
+          }
+        }
+        // Auto-propagate any bot-vs-bot Round 1 winners into Round 2
+        for (const m of matches.filter((x) => x.round === 1 && x.winnerTeamId)) {
+          const next = matches.find((x) => x.round === 2 && x.slot === Math.floor(m.slot / 2));
+          if (next) {
+            const winTeam = m.winnerTeamId === m.teamA.teamId ? m.teamA : m.teamB;
+            if (m.slot % 2 === 0) next.teamA = winTeam;
+            else next.teamB = winTeam;
+            if (next.teamA && next.teamB) next.status = "ready";
+          }
+        }
+        t.matches = matches;
+        t.status = "in_progress";
+        this.saveTournament(t);
+        this.broadcastTournaments();
+        break;
+      }
+
+      case "PUBLISH_TOURNAMENT_MATCH": {
+        const t = this.getTournament(String(msg.tournamentId || ""));
+        if (!t) return;
+        const m = (t.matches || []).find((x) => x.matchId === msg.matchId);
+        if (!m) return;
+        const onlineMap = this.getOnlineSocketMap();
+        const allParticipants = [
+          ...(m.teamA?.memberIds || []).map((id) => ({ id, team: "blue" })),
+          ...(m.teamB?.memberIds || []).map((id) => ({ id, team: "orange" })),
+        ];
+        const teamAssignments = {};
+        for (const p of allParticipants) teamAssignments[p.id] = p.team;
+        for (const p of allParticipants) {
+          if (p.id !== me.userId) {
+            this.sendJson(onlineMap.get(p.id), {
+              type: "MATCH_READY",
+              match: {
+                ...msg.match,
+                teamAssignments,
+                tournamentId: t.tournamentId,
+                tournamentMatchId: m.matchId,
+              },
+            });
+          }
+        }
+        break;
+      }
+
+      case "REPORT_TOURNAMENT_RESULT": {
+        const t = this.getTournament(String(msg.tournamentId || ""));
+        if (!t || t.status !== "in_progress") return;
+        const m = (t.matches || []).find((x) => x.matchId === msg.matchId);
+        if (!m || m.status === "completed") return;
+        const sA = Math.max(0, Math.round(Number(msg.scoreA) || 0));
+        const sB = Math.max(0, Math.round(Number(msg.scoreB) || 0));
+        const winnerTeam =
+          msg.winnerTeamId === m.teamB?.teamId || sB > sA ? m.teamB : m.teamA;
+        if (!winnerTeam) return;
+        m.scoreA = sA;
+        m.scoreB = sB;
+        m.winnerTeamId = winnerTeam.teamId;
+        m.status = "completed";
+
+        const next = t.matches.find(
+          (x) => x.round === m.round + 1 && x.slot === Math.floor(m.slot / 2)
+        );
+        if (next) {
+          if (m.slot % 2 === 0) next.teamA = winnerTeam;
+          else next.teamB = winnerTeam;
+          if (next.teamA && next.teamB) {
+            if (next.teamA.isBotTeam && next.teamB.isBotTeam) {
+              next.scoreA = 3;
+              next.scoreB = 2;
+              next.winnerTeamId = next.teamA.teamId;
+              next.status = "completed";
+            } else {
+              next.status = "ready";
+            }
+          }
+        } else {
+          // Grand Final finished -> crown Champion!
+          t.status = "completed";
+          t.winnerTeam = winnerTeam;
+          for (const uid of winnerTeam.memberIds || []) {
+            const prof = this.getUser(uid);
+            if (prof) {
+              const cur = this.getLeaderboard().find((e) => e.userId === uid);
+              this.upsertLeaderboard(prof, { tournamentWins: (cur?.tournamentWins ?? 0) + 1 });
+            }
+          }
+          this.broadcastLeaderboard();
+        }
+        this.saveTournament(t);
+        this.broadcastTournaments();
+        break;
+      }
+
       case "P2P_SIGNAL": {
         const targetId = String(msg.targetUserId || "");
         const mySquad = this.findSquadByUser(me.userId);
-        if (!mySquad || !mySquad.members.some((m) => m.userId === targetId)) return;
+        const allowed =
+          (mySquad && mySquad.members.some((m) => m.userId === targetId)) ||
+          this.areTournamentOpponents(me.userId, targetId);
+        if (!allowed) return;
         const targetWs = this.getOnlineSocketMap().get(targetId);
         if (targetWs) {
           this.sendJson(targetWs, {
@@ -1028,7 +1452,10 @@ export class KickoffHubDO extends DurableObject {
       case "RELAY_PACKET": {
         const targetId = String(msg.targetUserId || "");
         const mySquad = this.findSquadByUser(me.userId);
-        if (!mySquad || !mySquad.members.some((m) => m.userId === targetId)) return;
+        const allowed =
+          (mySquad && mySquad.members.some((m) => m.userId === targetId)) ||
+          this.areTournamentOpponents(me.userId, targetId);
+        if (!allowed) return;
         const targetWs = this.getOnlineSocketMap().get(targetId);
         if (targetWs) {
           this.sendJson(targetWs, {

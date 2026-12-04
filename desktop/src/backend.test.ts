@@ -38,6 +38,13 @@ import {
   encodeBakkesLoadoutCode,
 } from "../../src/lib/bakkesLoadout.ts";
 import { computeMatchLineup } from "../../src/lib/catalog.ts";
+import {
+  calculateMmrDelta,
+  generateRealisticGamertags,
+  getRankFromMmr,
+  selectMmrMatchedBots,
+} from "../../src/lib/mmrEngine.ts";
+import { generateWeakPointDiagnostics } from "./telemetryAnalyzer.ts";
 
 test("No-EAC Guard strictly rejects RocketLeague_EAC.exe and wrapper launchers", () => {
   const eacRes = validateNoEacExecutable(
@@ -471,4 +478,109 @@ test("Bidirectional Host-initiated NAT punch upgrades ClientUdpTunnel to direct_
 
   clientTunnel.close();
   hostTunnel.close();
+});
+
+test("MMR engine enforces fair bounded deltas (+6..+15 win, -6..-14 loss) and authentic RL rank tiers", () => {
+  const closeWin = calculateMmrDelta({
+    playerMmr: 950,
+    opponentMmr: 950,
+    won: true,
+    goalsFor: 3,
+    goalsAgainst: 2,
+    matchesPlayed: 20,
+  });
+  assert.ok(closeWin.delta >= 6 && closeWin.delta <= 15);
+
+  const blowoutWin = calculateMmrDelta({
+    playerMmr: 950,
+    opponentMmr: 950,
+    won: true,
+    goalsFor: 7,
+    goalsAgainst: 1,
+    matchesPlayed: 20,
+  });
+  assert.ok(blowoutWin.delta > closeWin.delta && blowoutWin.delta <= 15);
+
+  const otLoss = calculateMmrDelta({
+    playerMmr: 950,
+    opponentMmr: 950,
+    won: false,
+    goalsFor: 2,
+    goalsAgainst: 3,
+    matchesPlayed: 20,
+    isOvertime: true,
+  });
+  assert.ok(otLoss.delta <= -6 && otLoss.delta >= -14);
+
+  assert.equal(getRankFromMmr(560).family, "Gold");
+  assert.equal(getRankFromMmr(950).family, "Diamond");
+  assert.equal(getRankFromMmr(1250).family, "Champion");
+  assert.equal(getRankFromMmr(1500).family, "Grand Champion");
+  assert.equal(getRankFromMmr(1900).family, "Supersonic Legend");
+});
+
+test("MMR-matched bot selector scales Gold to Psyonix bots & overrides gamertags natively in match.toml", () => {
+  const tags = generateRealisticGamertags(6);
+  assert.equal(new Set(tags).size, 6);
+  assert.ok(!tags.some((t) => t.toLowerCase() === "ducky" || t.toLowerCase() === "bot"));
+
+  const goldAssigned = selectMmrMatchedBots({
+    targetMmr: 560,
+    count: 3,
+    mode: "3v3",
+    installedBots: [],
+  });
+  assert.equal(goldAssigned.length, 3);
+  assert.ok(goldAssigned.every((b) => b.kind === "psyonix" && b.psyonixSkill === "AllStar"));
+
+  const toml = buildMatchToml({
+    mapUpk: "Stadium_P",
+    existingMatchBehavior: "Restart",
+    blueBotConfigPaths: [],
+    orangeBotConfigPaths: [],
+    customCars: [
+      { team: 1, type: "psyonix", skill: "AllStar", name: "zenlover123" },
+      { team: 0, type: "rlbot", configPath: "C:\\RLBot5\\bot.toml", name: "MustyFlick99" },
+    ],
+    includeLocalHumanBlue: true,
+    launcher: "Steam",
+  });
+  assert.ok(toml.includes('name = "zenlover123"'));
+  assert.ok(toml.includes('type = "psyonix"'));
+  assert.ok(toml.includes('skill = "AllStar"'));
+  assert.ok(toml.includes('name = "MustyFlick99"'));
+});
+
+test("Weak-point telemetry analyzer accurately diagnoses boost starvation, overcommits, and double-commits", () => {
+  const { weakPoints, pillars } = generateWeakPointDiagnostics(
+    {
+      samplesCollected: 1200,
+      avgBoost: 24,
+      zeroBoostPct: 26.5,
+      fullBoostPct: 4,
+      avgSpeedUu: 1090,
+      supersonicPct: 12,
+      slowPct: 33,
+      airbornePct: 11,
+      defensiveThirdPct: 25,
+      midfieldPct: 40,
+      offensiveThirdPct: 35,
+      avgBallDistUu: 1850,
+      doubleCommitPct: 19.4,
+      overcommitsLeadingToGoals: 2,
+      kickoffGoalsConceded: 1,
+      shotAccuracyPct: 20,
+    },
+    { score: 340, goals: 1, assists: 0, saves: 1, shots: 5, demos: 0, ownGoals: 0 },
+    3,
+    true
+  );
+
+  const ids = weakPoints.map((w) => w.id);
+  assert.ok(ids.includes("boost_starved"));
+  assert.ok(ids.includes("overcommit_goals"));
+  assert.ok(ids.includes("kickoff_conceded"));
+  assert.ok(ids.includes("double_commit"));
+  assert.ok(ids.includes("low_momentum"));
+  assert.ok(pillars.boost < 60 && pillars.positioning < 60);
 });

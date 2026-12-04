@@ -1,4 +1,4 @@
-export type HubTab = "match" | "public" | "garage";
+export type HubTab = "match" | "tournaments" | "leaderboard" | "coach" | "public" | "garage";
 export type TeamCount = 1 | 2 | 3 | 4;
 export type GameMode = `${TeamCount}v${TeamCount}`;
 
@@ -250,4 +250,144 @@ export interface IncomingInvite {
   squadId: string;
   inviteCode: string;
   memberCount: number;
+}
+
+export interface LeaderboardEntry {
+  rank: number;
+  userId: string;
+  displayName: string;
+  friendCode: string;
+  avatarColor: string;
+  mmr1v1: number;
+  mmr2v2: number;
+  mmr3v3: number;
+  peakMmr: number;
+  wins: number;
+  losses: number;
+  tournamentWins: number;
+  online: boolean;
+  updatedAt: number;
+}
+
+export interface TournamentTeam {
+  teamId: string;
+  name: string;
+  captainUserId: string;
+  memberIds: string[];
+  memberNames: string[];
+  avgMmr: number;
+  isBotTeam: boolean;
+}
+
+export interface TournamentMatch {
+  matchId: string;
+  round: number;
+  slot: number;
+  teamA: TournamentTeam | null;
+  teamB: TournamentTeam | null;
+  scoreA: number;
+  scoreB: number;
+  winnerTeamId: string | null;
+  status: "pending" | "ready" | "completed";
+}
+
+export interface TournamentRecord {
+  tournamentId: string;
+  name: string;
+  mode: "1v1" | "2v2" | "3v3";
+  maxTeams: 4 | 8;
+  hostUserId: string;
+  hostName: string;
+  status: "registration" | "in_progress" | "completed";
+  createdAt: number;
+  teams: TournamentTeam[];
+  matches: TournamentMatch[];
+  winnerTeam: TournamentTeam | null;
+}
+
+export interface WeakPointDiagnosis {
+  id: string;
+  category: "boost" | "positioning" | "speed" | "defense" | "shooting" | "kickoff" | "teamplay";
+  severity: "critical" | "moderate" | "strength";
+  title: string;
+  measuredStat: string;
+  targetStat: string;
+  explanation: string;
+  drill: string;
+}
+
+export interface MatchTelemetrySummary {
+  matchId: string;
+  timestamp: number;
+  playlist: string;
+  mode: string;
+  arena: string;
+  won: boolean;
+  blueScore: number;
+  orangeScore: number;
+  humanTeam: 0 | 1;
+  isOvertime: boolean;
+  durationSeconds: number;
+  mmrBefore: number;
+  mmrAfter: number;
+  mmrDelta: number;
+  mmrReason: string;
+  opponentAvgMmr: number;
+  opponents: string[];
+  teammates: string[];
+  scoreboard: {
+    score: number;
+    goals: number;
+    assists: number;
+    saves: number;
+    shots: number;
+    demos: number;
+    ownGoals: number;
+  };
+  metrics: {
+    samplesCollected: number;
+    avgBoost: number;
+    zeroBoostPct: number;
+    fullBoostPct: number;
+    avgSpeedUu: number;
+    supersonicPct: number;
+    slowPct: number;
+    airbornePct: number;
+    defensiveThirdPct: number;
+    midfieldPct: number;
+    offensiveThirdPct: number;
+    avgBallDistUu: number;
+    doubleCommitPct: number;
+    overcommitsLeadingToGoals: number;
+    kickoffGoalsConceded: number;
+    shotAccuracyPct: number;
+  };
+  pillars: {
+    boost: number;
+    speed: number;
+    positioning: number;
+    defense: number;
+    offense: number;
+    kickoffs: number;
+  };
+  weakPoints: WeakPointDiagnosis[];
+  tournamentId?: string;
+  tournamentMatchId?: string;
+}
+
+export interface PlaylistCareerRecord {
+  mmr: number;
+  peakMmr: number;
+  wins: number;
+  losses: number;
+  matchesPlayed: number;
+  winStreak: number;
+}
+
+export interface CareerProfile {
+  playlists: Record<string, PlaylistCareerRecord>;
+  seasonRewardTierIndex: number;
+  seasonRewardWins: number;
+  tournamentWins: number;
+  matchHistory: MatchTelemetrySummary[];
 }

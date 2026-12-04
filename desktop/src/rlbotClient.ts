@@ -489,11 +489,21 @@ export function prepareBotConfigPath(
   return bot.configPath;
 }
 
+export interface TomlCarSpec {
+  team: 0 | 1;
+  type: "rlbot" | "psyonix";
+  name?: string;
+  configPath?: string;
+  skill?: "Beginner" | "Rookie" | "Pro" | "AllStar";
+}
+
 export interface GeneratedMatchTomlInput {
   mapUpk: string;
   existingMatchBehavior: "Restart" | "ContinueAndSpawn" | "RestartIfDifferent";
   blueBotConfigPaths: string[];
   orangeBotConfigPaths: string[];
+  /** Optional rich car specs (supports native RLBot v5 custom player gamertags & Psyonix Beginner..AllStar bots!) */
+  customCars?: TomlCarSpec[];
   includeLocalHumanBlue?: boolean;
   matchLength?: "FiveMinutes" | "TenMinutes" | "TwentyMinutes" | "Unlimited";
   boostAmount?: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge";
@@ -510,6 +520,7 @@ export interface GeneratedMatchTomlInput {
  */
 export function buildMatchToml(input: GeneratedMatchTomlInput): string {
   const esc = (p: string) => p.replace(/\\/g, "/");
+  const escStr = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   const launcher = input.launcher ?? "NoLaunch";
   const lines: string[] = [
     "[rlbot]",
@@ -534,12 +545,27 @@ export function buildMatchToml(input: GeneratedMatchTomlInput): string {
     "",
   ];
 
-  for (const cfg of input.blueBotConfigPaths) {
-    lines.push("[[cars]]", "team = 0", 'type = "rlbot"', `config_file = "${esc(cfg)}"`, "");
-  }
+  if (input.customCars && input.customCars.length > 0) {
+    for (const car of input.customCars) {
+      lines.push("[[cars]]", `team = ${car.team}`, `type = "${car.type}"`);
+      if (car.name && car.name.trim()) {
+        lines.push(`name = "${escStr(car.name.trim())}"`);
+      }
+      if (car.type === "psyonix") {
+        lines.push(`skill = "${car.skill ?? "AllStar"}"`);
+      } else if (car.configPath) {
+        lines.push(`config_file = "${esc(car.configPath)}"`);
+      }
+      lines.push("");
+    }
+  } else {
+    for (const cfg of input.blueBotConfigPaths) {
+      lines.push("[[cars]]", "team = 0", 'type = "rlbot"', `config_file = "${esc(cfg)}"`, "");
+    }
 
-  for (const cfg of input.orangeBotConfigPaths) {
-    lines.push("[[cars]]", "team = 1", 'type = "rlbot"', `config_file = "${esc(cfg)}"`, "");
+    for (const cfg of input.orangeBotConfigPaths) {
+      lines.push("[[cars]]", "team = 1", 'type = "rlbot"', `config_file = "${esc(cfg)}"`, "");
+    }
   }
 
   // Per ConfigValidator.cs, Human should be placed last

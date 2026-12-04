@@ -2,7 +2,7 @@ import { useEffect, useRef } from "react";
 import { useHubStore } from "../store/hubStore";
 import type { HubTab } from "../types/hub";
 
-const TAB_ORDER: HubTab[] = ["match", "public", "garage"];
+const TAB_ORDER: HubTab[] = ["match", "tournaments", "leaderboard", "coach", "garage", "public"];
 
 /**
  * Lightweight Web Gamepad API & Keyboard shortcut manager.
@@ -32,9 +32,15 @@ export function useGamepadAndShortcuts() {
       } else if (e.key === "1") {
         store.setActiveTab("match");
       } else if (e.key === "2") {
-        store.setActiveTab("public");
+        store.setActiveTab("tournaments");
       } else if (e.key === "3") {
+        store.setActiveTab("leaderboard");
+      } else if (e.key === "4") {
+        store.setActiveTab("coach");
+      } else if (e.key === "5") {
         store.setActiveTab("garage");
+      } else if (e.key === "6") {
+        store.setActiveTab("public");
       }
     };
 

@@ -1,4 +1,5 @@
 import type {
+  CareerProfile,
   ComponentStatus,
   DetectedInstall,
   DiscoveredBot,
@@ -111,4 +112,16 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify({ loadout }),
     }),
+  getCareer: () => apiFetch<{ ok: true; career: CareerProfile }>("/api/career"),
+  calibrateCareer: (mmr: number) =>
+    apiFetch<{ ok: true; career: CareerProfile }>("/api/career/calibrate", {
+      method: "POST",
+      body: JSON.stringify({ mmr }),
+    }),
+  launchQueuedMatch: (payload: Record<string, unknown>) =>
+    apiFetch<Record<string, any>>("/api/match/queue-launch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  shutdownApp: () => apiFetch<{ ok: true }>("/api/shutdown", { method: "POST", body: "{}" }),
 };

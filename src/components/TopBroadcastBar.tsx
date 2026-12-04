@@ -1,12 +1,17 @@
 import { motion } from "motion/react";
-import { Download, Settings, ShieldAlert, Users } from "lucide-react";
+import { Download, Maximize2, Power, Settings, ShieldAlert, Users } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
+import { getRankFromMmr } from "../lib/mmrEngine";
+import { RankEmblem } from "./RankEmblem";
 import type { HubTab } from "../types/hub";
 
 const NAV_TABS: Array<{ id: HubTab; label: string }> = [
   { id: "match", label: "PLAY" },
-  { id: "public", label: "PUBLIC" },
+  { id: "tournaments", label: "TOURNAMENTS" },
+  { id: "leaderboard", label: "LEADERBOARD" },
+  { id: "coach", label: "COACH" },
   { id: "garage", label: "GARAGE" },
+  { id: "public", label: "PUBLIC" },
 ];
 
 export function TopBroadcastBar() {
@@ -14,6 +19,7 @@ export function TopBroadcastBar() {
     activeTab,
     setActiveTab,
     safety,
+    career,
     provisioning,
     latestVersions,
     squad,
@@ -22,6 +28,7 @@ export function TopBroadcastBar() {
     setSetupModalOpen,
     setSettingsModalOpen,
     setEacModalOpen,
+    exitApplication,
   } = useHubStore();
 
   const onlineFriends = friends.filter((f) => f.status !== "offline").length;
@@ -32,21 +39,36 @@ export function TopBroadcastBar() {
     return !c.version || c.version === "installed" || c.version === "detected" || c.version !== latest;
   }).length;
 
+  const peakMmr = Math.max(
+    career?.playlists?.ranked_1v1?.mmr ?? 600,
+    career?.playlists?.ranked_2v2?.mmr ?? 600,
+    career?.playlists?.ranked_3v3?.mmr ?? 600
+  );
+  const topRank = getRankFromMmr(peakMmr);
+
+  const toggleFullscreen = () => {
+    if (document.fullscreenElement) {
+      document.exitFullscreen().catch(() => {});
+    } else {
+      document.documentElement.requestFullscreen?.().catch(() => {});
+    }
+  };
+
   return (
     <header className="h-14 px-6 flex items-center justify-between border-b border-[#1E222E] bg-[#0B0C10] shrink-0 z-30">
-      {/* Left: Stark FC27 Brand + Clean 2-Screen Underline Tabs */}
-      <div className="flex items-center gap-10 h-full">
+      {/* Left: Stark FC27 x RL Brand + Clean Underline Tabs */}
+      <div className="flex items-center gap-8 h-full min-w-0">
         <button
           type="button"
           onClick={() => setActiveTab("match")}
-          className="flex items-center gap-2.5 focus:outline-none press-scale"
+          className="flex items-center gap-2.5 focus:outline-none press-scale shrink-0"
           aria-label="Kickoff Hub"
         >
           <span className="w-2.5 h-6 bg-[#D9FF3F] block" />
           <span className="font-fc text-lg text-white tracking-[-0.03em]">KICKOFF</span>
         </button>
 
-        <nav className="flex items-center gap-7 h-full" aria-label="Main Navigation">
+        <nav className="flex items-center gap-6 h-full overflow-x-auto" aria-label="Main Navigation">
           {NAV_TABS.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -54,7 +76,7 @@ export function TopBroadcastBar() {
                 key={tab.id}
                 type="button"
                 onClick={() => setActiveTab(tab.id)}
-                className={`relative h-full flex items-center font-fc text-sm tracking-[0.04em] transition-colors ${
+                className={`relative h-full flex items-center font-fc text-xs sm:text-sm tracking-[0.05em] whitespace-nowrap transition-colors ${
                   active ? "text-white" : "text-[#6D7588] hover:text-[#C4CBD9]"
                 }`}
               >
@@ -72,8 +94,8 @@ export function TopBroadcastBar() {
         </nav>
       </div>
 
-      {/* Right: Quiet, Disciplined Utility Controls */}
-      <div className="flex items-center gap-2">
+      {/* Right: Live MMR Pill + Utility Controls + Fullscreen + Native EXIT */}
+      <div className="flex items-center gap-2 shrink-0">
         {!safety.safeToLaunchOffline ? (
           <button
             type="button"
@@ -83,28 +105,23 @@ export function TopBroadcastBar() {
             <ShieldAlert className="w-3.5 h-3.5" />
             <span>Close EAC RL</span>
           </button>
-        ) : activeTab === "public" ? (
-          <div
-            className="hidden md:flex items-center gap-2 px-2.5 h-8 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] font-medium text-amber-300"
-            title="Public BakkesMod / RLLobby server browser & RocketHost cloud bots (open servers)"
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-            <span>Public Browser</span>
-          </div>
         ) : (
-          <div
-            className="hidden md:flex items-center gap-2 px-2.5 h-8 text-[11px] font-medium text-[#8B94A7]"
-            title="100% Private Local/Encrypted Host — Hidden from BakkesMod & RLLobby. Zero strangers can join."
+          <button
+            type="button"
+            onClick={() => setActiveTab("leaderboard")}
+            className="hidden xl:flex items-center gap-2 px-2.5 h-8 rounded bg-[#121620] border border-[#222838] hover:border-[#343E57] transition-colors"
+            title={`Peak Rank: ${topRank.tierName} Div ${topRank.divisionRoman} (${peakMmr} MMR)`}
           >
-            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-            <span>No-EAC · Private</span>
-          </div>
+            <RankEmblem rank={topRank} size="sm" />
+            <span className="font-mono-num text-[11px] font-bold text-white">{peakMmr}</span>
+            <span className="text-[10px] font-fc text-[#9AA3B5]">{topRank.shortName}</span>
+          </button>
         )}
 
         <button
           type="button"
           onClick={() => setSetupModalOpen(true)}
-          className={`h-8 px-3 rounded text-xs font-medium flex items-center gap-1.5 border transition-colors press-scale ${
+          className={`h-8 px-2.5 rounded text-xs font-medium flex items-center gap-1.5 border transition-colors press-scale ${
             needsSetup
               ? "bg-[#D9FF3F] border-[#D9FF3F] text-[#090A0D] font-semibold"
               : updateCount > 0
@@ -113,16 +130,16 @@ export function TopBroadcastBar() {
           }`}
         >
           <Download className="w-3.5 h-3.5" />
-          <span>{updateCount > 0 ? `Packages (${updateCount})` : "Packages"}</span>
+          <span className="hidden sm:inline">{updateCount > 0 ? `Packages (${updateCount})` : "Packages"}</span>
         </button>
 
         <button
           type="button"
           onClick={() => setFriendsDrawerOpen(true)}
-          className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1C202C] border border-[#252A38] text-xs font-medium text-[#E6EBF5] flex items-center gap-2 transition-colors press-scale"
+          className="h-8 px-2.5 rounded bg-[#151821] hover:bg-[#1C202C] border border-[#252A38] text-xs font-medium text-[#E6EBF5] flex items-center gap-1.5 transition-colors press-scale"
         >
           <Users className="w-3.5 h-3.5 text-[#8B94A7]" />
-          <span>{squad ? `Squad ${squad.members.length}/6` : "Squad"}</span>
+          <span className="hidden sm:inline">{squad ? `Squad ${squad.members.length}/6` : "Squad"}</span>
           {onlineFriends > 0 && (
             <span className="font-mono-num text-[10px] text-[#D9FF3F]">{onlineFriends}</span>
           )}
@@ -136,6 +153,27 @@ export function TopBroadcastBar() {
           title="Settings (Steam/Epic, Profile, BakkesMod)"
         >
           <Settings className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={toggleFullscreen}
+          className="h-8 w-8 rounded bg-[#151821] hover:bg-[#1C202C] border border-[#252A38] flex items-center justify-center text-[#8B94A7] hover:text-white transition-colors press-scale"
+          aria-label="Toggle Fullscreen"
+          title="Toggle Fullscreen (F11)"
+        >
+          <Maximize2 className="w-3.5 h-3.5" />
+        </button>
+
+        <button
+          type="button"
+          onClick={exitApplication}
+          className="h-8 px-2.5 rounded bg-[#1A1318] hover:bg-rose-600 border border-rose-500/35 text-rose-300 hover:text-white text-[11px] font-fc tracking-wide flex items-center gap-1.5 transition-colors press-scale"
+          aria-label="Exit Kickoff Hub"
+          title="Exit Kickoff Hub completely"
+        >
+          <Power className="w-3.5 h-3.5" />
+          <span>EXIT</span>
         </button>
       </div>
     </header>

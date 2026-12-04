@@ -8,7 +8,10 @@ import { SetupModal } from "./components/SetupModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { EacBlockModal } from "./components/EacBlockModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
-import { MatchArenaView } from "./views/MatchArenaView";
+import { PlayHubView } from "./views/PlayHubView";
+import { TournamentsView } from "./views/TournamentsView";
+import { LeaderboardView } from "./views/LeaderboardView";
+import { CoachAnalysisView } from "./views/CoachAnalysisView";
 import { PublicServersView } from "./views/PublicServersView";
 import { GarageView } from "./views/GarageView";
 import { useHubStore } from "./store/hubStore";
@@ -49,8 +52,20 @@ export function App() {
             className="h-full w-full"
           >
             {activeTab === "match" ? (
-              <ErrorBoundary fallbackTitle="MATCH ARENA RECOVERED">
-                <MatchArenaView />
+              <ErrorBoundary fallbackTitle="PLAY HUB RECOVERED">
+                <PlayHubView />
+              </ErrorBoundary>
+            ) : activeTab === "tournaments" ? (
+              <ErrorBoundary fallbackTitle="TOURNAMENTS RECOVERED">
+                <TournamentsView />
+              </ErrorBoundary>
+            ) : activeTab === "leaderboard" ? (
+              <ErrorBoundary fallbackTitle="LEADERBOARD RECOVERED">
+                <LeaderboardView />
+              </ErrorBoundary>
+            ) : activeTab === "coach" ? (
+              <ErrorBoundary fallbackTitle="COACH ANALYSIS RECOVERED">
+                <CoachAnalysisView />
               </ErrorBoundary>
             ) : activeTab === "public" ? (
               <ErrorBoundary fallbackTitle="PUBLIC SERVERS RECOVERED">

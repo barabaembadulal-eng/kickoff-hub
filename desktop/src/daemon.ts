@@ -26,7 +26,20 @@ import {
   RLBotServerController,
   scanInstalledBots,
   type DiscoveredBot,
+  type TomlCarSpec,
 } from "./rlbotClient.ts";
+import {
+  LiveMatchTelemetryObserver,
+  loadCareerProfile,
+  saveCareerProfile,
+} from "./telemetryAnalyzer.ts";
+import {
+  closeHubWindow,
+  minimizeHubAndFocusRocketLeague,
+  restoreHubWindow,
+  setTrackedHubWindowPid,
+} from "./windowManager.ts";
+import { selectMmrMatchedBots, type PlaylistId } from "../../src/lib/mmrEngine.ts";
 import {
   buildRocketHostMutatorTags,
   fetchRocketHostBots,
@@ -68,6 +81,7 @@ const MIME_TYPES: Record<string, string> = {
 const rlbotController = new RLBotServerController();
 let activeHostTunnel: HostUdpTunnel | null = null;
 let activeClientTunnel: ClientUdpTunnel | null = null;
+const telemetryObserver = new LiveMatchTelemetryObserver();
 const sseClients = new Set<http.ServerResponse>();
 
 function broadcastSse(event: string, data: unknown) {
@@ -331,6 +345,315 @@ export async function startDesktopDaemon() {
         return;
       }
 
+      if (pathname === "/api/career" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, career: loadCareerProfile() });
+        return;
+      }
+
+      if (pathname === "/api/career/calibrate" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const mmr = Math.max(150, Math.min(2200, Math.round(Number(body.mmr) || 600)));
+        const career = loadCareerProfile();
+        for (const key of Object.keys(career.playlists) as PlaylistId[]) {
+          career.playlists[key].mmr = mmr;
+          career.playlists[key].peakMmr = Math.max(career.playlists[key].peakMmr, mmr);
+        }
+        saveCareerProfile(career);
+        sendJson(res, 200, { ok: true, career });
+        return;
+      }
+
+      if (pathname === "/api/match/queue-launch" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const platform = String(body.platform || "steam").toLowerCase();
+        const playlist = String(body.playlist || "ranked_2v2") as PlaylistId;
+        const mode = /^[1-3]v[1-3]$/i.test(String(body.mode || ""))
+          ? (String(body.mode).toLowerCase() as "1v1" | "2v2" | "3v3")
+          : "2v2";
+        const teamSize = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+        const mapUpk = String(body.mapUpk || "Stadium_P");
+        const isSquad = Boolean(body.isSquad);
+        const squadBlueHumans = Math.max(1, Math.min(teamSize, Number(body.squadBlueHumans) || 1));
+        const squadOrangeHumans = Math.max(0, Math.min(teamSize, Number(body.squadOrangeHumans) || 0));
+        const hostTeam = String(body.hostTeam || "blue");
+        const allowedPeerIds = Array.isArray(body.allowedPeerIds)
+          ? (body.allowedPeerIds as string[]).filter(Boolean)
+          : [];
+        const launchBakkesMod = Boolean(body.launchBakkesMod);
+        const tournamentId = typeof body.tournamentId === "string" ? body.tournamentId : undefined;
+        const tournamentMatchId = typeof body.tournamentMatchId === "string" ? body.tournamentMatchId : undefined;
+
+        if (activeHostTunnel) {
+          activeHostTunnel.close();
+          activeHostTunnel = null;
+        }
+        if (activeClientTunnel) {
+          activeClientTunnel.close();
+          activeClientTunnel = null;
+        }
+        telemetryObserver.stop();
+
+        broadcastSse("launch-stage", {
+          stage: "verifying_no_eac",
+          percent: 10,
+          message: "Verifying Zero-EAC offline guard...",
+        });
+        const safety = await inspectProcessSafety();
+        if (!safety.safeToLaunchOffline) {
+          throw new Error(
+            `EAC_BLOCKED: Cannot launch offline while ${safety.blockingProcesses
+              .map((p) => p.name)
+              .join(", ")} is running. Close online Rocket League first.`
+          );
+        }
+
+        const bakkesPath = getRlbotPaths().bakkesExe;
+        if (launchBakkesMod && fs.existsSync(bakkesPath)) {
+          const bm = spawn(bakkesPath, [], { detached: true, stdio: "ignore", windowsHide: true });
+          bm.unref();
+          await new Promise((r) => setTimeout(r, 400));
+        }
+
+        const { launcher, launcherArg } = mapPlatformToRlbotLauncher(platform);
+        broadcastSse("launch-stage", {
+          stage: "starting_rlbot",
+          percent: 22,
+          message: `Starting RLBot v5 Core (${launcher} No-EAC)...`,
+        });
+        await rlbotController.ensureRunning();
+
+        const career = loadCareerProfile();
+        const playerMmr = Number(body.playerMmr) || career.playlists[playlist]?.mmr || 600;
+        const installedBots = scanInstalledBots();
+        const needBlueBots = Math.max(0, teamSize - squadBlueHumans);
+        const needOrangeBots = Math.max(0, teamSize - squadOrangeHumans);
+
+        const blueAssigned = selectMmrMatchedBots({
+          targetMmr: playerMmr,
+          count: needBlueBots,
+          mode,
+          installedBots,
+        });
+        const orangeAssigned = selectMmrMatchedBots({
+          targetMmr: playerMmr,
+          count: needOrangeBots,
+          mode,
+          installedBots,
+          excludeGamertags: blueAssigned.map((b) => b.gamertag),
+        });
+
+        const customCars: TomlCarSpec[] = [
+          ...blueAssigned.map((b): TomlCarSpec => ({
+            team: 0,
+            type: b.kind,
+            name: b.gamertag,
+            configPath: b.configPath,
+            skill: b.psyonixSkill,
+          })),
+          ...orangeAssigned.map((b): TomlCarSpec => ({
+            team: 1,
+            type: b.kind,
+            name: b.gamertag,
+            configPath: b.configPath,
+            skill: b.psyonixSkill,
+          })),
+        ];
+
+        const opponentAvgMmr =
+          orangeAssigned.length > 0
+            ? Math.round(orangeAssigned.reduce((a, b) => a + b.estimatedMmr, 0) / orangeAssigned.length)
+            : playerMmr;
+
+        const startObserver = () => {
+          telemetryObserver.start(
+            {
+              playlist,
+              mode,
+              arena: mapUpk,
+              playerMmr,
+              opponentAvgMmr,
+              opponents: orangeAssigned.map((b) => b.gamertag),
+              teammates: blueAssigned.map((b) => b.gamertag),
+              tournamentId,
+              tournamentMatchId,
+            },
+            (summary, updatedCareer) => {
+              broadcastSse("match-completed", { summary, career: updatedCareer });
+              broadcastSse("launch-stage", { stage: "idle", percent: 0, message: "Match finished — report ready" });
+              restoreHubWindow().catch(() => {});
+            }
+          );
+        };
+
+        const matchPassword = generateMatchPassword();
+
+        if (!isSquad) {
+          const soloToml = buildMatchToml({
+            mapUpk,
+            existingMatchBehavior: "Restart",
+            blueBotConfigPaths: [],
+            orangeBotConfigPaths: [],
+            customCars,
+            includeLocalHumanBlue: true,
+            matchLength: "FiveMinutes",
+            boostAmount: "NormalBoost",
+            gameSpeed: "Default",
+            maxScore: "Unlimited",
+            skipReplays: false,
+            launcher,
+            launcherArg,
+          });
+
+          broadcastSse("launch-stage", {
+            stage: "waiting_game",
+            percent: 48,
+            message: `Launching ${playlist.replace("_", " ").toUpperCase()} vs ${orangeAssigned.map((b) => b.gamertag).join(", ")}...`,
+          });
+          await rlbotController.launchViaRlbotAndRunCommands({
+            tomlContent: soloToml,
+            waitForFieldInfoTimeoutMs: 95_000,
+            onFieldInfo: () => {
+              broadcastSse("launch-stage", {
+                stage: "spawning_bots",
+                percent: 88,
+                message: "Arena loaded — moving Kickoff Hub to background...",
+              });
+            },
+          });
+          rlbotController.deprioritizeBotProcesses().catch(() => {});
+          startObserver();
+          minimizeHubAndFocusRocketLeague().catch(() => {});
+
+          broadcastSse("launch-stage", {
+            stage: "in_match",
+            percent: 100,
+            message: `Live ${mode.toUpperCase()} Match Active (Background Mode · No-EAC)`,
+          });
+          sendJson(res, 200, {
+            ok: true,
+            transport: "p2p",
+            privateLocked: true,
+            playlist,
+            mode,
+            mapUpk,
+            opponentAvgMmr,
+            blueBots: blueAssigned.map((b) => b.gamertag),
+            orangeBots: orangeAssigned.map((b) => b.gamertag),
+          });
+          return;
+        }
+
+        // Squad / Tournament Private P2P Host
+        broadcastSse("launch-stage", {
+          stage: "opening_tunnel",
+          percent: 30,
+          message: "Opening 256-bit Encrypted Private Match Tunnel...",
+        });
+        const sessionKey = generateSessionKey();
+        activeHostTunnel = new HostUdpTunnel({
+          sessionKey,
+          rlTargetPort: 7777,
+          allowedPeerIds,
+          onRelayOut: (peerId, frameB64) => {
+            broadcastSse("tunnel-relay-out", { targetUserId: peerId, payloadB64: frameB64 });
+          },
+        });
+        const tunnelInfo = await activeHostTunnel.start(0);
+
+        const bootstrapToml = buildMatchToml({
+          mapUpk,
+          existingMatchBehavior: "Restart",
+          blueBotConfigPaths: [],
+          orangeBotConfigPaths: [],
+          includeLocalHumanBlue: false,
+          launcher,
+          launcherArg,
+        });
+
+        broadcastSse("launch-stage", {
+          stage: "opening_lan",
+          percent: 45,
+          message: `Launching Rocket League (${launcher}, No-EAC) & opening Private Match...`,
+        });
+        await rlbotController.launchViaRlbotAndRunCommands({
+          tomlContent: bootstrapToml,
+          waitForFieldInfoTimeoutMs: 95_000,
+          waitForSecondFieldInfoMs: 25_000,
+          onFieldInfo: () => {
+            broadcastSse("launch-stage", {
+              stage: "opening_lan",
+              percent: 64,
+              message: "Rocket League ready — creating Private Server...",
+            });
+          },
+          getCommands: async () => [buildLanHostCommand(mapUpk, [], matchPassword)],
+          onSecondFieldInfo: () => {
+            broadcastSse("launch-stage", {
+              stage: "spawning_bots",
+              percent: 82,
+              message: "Private Server live — spawning match players...",
+            });
+          },
+        });
+        await new Promise((r) => setTimeout(r, 400));
+
+        if (customCars.length > 0) {
+          const matchToml = buildMatchToml({
+            mapUpk,
+            existingMatchBehavior: "ContinueAndSpawn",
+            blueBotConfigPaths: [],
+            orangeBotConfigPaths: [],
+            customCars,
+            includeLocalHumanBlue: hostTeam === "blue",
+            matchLength: "FiveMinutes",
+            boostAmount: "NormalBoost",
+            gameSpeed: "Default",
+            maxScore: "Unlimited",
+            skipReplays: false,
+            launcher: "NoLaunch",
+          });
+          await rlbotController.startMatchFromToml(matchToml);
+        }
+
+        const p2pHostCmd =
+          hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+        await new Promise((r) => setTimeout(r, 500));
+        await rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
+        if (hostTeam !== "blue") {
+          setTimeout(() => {
+            rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
+          }, 1600);
+        }
+
+        startObserver();
+        minimizeHubAndFocusRocketLeague().catch(() => {});
+
+        broadcastSse("launch-stage", {
+          stage: "in_match",
+          percent: 100,
+          message: "Host loaded — moving Kickoff Hub to background & bringing in players...",
+        });
+        sendJson(res, 200, {
+          ok: true,
+          transport: "p2p",
+          privateLocked: true,
+          playlist,
+          matchPassword,
+          mapUpk,
+          mode,
+          opponentAvgMmr,
+          hostPublicUdp: tunnelInfo.publicEndpoint || `127.0.0.1:${tunnelInfo.localPort}`,
+          hostLanUdp: tunnelInfo.localLanEndpoint,
+          sessionKeyB64: sessionKey.toString("base64"),
+          relayFallback: true,
+          blueBots: blueAssigned.map((b) => b.gamertag),
+          orangeBots: orangeAssigned.map((b) => b.gamertag),
+          tournamentId,
+          tournamentMatchId,
+        });
+        return;
+      }
+
       if (pathname === "/api/match/launch" && req.method === "POST") {
         const body = await readJsonBody(req);
         const platform = String(body.platform || "steam").toLowerCase();
@@ -577,6 +900,7 @@ export async function startDesktopDaemon() {
             await rlbotController.sendConsoleCommands(["ChangeTeam 1"]).catch(() => {});
           }
           rlbotController.deprioritizeBotProcesses().catch(() => {});
+          minimizeHubAndFocusRocketLeague().catch(() => {});
 
           broadcastSse("launch-stage", {
             stage: "in_match",
@@ -692,6 +1016,7 @@ export async function startDesktopDaemon() {
             rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
           }, 1600);
         }
+        minimizeHubAndFocusRocketLeague().catch(() => {});
 
         broadcastSse("launch-stage", {
           stage: "in_match",
@@ -874,6 +1199,7 @@ export async function startDesktopDaemon() {
         setTimeout(() => {
           rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
         }, 1600);
+        minimizeHubAndFocusRocketLeague().catch(() => {});
 
         broadcastSse("launch-stage", {
           stage: "in_match",
@@ -914,6 +1240,7 @@ export async function startDesktopDaemon() {
       }
 
       if (pathname === "/api/match/stop" && req.method === "POST") {
+        telemetryObserver.stop();
         await rlbotController.stopMatch(false).catch(() => {});
         if (activeHostTunnel) {
           activeHostTunnel.close();
@@ -923,6 +1250,7 @@ export async function startDesktopDaemon() {
           activeClientTunnel.close();
           activeClientTunnel = null;
         }
+        restoreHubWindow().catch(() => {});
         broadcastSse("launch-stage", { stage: "idle", percent: 0, message: "Returned to Hub" });
         sendJson(res, 200, { ok: true });
         return;
@@ -930,7 +1258,9 @@ export async function startDesktopDaemon() {
 
       if (pathname === "/api/shutdown" && req.method === "POST") {
         sendJson(res, 200, { ok: true });
-        setTimeout(() => shutdown(), 100);
+        setTimeout(() => {
+          closeHubWindow().finally(() => shutdown());
+        }, 120);
         return;
       }
 
@@ -995,6 +1325,7 @@ export async function startDesktopDaemon() {
   console.log(`[Kickoff Hub] Native Desktop Controller listening on http://127.0.0.1:${APP_PORT}`);
 
   const shutdown = () => {
+    telemetryObserver.stop();
     rlbotController.shutdown();
     activeHostTunnel?.close();
     activeClientTunnel?.close();
@@ -1004,7 +1335,7 @@ export async function startDesktopDaemon() {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
-  // Native --open mode: launched directly via signed node.exe (ZERO PowerShell / ZERO cmd / ZERO Smart App Control hops!)
+  // Native --open mode: launched directly via signed node.exe in 100% Fullscreen Native Mode!
   if (process.argv.includes("--open")) {
     const appUrl = `http://127.0.0.1:${APP_PORT}`;
     const edgeCandidates = [
@@ -1021,14 +1352,17 @@ export async function startDesktopDaemon() {
         edgeExe,
         [
           `--app=${appUrl}`,
-          "--window-size=1380,860",
+          "--start-fullscreen",
+          "--window-size=1920,1080",
           `--user-data-dir=${profileDir}`,
           "--no-first-run",
           "--disable-features=msEdgeSidebarV2",
         ],
         { stdio: "ignore", windowsHide: false }
       );
+      setTrackedHubWindowPid(edgeProc.pid ?? null);
       edgeProc.once("exit", () => {
+        setTrackedHubWindowPid(null);
         // Only auto-shutdown if Edge actually owned the window session (>1.5s)
         if (Date.now() - startedAt > 1500) {
           shutdown();
