@@ -71,6 +71,11 @@ import {
   parseRocketLeagueLogAccounts,
   parseSteamLoginUsersVdf,
 } from "./accountDetector.ts";
+import {
+  detectControllerProfile,
+  getControllerActionLabel,
+} from "../../src/lib/controllerProfile.ts";
+import { findBestSpatialTarget } from "../../src/lib/spatialNav.ts";
 
 test("No-EAC Guard strictly rejects RocketLeague_EAC.exe and wrapper launchers", () => {
   const eacRes = validateNoEacExecutable(
@@ -1035,4 +1040,49 @@ test("v1.5.0 Rank Ladder computes contiguous Div I–IV MMR thresholds & detects
   assert.equal(rankUp.kind, "rank_up");
   assert.equal(rankUp.after.tierName, "Platinum I");
   assert.equal(rankUp.after.divisionRoman, "I");
+});
+
+test("v1.6.0 Controller profile detector recognizes PlayStation, Xbox, Nintendo Switch, and Generic gamepads", () => {
+  const ps5 = detectControllerProfile("DualSense Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 0ce6)");
+  assert.equal(ps5.family, "playstation");
+  assert.equal(ps5.confirmButtonIndex, 0);
+  assert.equal(ps5.backButtonIndex, 1);
+  assert.equal(getControllerActionLabel(ps5.family, "confirm"), "✕");
+  assert.equal(getControllerActionLabel(ps5.family, "prev_tab"), "L1");
+
+  const ps4 = detectControllerProfile("Wireless Controller (STANDARD GAMEPAD Vendor: 054c Product: 09cc)");
+  assert.equal(ps4.family, "playstation");
+
+  const xbox = detectControllerProfile("Xbox 360 Controller (XInput STANDARD GAMEPAD)");
+  assert.equal(xbox.family, "xbox");
+  assert.equal(getControllerActionLabel(xbox.family, "confirm"), "A");
+  assert.equal(getControllerActionLabel(xbox.family, "prev_tab"), "LB");
+
+  const sw = detectControllerProfile("Pro Controller (STANDARD GAMEPAD Vendor: 057e Product: 2009)");
+  assert.equal(sw.family, "switch");
+  assert.equal(sw.confirmButtonIndex, 1);
+  assert.equal(sw.backButtonIndex, 0);
+  assert.equal(getControllerActionLabel(sw.family, "prev_tab"), "L");
+
+  const gen = detectControllerProfile("USB Gamepad 0810");
+  assert.equal(gen.family, "generic");
+});
+
+test("v1.6.0 2D spatial controller navigation picks accurate Up/Down/Left/Right neighbors on a grid", () => {
+  const cards = [
+    { item: "1v1", rect: { left: 100, top: 200, right: 300, bottom: 350, width: 200, height: 150 } },
+    { item: "2v2", rect: { left: 340, top: 200, right: 540, bottom: 350, width: 200, height: 150 } },
+    { item: "3v3", rect: { left: 580, top: 200, right: 780, bottom: 350, width: 200, height: 150 } },
+    { item: "play", rect: { left: 340, top: 410, right: 540, bottom: 470, width: 200, height: 60 } },
+  ];
+
+  // From 1v1 -> Right goes to 2v2
+  assert.equal(findBestSpatialTarget(cards[0].rect, cards.slice(1), "right"), "2v2");
+  // From 2v2 -> Right goes to 3v3, Left goes to 1v1, Down goes to play
+  const othersFrom2v2 = cards.filter((c) => c.item !== "2v2");
+  assert.equal(findBestSpatialTarget(cards[1].rect, othersFrom2v2, "right"), "3v3");
+  assert.equal(findBestSpatialTarget(cards[1].rect, othersFrom2v2, "left"), "1v1");
+  assert.equal(findBestSpatialTarget(cards[1].rect, othersFrom2v2, "down"), "play");
+  // From play -> Up returns to 2v2
+  assert.equal(findBestSpatialTarget(cards[3].rect, cards.slice(0, 3), "up"), "2v2");
 });

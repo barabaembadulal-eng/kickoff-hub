@@ -23,6 +23,7 @@ import {
 } from "../lib/mmrEngine";
 import type { BotPlaystyle } from "../types/hub";
 import { RankEmblem } from "../components/RankEmblem";
+import { ControllerGlyph } from "../components/ControllerGlyph";
 import { MatchArenaView } from "./MatchArenaView";
 
 type PlaySubMode = "competitive" | "casual" | "custom";
@@ -129,6 +130,7 @@ export function PlayHubView() {
     setMatchConfig,
     setMyStatsModalOpen,
     setRankLadderOpen,
+    connectedController,
     startMatchQueue,
     cancelMatchQueue,
     joinLeaderActiveMatch,
@@ -612,7 +614,11 @@ export function PlayHubView() {
                     title="Search live real players near your MMR first — switches to Custom Ranked Bots if none found"
                     className="h-12 px-4 rounded bg-[#161D2C] hover:bg-[#1F2940] disabled:opacity-40 border border-[#D9FF3F]/60 text-[#D9FF3F] font-fc text-xs tracking-wider flex items-center justify-center gap-1.5 shrink-0 press-scale"
                   >
-                    <Zap className="w-4 h-4 fill-current" />
+                    {connectedController ? (
+                      <ControllerGlyph family={connectedController.family} action="alt" size="xs" />
+                    ) : (
+                      <Zap className="w-4 h-4 fill-current" />
+                    )}
                     <span>QUICK QUEUE</span>
                   </button>
                   <button
@@ -621,7 +627,11 @@ export function PlayHubView() {
                     onClick={() => startMatchQueue(selectedPlaylist, selectedCardMode, false)}
                     className="flex-1 h-12 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] disabled:opacity-40 text-[#090A0D] font-fc text-sm sm:text-base tracking-wide flex items-center justify-center gap-2 press-scale"
                   >
-                    <Play className="w-4 h-4 fill-current" />
+                    {connectedController ? (
+                      <ControllerGlyph family={connectedController.family} action="confirm" size="xs" />
+                    ) : (
+                      <Play className="w-4 h-4 fill-current" />
+                    )}
                     <span>
                       {!isLeader
                         ? "WAITING FOR PARTY LEADER"

@@ -59,6 +59,18 @@ body {
   transform: scale(0.975);
 }
 
+/* Console-grade Controller Focus Ring — ONLY active during controller navigation (zero mouse clutter!) */
+html[data-controller-nav="true"] [data-gp-focused="true"] {
+  outline: 2.5px solid #d9ff3f !important;
+  outline-offset: 2px !important;
+  box-shadow: 0 0 0 4px rgba(217, 255, 63, 0.22), 0 0 22px rgba(217, 255, 63, 0.28) !important;
+  position: relative;
+  z-index: 15;
+}
+html[data-controller-nav="true"] tr[data-gp-focused="true"] {
+  background-color: rgba(217, 255, 63, 0.14) !important;
+}
+
 /* Low-Power Eco Game Mode: zero animation/GPU overhead while Rocket League runs */
 html[data-low-power="true"] *,
 html[data-low-power="true"] *::before,

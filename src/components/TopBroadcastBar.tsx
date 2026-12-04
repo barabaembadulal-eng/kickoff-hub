@@ -4,6 +4,7 @@ import { useHubStore } from "../store/hubStore";
 import { desktopApi } from "../lib/api";
 import { getRankFromMmr } from "../lib/mmrEngine";
 import { RankEmblem } from "./RankEmblem";
+import { ControllerGlyph } from "./ControllerGlyph";
 import type { HubTab } from "../types/hub";
 
 const NAV_TABS: Array<{ id: HubTab; label: string }> = [
@@ -28,6 +29,7 @@ export function TopBroadcastBar() {
     incomingInvite,
     incomingFriendRequests,
     profile,
+    connectedController,
     setFriendsDrawerOpen,
     setAccountModalOpen,
     setRankLadderOpen,
@@ -88,7 +90,10 @@ export function TopBroadcastBar() {
           <span className="font-fc text-lg text-white tracking-[-0.03em]">KICKOFF</span>
         </button>
 
-        <nav className="flex items-center gap-6 h-full overflow-x-auto" aria-label="Main Navigation">
+        <nav className="flex items-center gap-5 h-full overflow-x-auto" aria-label="Main Navigation">
+          {connectedController && (
+            <ControllerGlyph family={connectedController.family} action="prev_tab" size="xs" />
+          )}
           {NAV_TABS.map((tab) => {
             const active = activeTab === tab.id;
             return (
@@ -111,6 +116,9 @@ export function TopBroadcastBar() {
               </button>
             );
           })}
+          {connectedController && (
+            <ControllerGlyph family={connectedController.family} action="next_tab" size="xs" />
+          )}
         </nav>
       </div>
 
@@ -186,6 +194,9 @@ export function TopBroadcastBar() {
         >
           <Users className={`w-3.5 h-3.5 ${pendingSocialAlerts > 0 ? "text-[#D9FF3F]" : "text-[#8B94A7]"}`} />
           <span className="hidden sm:inline">{squad ? `Squad ${squad.members.length}/6` : "Squad"}</span>
+          {connectedController && (
+            <ControllerGlyph family={connectedController.family} action="squad" size="xs" />
+          )}
           {pendingSocialAlerts > 0 ? (
             <span className="px-1.5 py-0.5 rounded-full bg-[#D9FF3F] text-[#090A0D] font-mono-num text-[10px] font-bold leading-none animate-pulse">
               {pendingSocialAlerts}

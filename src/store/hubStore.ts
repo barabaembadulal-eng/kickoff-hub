@@ -16,6 +16,7 @@ import {
   playSquadInvitePing,
 } from "../lib/soundEffects";
 import { describeRankDivisionDelta, type PlaylistId } from "../lib/mmrEngine";
+import type { ControllerFamily } from "../lib/controllerProfile";
 import {
   DEFAULT_BLUE_CAR,
   DEFAULT_CAR_LOADOUT,
@@ -145,9 +146,11 @@ interface HubStore {
   setLowPowerMode: (v: boolean) => void;
   setAutoLowPowerInMatch: (v: boolean) => void;
 
-  // Input mode (keyboard vs controller)
-  inputMode: "keyboard" | "xbox" | "dualsense";
-  setInputMode: (mode: "keyboard" | "xbox" | "dualsense") => void;
+  // Input mode (keyboard vs auto-detected PlayStation / Xbox / Switch / Generic controller)
+  inputMode: "keyboard" | ControllerFamily;
+  setInputMode: (mode: "keyboard" | ControllerFamily) => void;
+  connectedController: { family: ControllerFamily; shortName: string } | null;
+  setConnectedController: (ctrl: { family: ControllerFamily; shortName: string } | null) => void;
 
   // Desktop Daemon & No-EAC State
   daemonConnected: boolean;
@@ -464,6 +467,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   inputMode: "keyboard",
   setInputMode: (inputMode) => set({ inputMode }),
+  connectedController: null,
+  setConnectedController: (connectedController) => set({ connectedController }),
 
   daemonConnected: false,
   installs: [],

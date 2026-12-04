@@ -1,6 +1,7 @@
 import { AnimatePresence, motion } from "motion/react";
 import { BellRing, Check, UserPlus, Users, X } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
+import { ControllerGlyph } from "./ControllerGlyph";
 
 export function NotificationOverlay() {
   const {
@@ -9,6 +10,7 @@ export function NotificationOverlay() {
     acceptSquadInvite,
     declineSquadInvite,
     respondToFriendRequest,
+    connectedController,
   } = useHubStore();
 
   const latestFriendReq = incomingFriendRequests[0] || null;
@@ -68,7 +70,11 @@ export function NotificationOverlay() {
                 onClick={acceptSquadInvite}
                 className="h-8 rounded-lg bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-xs tracking-wider flex items-center justify-center gap-1.5 press-scale"
               >
-                <Check className="w-3.5 h-3.5" />
+                {connectedController ? (
+                  <ControllerGlyph family={connectedController.family} action="alt" size="xs" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
                 <span>ACCEPT</span>
               </button>
               <button
@@ -76,7 +82,11 @@ export function NotificationOverlay() {
                 onClick={declineSquadInvite}
                 className="h-8 rounded-lg bg-[#1A2030] hover:bg-rose-600/80 border border-[#29324A] text-[#C4CBD9] hover:text-white font-fc text-xs tracking-wider flex items-center justify-center gap-1.5 press-scale"
               >
-                <X className="w-3.5 h-3.5" />
+                {connectedController ? (
+                  <ControllerGlyph family={connectedController.family} action="back" size="xs" />
+                ) : (
+                  <X className="w-3.5 h-3.5" />
+                )}
                 <span>DECLINE</span>
               </button>
             </div>
@@ -137,7 +147,11 @@ export function NotificationOverlay() {
                 onClick={() => respondToFriendRequest(latestFriendReq.requestId, true)}
                 className="h-8 rounded-lg bg-emerald-400 hover:bg-emerald-300 text-[#090A0D] font-fc text-xs tracking-wider flex items-center justify-center gap-1.5 press-scale"
               >
-                <Check className="w-3.5 h-3.5" />
+                {connectedController ? (
+                  <ControllerGlyph family={connectedController.family} action="alt" size="xs" />
+                ) : (
+                  <Check className="w-3.5 h-3.5" />
+                )}
                 <span>ACCEPT</span>
               </button>
               <button
@@ -145,7 +159,11 @@ export function NotificationOverlay() {
                 onClick={() => respondToFriendRequest(latestFriendReq.requestId, false)}
                 className="h-8 rounded-lg bg-[#1A2030] hover:bg-rose-600/80 border border-[#29324A] text-[#C4CBD9] hover:text-white font-fc text-xs tracking-wider flex items-center justify-center gap-1.5 press-scale"
               >
-                <X className="w-3.5 h-3.5" />
+                {connectedController ? (
+                  <ControllerGlyph family={connectedController.family} action="back" size="xs" />
+                ) : (
+                  <X className="w-3.5 h-3.5" />
+                )}
                 <span>DECLINE</span>
               </button>
             </div>

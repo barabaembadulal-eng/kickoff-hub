@@ -98,6 +98,11 @@ export function playMatchFoundPing() {
   ]);
 }
 
+/** Ultra-subtle tactile click when navigating UI menus with a controller */
+export function playNavTick() {
+  playToneSequence([{ freq: 720, start: 0, duration: 0.035, gain: 0.045, type: "sine" }]);
+}
+
 /** Triumphant chord for Division Up / Rank Up, subtle descending tone for Division Down */
 export function playDivisionChangeChime(promoted: boolean) {
   if (promoted) {
