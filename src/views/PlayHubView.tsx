@@ -13,6 +13,7 @@ import {
   X,
 } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
+import { ARENA_PRESETS, RANDOM_ALL_ARENA_KEY } from "../lib/catalog";
 import {
   BOT_PLAYSTYLES,
   CALIBRATION_PRESETS,
@@ -116,6 +117,8 @@ export function PlayHubView() {
     inOfflineMatch,
     globalBotPlaystyle,
     setGlobalBotPlaystyle,
+    selectedArena,
+    setMatchConfig,
     setMyStatsModalOpen,
     startMatchQueue,
     cancelMatchQueue,
@@ -125,8 +128,32 @@ export function PlayHubView() {
     setFriendsDrawerOpen,
   } = useHubStore();
 
-  const [subMode, setSubMode] = useState<PlaySubMode>("competitive");
-  const [selectedCardMode, setSelectedCardMode] = useState<"1v1" | "2v2" | "3v3">("2v2");
+  const [subMode, setSubModeState] = useState<PlaySubMode>(() => {
+    try {
+      const saved = localStorage.getItem("kickoffhub:playSubMode");
+      if (saved === "competitive" || saved === "casual" || saved === "custom") return saved;
+    } catch {}
+    return "competitive";
+  });
+  const setSubMode = (next: PlaySubMode) => {
+    setSubModeState(next);
+    try {
+      localStorage.setItem("kickoffhub:playSubMode", next);
+    } catch {}
+  };
+  const [selectedCardMode, setSelectedCardModeState] = useState<"1v1" | "2v2" | "3v3">(() => {
+    try {
+      const saved = localStorage.getItem("kickoffhub:playCardMode");
+      if (saved === "1v1" || saved === "2v2" || saved === "3v3") return saved;
+    } catch {}
+    return "2v2";
+  });
+  const setSelectedCardMode = (next: "1v1" | "2v2" | "3v3") => {
+    setSelectedCardModeState(next);
+    try {
+      localStorage.setItem("kickoffhub:playCardMode", next);
+    } catch {}
+  };
   const [calibrateOpen, setCalibrateOpen] = useState(false);
 
   if (subMode === "custom") {
@@ -228,6 +255,23 @@ export function PlayHubView() {
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
+          <select
+            value={selectedArena}
+            disabled={!isLeader}
+            onChange={(e) => setMatchConfig({ arena: e.target.value })}
+            title="Arena Selection (Auto-Rotate cycles through all 42 Rocket League arenas)"
+            className="h-8 max-w-[220px] px-2.5 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] focus:outline-none focus:border-[#D9FF3F]"
+          >
+            <option value={RANDOM_ALL_ARENA_KEY} className="bg-[#0E1015]">
+              Arena: All Maps (Auto-Rotate · {ARENA_PRESETS.length})
+            </option>
+            {ARENA_PRESETS.map((a) => (
+              <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
+                Arena: {a.name}
+              </option>
+            ))}
+          </select>
+
           <select
             value={globalBotPlaystyle}
             onChange={(e) => setGlobalBotPlaystyle(e.target.value as BotPlaystyle)}

@@ -10,7 +10,7 @@ import {
   X,
 } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
-import { ARENA_PRESETS, getPresetBotsForMatch } from "../lib/catalog";
+import { ARENA_PRESETS, RANDOM_ALL_ARENA_KEY, getPresetBotsForMatch } from "../lib/catalog";
 import {
   type DifficultyTier,
   type GameMode,
@@ -40,6 +40,21 @@ const CLOUD_RANKS: Array<{
   { id: "ssl", short: "SSL", difficulty: "hard", hardSubTier: "ssl" },
 ];
 
+function readCloudPref<T>(key: string, fallback: T): T {
+  try {
+    const raw = localStorage.getItem(`kickoffhub:public:${key}`);
+    return raw ? (JSON.parse(raw) as T) : fallback;
+  } catch {
+    return fallback;
+  }
+}
+
+function writeCloudPref(key: string, value: unknown) {
+  try {
+    localStorage.setItem(`kickoffhub:public:${key}`, JSON.stringify(value));
+  } catch {}
+}
+
 type PublicSubTab = "lobbies" | "cloud_bots";
 
 export function PublicServersView() {
@@ -62,17 +77,52 @@ export function PublicServersView() {
     stopOfflineMatch,
   } = useHubStore();
 
-  const [subTab, setSubTab] = useState<PublicSubTab>("lobbies");
+  const [subTab, setSubTab] = useState<PublicSubTab>(() => readCloudPref<PublicSubTab>("subTab", "lobbies"));
   const [query, setQuery] = useState("");
   const [rankFilter, setRankFilter] = useState<"all" | "ssl" | "gc" | "champ" | "diamond">("all");
-  const [cloudMode, setCloudMode] = useState<GameMode>("2v2");
-  const [cloudBlueBotCount, setCloudBlueBotCount] = useState<number>(1);
-  const [cloudOrangeBotCount, setCloudOrangeBotCount] = useState<number>(2);
-  const [cloudDifficulty, setCloudDifficulty] = useState<DifficultyTier>("hard");
-  const [cloudSubTier, setCloudSubTier] = useState<HardSubTier>("ssl");
-  const [cloudArena, setCloudArena] = useState("Stadium_P");
-  const [selectedBot, setSelectedBot] = useState<string>("");
+  const [cloudMode, setCloudMode] = useState<GameMode>(() => readCloudPref<GameMode>("cloudMode", "2v2"));
+  const [cloudBlueBotCount, setCloudBlueBotCount] = useState<number>(() =>
+    readCloudPref<number>("cloudBlueBotCount", 1)
+  );
+  const [cloudOrangeBotCount, setCloudOrangeBotCount] = useState<number>(() =>
+    readCloudPref<number>("cloudOrangeBotCount", 2)
+  );
+  const [cloudDifficulty, setCloudDifficulty] = useState<DifficultyTier>(() =>
+    readCloudPref<DifficultyTier>("cloudDifficulty", "hard")
+  );
+  const [cloudSubTier, setCloudSubTier] = useState<HardSubTier>(() =>
+    readCloudPref<HardSubTier>("cloudSubTier", "ssl")
+  );
+  const [cloudArena, setCloudArena] = useState<string>(() =>
+    readCloudPref<string>("cloudArena", RANDOM_ALL_ARENA_KEY)
+  );
+  const [selectedBot, setSelectedBot] = useState<string>(() => readCloudPref<string>("selectedBot", ""));
   const [passwords, setPasswords] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    writeCloudPref("subTab", subTab);
+  }, [subTab]);
+  useEffect(() => {
+    writeCloudPref("cloudMode", cloudMode);
+  }, [cloudMode]);
+  useEffect(() => {
+    writeCloudPref("cloudBlueBotCount", cloudBlueBotCount);
+  }, [cloudBlueBotCount]);
+  useEffect(() => {
+    writeCloudPref("cloudOrangeBotCount", cloudOrangeBotCount);
+  }, [cloudOrangeBotCount]);
+  useEffect(() => {
+    writeCloudPref("cloudDifficulty", cloudDifficulty);
+  }, [cloudDifficulty]);
+  useEffect(() => {
+    writeCloudPref("cloudSubTier", cloudSubTier);
+  }, [cloudSubTier]);
+  useEffect(() => {
+    writeCloudPref("cloudArena", cloudArena);
+  }, [cloudArena]);
+  useEffect(() => {
+    writeCloudPref("selectedBot", selectedBot);
+  }, [selectedBot]);
 
   useEffect(() => {
     refreshRlLobbies();
@@ -301,6 +351,9 @@ export function PublicServersView() {
                 onChange={(e) => setCloudArena(e.target.value)}
                 className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
               >
+                <option value={RANDOM_ALL_ARENA_KEY} className="bg-[#0E1015]">
+                  All Arenas (Auto-Rotate · {ARENA_PRESETS.length})
+                </option>
                 {ARENA_PRESETS.map((a) => (
                   <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
                     {a.name}

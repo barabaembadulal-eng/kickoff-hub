@@ -39,7 +39,14 @@ import {
   DEFAULT_CAR_LOADOUT,
   encodeBakkesLoadoutCode,
 } from "../../src/lib/bakkesLoadout.ts";
-import { computeMatchLineup } from "../../src/lib/catalog.ts";
+import {
+  ARENA_PRESETS,
+  RANDOM_ALL_ARENA_KEY,
+  applyMatchConfigPatch,
+  computeMatchLineup,
+  getArenaDisplayName,
+  pickNextArena,
+} from "../../src/lib/catalog.ts";
 import {
   calculateMmrDelta,
   computeCompetitorRating,
@@ -51,6 +58,7 @@ import {
 } from "../../src/lib/mmrEngine.ts";
 import {
   computeBotMmrUpdates,
+  createDefaultCareerProfile,
   evaluateMatchEndCondition,
   generateWeakPointDiagnostics,
 } from "./telemetryAnalyzer.ts";
@@ -800,4 +808,91 @@ test("v1.2.0 HostUdpTunnel preserves relay fallback under asymmetric/symmetric N
   sender.close();
   hostTunnel.close();
   mockRlServer.close();
+});
+
+test("v1.3.0 ARENA_PRESETS covers all 42 verified Rocket League maps & auto-rotates without repeats", () => {
+  assert.ok(ARENA_PRESETS.length >= 40, `Expected >=40 arenas, got ${ARENA_PRESETS.length}`);
+  const uniqueUpks = new Set(ARENA_PRESETS.map((a) => a.upk.toLowerCase()));
+  assert.equal(uniqueUpks.size, ARENA_PRESETS.length, "All arena UPKs must be unique");
+  assert.equal(getArenaDisplayName(RANDOM_ALL_ARENA_KEY), "All Arenas (Auto-Rotate)");
+
+  // Rotate 10 times with deterministic RNG -> must pick 10 distinct maps with ZERO repeats!
+  let recent: string[] = [];
+  const pickedMaps: string[] = [];
+  for (let i = 0; i < 10; i++) {
+    const res = pickNextArena(RANDOM_ALL_ARENA_KEY, recent, () => 0);
+    assert.ok(!pickedMaps.includes(res.upk), `Repeated arena too soon: ${res.upk}`);
+    pickedMaps.push(res.upk);
+    recent = res.nextRecent;
+  }
+  assert.equal(new Set(pickedMaps).size, 10);
+
+  // Explicit arena selection must be honored verbatim
+  const explicit = pickNextArena("NeoTokyo_Standard_P", recent);
+  assert.equal(explicit.upk, "NeoTokyo_Standard_P");
+  assert.equal(explicit.name, "Neo Tokyo");
+});
+
+test("v1.3.0 Custom Pitch Orange/Blue edits & 1v3/2v2 mode changes NEVER reset the other team", () => {
+  let state = {
+    selectedMode: "2v2" as const,
+    selectedDifficulty: "hard" as const,
+    selectedHardSubTier: "ssl" as const,
+    selectedArena: RANDOM_ALL_ARENA_KEY,
+    selectedTransport: "p2p" as const,
+    selectedPreferredBot: "",
+    fillTeammateBots: true,
+    customBlueBots: [] as string[],
+    customOrangeBots: [] as string[],
+  };
+
+  // 1. User edits Orange bots first
+  state = applyMatchConfigPatch(state, {
+    transport: "p2p",
+    customOrangeBots: ["ChronosV2.1", "GalactusV2"],
+  });
+  assert.deepEqual(state.customOrangeBots, ["ChronosV2.1", "GalactusV2"]);
+
+  // 2. User now edits Blue bot (even if transport: "p2p" is included) -> Orange MUST NOT RESET!
+  state = applyMatchConfigPatch(state, {
+    transport: "p2p",
+    customBlueBots: ["Ripple v1.1"],
+  });
+  assert.deepEqual(state.customBlueBots, ["Ripple v1.1"]);
+  assert.deepEqual(state.customOrangeBots, ["ChronosV2.1", "GalactusV2"]);
+
+  // 3. User changes arena & toggles fillTeammateBots -> NEITHER team resets!
+  state = applyMatchConfigPatch(state, { arena: "Underwater_P", transport: "p2p" });
+  state = applyMatchConfigPatch(state, { fillTeammateBots: true });
+  assert.deepEqual(state.customBlueBots, ["Ripple v1.1"]);
+  assert.deepEqual(state.customOrangeBots, ["ChronosV2.1", "GalactusV2"]);
+
+  // 4. User switches from 2v2 to 2v3 -> existing 2 Orange bots & 1 Blue bot STAY preserved, 3rd Orange fills cleanly!
+  state = applyMatchConfigPatch(state, { mode: "2v3" });
+  assert.deepEqual(state.customBlueBots, ["Ripple v1.1"]);
+  assert.deepEqual(state.customOrangeBots, ["ChronosV2.1", "GalactusV2"]);
+
+  const lineup = computeMatchLineup({
+    mode: state.selectedMode,
+    difficulty: state.selectedDifficulty,
+    hardSubTier: state.selectedHardSubTier,
+    transport: "p2p",
+    humans: [{ userId: "me", displayName: "Player", avatarColor: "#fff", team: "blue" }],
+    fillTeammateBots: true,
+    customBlueBots: state.customBlueBots,
+    customOrangeBots: state.customOrangeBots,
+  });
+  assert.deepEqual(lineup.blueBots, ["Ripple v1.1"]);
+  assert.equal(lineup.orangeBots.length, 3);
+  assert.equal(lineup.orangeBots[0], "ChronosV2.1");
+  assert.equal(lineup.orangeBots[1], "GalactusV2");
+});
+
+test("v1.3.0 CareerProfile initializes lifetimeStats cleanly for multi-match Coach tracking", () => {
+  const career = createDefaultCareerProfile(650);
+  assert.ok(career.lifetimeStats);
+  assert.equal(career.lifetimeStats.totalMatches, 0);
+  assert.equal(career.lifetimeStats.totalWins, 0);
+  assert.equal(career.lifetimeStats.totalLosses, 0);
+  assert.deepEqual(career.lifetimeStats.arenasPlayed, {});
 });

@@ -17,7 +17,13 @@ import {
   X,
 } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
-import { ARENA_PRESETS, computeMatchLineup } from "../lib/catalog";
+import {
+  ARENA_PRESETS,
+  RANDOM_ALL_ARENA_KEY,
+  computeMatchLineup,
+  getArenaDisplayName,
+  getArenaPreset,
+} from "../lib/catalog";
 import { CinematicPitchView } from "../components/CinematicPitchView";
 import {
   formatMode,
@@ -229,14 +235,12 @@ export function MatchArenaView() {
   }, [privateBotCards, rankFilter, botQuery]);
 
   const updateTeamCounts = (nextBlue: number, nextOrange: number) => {
-    setTargetSlot("all_orange");
-    setMatchConfig({ mode: formatMode(nextBlue, nextOrange), transport: "p2p" });
+    setMatchConfig({ mode: formatMode(nextBlue, nextOrange) });
   };
 
   const assignPrivateBot = (botName: string) => {
     if (targetSlot === "all_orange") {
       setMatchConfig({
-        transport: "p2p",
         preferredBot: botName,
         customOrangeBots: Array.from({ length: lineup.orangeBots.length || orangeSize }, () => botName),
       });
@@ -247,13 +251,13 @@ export function MatchArenaView() {
       const next = [...lineup.blueBots];
       if (targetSlot.index < next.length) {
         next[targetSlot.index] = botName;
-        setMatchConfig({ transport: "p2p", customBlueBots: next });
+        setMatchConfig({ customBlueBots: next });
       }
     } else {
       const next = [...lineup.orangeBots];
       if (targetSlot.index < next.length) {
         next[targetSlot.index] = botName;
-        setMatchConfig({ transport: "p2p", customOrangeBots: next });
+        setMatchConfig({ customOrangeBots: next });
       }
     }
   };
@@ -281,7 +285,20 @@ export function MatchArenaView() {
     inOfflineMatch && !isLoadingPhase && (!isMultiSquad || !squadLoad || squadLoad.allLoaded);
 
   const isPurePvp = lineup.blueBots.length === 0 && lineup.orangeBots.length === 0;
-  const activeArenaPreset = ARENA_PRESETS.find((a) => a.upk === selectedArena) || ARENA_PRESETS[0];
+  const activeArenaPreset =
+    selectedArena === RANDOM_ALL_ARENA_KEY
+      ? {
+          upk: RANDOM_ALL_ARENA_KEY,
+          name: `All Arenas (Auto-Rotate · ${ARENA_PRESETS.length})`,
+          atmosphere: "Rotates every match",
+          accent: "#D9FF3F",
+        }
+      : getArenaPreset(selectedArena) || {
+          upk: selectedArena,
+          name: getArenaDisplayName(selectedArena),
+          atmosphere: "Standard Soccar",
+          accent: "#38BDF8",
+        };
 
   return (
     <div className="h-full w-full grid grid-cols-1 lg:grid-cols-[344px_1fr] overflow-hidden bg-[#090A0D]">
@@ -294,7 +311,10 @@ export function MatchArenaView() {
               <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
                 Private Match Format
               </span>
-              <span className="font-mono-num text-[11px] text-[#586073]">1–4 vs 1–4</span>
+              <span className="font-mono-num text-[10px] text-emerald-400 flex items-center gap-1">
+                <Check className="w-3 h-3" />
+                <span>Auto-Saved · 1–4v1–4</span>
+              </span>
             </div>
 
             <div className="grid grid-cols-[1fr_24px_1fr] items-center gap-2">
@@ -362,8 +382,7 @@ export function MatchArenaView() {
                   type="button"
                   disabled={!isLeader}
                   onClick={() => {
-                    setTargetSlot("all_orange");
-                    setMatchConfig({ mode: m, transport: "p2p" });
+                    setMatchConfig({ mode: m });
                   }}
                   className={`h-8 rounded text-[11px] font-fc tracking-wide transition-colors press-scale ${
                     selectedMode === m
@@ -383,7 +402,7 @@ export function MatchArenaView() {
                   type="checkbox"
                   checked={fillTeammateBots}
                   disabled={!isLeader}
-                  onChange={(e) => setMatchConfig({ fillTeammateBots: e.target.checked, transport: "p2p" })}
+                  onChange={(e) => setMatchConfig({ fillTeammateBots: e.target.checked })}
                   className="accent-[#D9FF3F] w-4 h-4"
                 />
               </label>
@@ -409,7 +428,7 @@ export function MatchArenaView() {
                     key={r.id}
                     type="button"
                     onClick={() => {
-                      setMatchConfig({ difficulty: r.difficulty, hardSubTier: r.hardSubTier, transport: "p2p" });
+                      setMatchConfig({ difficulty: r.difficulty, hardSubTier: r.hardSubTier });
                       setRankFilter(r.id);
                     }}
                     className={`py-2 rounded border transition-colors press-scale flex flex-col items-center ${
@@ -465,12 +484,15 @@ export function MatchArenaView() {
             <select
               value={selectedArena}
               disabled={!isLeader}
-              onChange={(e) => setMatchConfig({ arena: e.target.value, transport: "p2p" })}
+              onChange={(e) => setMatchConfig({ arena: e.target.value })}
               className="w-full h-9 px-2.5 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
             >
+              <option value={RANDOM_ALL_ARENA_KEY} className="bg-[#0E1015]">
+                All Arenas (Auto-Rotate · {ARENA_PRESETS.length} Maps)
+              </option>
               {ARENA_PRESETS.map((a) => (
                 <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
-                  {a.name}
+                  {a.name} — {a.atmosphere}
                 </option>
               ))}
             </select>

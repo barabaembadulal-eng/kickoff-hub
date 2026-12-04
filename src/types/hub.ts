@@ -467,10 +467,23 @@ export interface PlaylistCareerRecord {
   winStreak: number;
 }
 
+export interface LifetimeCareerStats {
+  totalMatches: number;
+  totalWins: number;
+  totalLosses: number;
+  totalGoals: number;
+  totalAssists: number;
+  totalSaves: number;
+  totalShots: number;
+  totalDemos: number;
+  arenasPlayed: Record<string, number>;
+}
+
 export interface CareerProfile {
   playlists: Record<string, PlaylistCareerRecord>;
   seasonRewardTierIndex: number;
   seasonRewardWins: number;
   tournamentWins: number;
+  lifetimeStats?: LifetimeCareerStats;
   matchHistory: MatchTelemetrySummary[];
 }

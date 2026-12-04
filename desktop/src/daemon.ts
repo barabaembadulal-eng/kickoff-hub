@@ -275,7 +275,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.2.0",
+          appVersion: "1.3.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -928,6 +928,51 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
           await new Promise((r) => setTimeout(r, 500));
           await rlbotController.sendConsoleCommands([postTeamCmd]).catch(() => {});
+
+          // Also track Public Cloud matches (1v3, 2v4, etc.) so match counts, Stats Cards & Coach stay 100% up to date!
+          const cloudPlaylist: PlaylistId =
+            mode === "1v1" ? "casual_1v1" : mode === "2v2" ? "casual_2v2" : "casual_3v3";
+          const cloudCareer = loadCareerProfile();
+          const cloudPlayerMmr = cloudCareer.playlists[cloudPlaylist]?.mmr ?? 600;
+          const cloudOppMmr =
+            difficulty === "easy" ? 950 : difficulty === "medium" ? 1280 : hardSubTier === "ssl" ? 1920 : 1580;
+          telemetryObserver.start(
+            {
+              playlist: cloudPlaylist,
+              mode,
+              arena: mapUpk,
+              playerMmr: cloudPlayerMmr,
+              opponentAvgMmr: cloudOppMmr,
+              opponents: orangeResolved.resolved,
+              teammates: blueResolved.resolved,
+              botParticipants: [],
+            },
+            (summary, updatedCareer) => {
+              hideMercyWarningPopup();
+              broadcastSse("mercy-cleared", { ok: true });
+              broadcastSse("match-completed", { summary, career: updatedCareer });
+              broadcastSse("launch-stage", {
+                stage: "idle",
+                percent: 0,
+                message: "Public Cloud match finished — returning to Hub (RL stays open)",
+              });
+              setTimeout(() => {
+                rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+                rlbotController.stopMatch(false).catch(() => {});
+                restoreHubWindow().catch(() => {});
+              }, 800);
+            },
+            {
+              onMercyWarning: (ev) => {
+                showMercyWarningPopup(ev);
+                broadcastSse("mercy-warning", ev);
+              },
+              onMercyCleared: () => {
+                hideMercyWarningPopup();
+                broadcastSse("mercy-cleared", { ok: true });
+              },
+            }
+          );
 
           broadcastSse("launch-stage", {
             stage: "in_match",

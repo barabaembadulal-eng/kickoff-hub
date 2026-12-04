@@ -1,7 +1,12 @@
 import { create } from "zustand";
 import { toast } from "sonner";
 import { desktopApi, getDaemonBaseUrl, type DaemonStatusResponse } from "../lib/api";
-import { computeMatchLineup } from "../lib/catalog";
+import {
+  RANDOM_ALL_ARENA_KEY,
+  applyMatchConfigPatch,
+  computeMatchLineup,
+  pickNextArena,
+} from "../lib/catalog";
 import {
   DEFAULT_BLUE_CAR,
   DEFAULT_CAR_LOADOUT,
@@ -164,6 +169,8 @@ interface HubStore {
   selectedDifficulty: DifficultyTier;
   selectedHardSubTier: HardSubTier;
   selectedArena: string;
+  recentArenas: string[];
+  lastSavedConfigAt: number | null;
   selectedTransport: TransportMode;
   selectedPreferredBot: string;
   fillTeammateBots: boolean;
@@ -393,7 +400,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
   rocketHostServers: [],
   selectedRocketHostServer: "",
   setSelectedRocketHostServer: (addr) => {
-    set({ selectedRocketHostServer: addr, customBlueBots: [], customOrangeBots: [] });
+    saveLocalPref("selectedRocketHostServer", addr);
+    set({ selectedRocketHostServer: addr });
     desktopApi
       .getRocketHostBots(addr)
       .then((res) => set({ rocketHostBots: res.bots }))
@@ -453,22 +461,32 @@ export const useHubStore = create<HubStore>((set, get) => ({
   incomingInvite: null,
   dismissInvite: () => set({ incomingInvite: null }),
 
-  soloTeam: "blue",
-  setSoloTeam: (soloTeam) => set({ soloTeam }),
-  selectedMode: "3v3",
-  selectedDifficulty: "medium",
-  selectedHardSubTier: "ssl",
-  selectedArena: "Stadium_P",
+  soloTeam: loadLocalPref<TeamSlot>("soloTeam", "blue"),
+  setSoloTeam: (soloTeam) => {
+    saveLocalPref("soloTeam", soloTeam);
+    set({ soloTeam, lastSavedConfigAt: Date.now() });
+  },
+  selectedMode: loadLocalPref<GameMode>("selectedMode", "3v3"),
+  selectedDifficulty: loadLocalPref<DifficultyTier>("selectedDifficulty", "medium"),
+  selectedHardSubTier: loadLocalPref<HardSubTier>("selectedHardSubTier", "ssl"),
+  selectedArena: loadLocalPref<string>("selectedArena", RANDOM_ALL_ARENA_KEY),
+  recentArenas: loadLocalPref<string[]>("recentArenas", []),
+  lastSavedConfigAt: null,
   selectedTransport: "p2p",
-  selectedPreferredBot: "",
-  fillTeammateBots: true,
-  customBlueBots: [],
-  customOrangeBots: [],
-  kickoffSlots: {},
+  selectedPreferredBot: loadLocalPref<string>("selectedPreferredBot", ""),
+  fillTeammateBots: loadLocalPref<boolean>("fillTeammateBots", true),
+  customBlueBots: loadLocalPref<string[]>("customBlueBots", []),
+  customOrangeBots: loadLocalPref<string[]>("customOrangeBots", []),
+  kickoffSlots: loadLocalPref<Record<string, KickoffPadId>>("kickoffSlots", {}),
   setKickoffSlot: (entityKey, padId) => {
-    set((s) => ({
-      kickoffSlots: { ...s.kickoffSlots, [entityKey]: padId },
-    }));
+    set((s) => {
+      const nextSlots = { ...s.kickoffSlots, [entityKey]: padId };
+      saveLocalPref("kickoffSlots", nextSlots);
+      return {
+        kickoffSlots: nextSlots,
+        lastSavedConfigAt: Date.now(),
+      };
+    });
     const next = get();
     if (
       next.squad &&
@@ -494,48 +512,40 @@ export const useHubStore = create<HubStore>((set, get) => ({
       );
     }
   },
-  matchMutators: {
+  matchMutators: loadLocalPref<MatchMutators>("matchMutators", {
     matchLength: "FiveMinutes",
     boostAmount: "NormalBoost",
     gameSpeed: "Default",
     maxScore: "Unlimited",
     skipReplays: false,
-  },
+  }),
   setMatchConfig: (patch) => {
     set((s) => {
-      const nextMode = patch.mode ?? s.selectedMode;
-      const { orangeSize: nextOrangeSize } = parseModeSizes(nextMode);
-      const nextPreferredBot =
-        patch.preferredBot !== undefined
-          ? patch.preferredBot
-          : patch.difficulty || patch.hardSubTier || patch.transport
-            ? ""
-            : s.selectedPreferredBot;
-
-      let nextCustomOrange =
-        patch.customOrangeBots ??
-        (patch.difficulty || patch.hardSubTier || patch.mode || patch.transport ? [] : s.customOrangeBots);
-
-      if (patch.preferredBot !== undefined) {
-        nextCustomOrange = patch.preferredBot
-          ? Array.from({ length: nextOrangeSize }, () => patch.preferredBot!)
-          : [];
-      } else if (patch.mode && nextPreferredBot && !patch.customOrangeBots) {
-        nextCustomOrange = Array.from({ length: nextOrangeSize }, () => nextPreferredBot);
-      }
-
+      const merged = applyMatchConfigPatch(
+        {
+          selectedMode: s.selectedMode,
+          selectedDifficulty: s.selectedDifficulty,
+          selectedHardSubTier: s.selectedHardSubTier,
+          selectedArena: s.selectedArena,
+          selectedTransport: s.selectedTransport,
+          selectedPreferredBot: s.selectedPreferredBot,
+          fillTeammateBots: s.fillTeammateBots,
+          customBlueBots: s.customBlueBots,
+          customOrangeBots: s.customOrangeBots,
+        },
+        patch
+      );
+      saveLocalPref("selectedMode", merged.selectedMode);
+      saveLocalPref("selectedDifficulty", merged.selectedDifficulty);
+      saveLocalPref("selectedHardSubTier", merged.selectedHardSubTier);
+      saveLocalPref("selectedArena", merged.selectedArena);
+      saveLocalPref("selectedPreferredBot", merged.selectedPreferredBot);
+      saveLocalPref("fillTeammateBots", merged.fillTeammateBots);
+      saveLocalPref("customBlueBots", merged.customBlueBots);
+      saveLocalPref("customOrangeBots", merged.customOrangeBots);
       return {
-        selectedMode: nextMode,
-        selectedDifficulty: patch.difficulty ?? s.selectedDifficulty,
-        selectedHardSubTier: patch.hardSubTier ?? s.selectedHardSubTier,
-        selectedArena: patch.arena ?? s.selectedArena,
-        selectedTransport: patch.transport ?? s.selectedTransport,
-        selectedPreferredBot: nextPreferredBot,
-        fillTeammateBots: patch.fillTeammateBots ?? s.fillTeammateBots,
-        customBlueBots:
-          patch.customBlueBots ??
-          (patch.difficulty || patch.hardSubTier || patch.mode || patch.transport ? [] : s.customBlueBots),
-        customOrangeBots: nextCustomOrange,
+        ...merged,
+        lastSavedConfigAt: Date.now(),
       };
     });
     const next = get();
@@ -564,7 +574,11 @@ export const useHubStore = create<HubStore>((set, get) => ({
     }
   },
   setMatchMutators: (patch) => {
-    set((s) => ({ matchMutators: { ...s.matchMutators, ...patch } }));
+    set((s) => {
+      const nextMutators = { ...s.matchMutators, ...patch };
+      saveLocalPref("matchMutators", nextMutators);
+      return { matchMutators: nextMutators, lastSavedConfigAt: Date.now() };
+    });
     const next = get();
     if (
       next.squad &&
@@ -842,11 +856,17 @@ export const useHubStore = create<HubStore>((set, get) => ({
             liveBotMmrs[row.userId] =
               mode === "1v1" ? row.mmr1v1 : mode === "2v2" ? row.mmr2v2 : row.mmr3v3;
           }
+          const resolvedArena = pickNextArena(st.selectedArena, st.recentArenas);
+          saveLocalPref("recentArenas", resolvedArena.nextRecent);
+          set({
+            recentArenas: resolvedArena.nextRecent,
+            launchMessage: `Match found (${targetMmr} MMR) — launching ${resolvedArena.name}...`,
+          });
           const result = await desktopApi.launchQueuedMatch({
             platform: st.selectedPlatform,
             playlist,
             mode,
-            mapUpk: st.selectedArena,
+            mapUpk: resolvedArena.upk,
             playerMmr: targetMmr,
             liveBotMmrs,
             botPlaystyles: st.botPlaystyles,
@@ -955,11 +975,14 @@ export const useHubStore = create<HubStore>((set, get) => ({
     });
 
     try {
+      const resolvedArena = pickNextArena(s.selectedArena, s.recentArenas);
+      saveLocalPref("recentArenas", resolvedArena.nextRecent);
+      set({ recentArenas: resolvedArena.nextRecent });
       const result = await desktopApi.launchQueuedMatch({
         platform: s.selectedPlatform,
         playlist: "tournament",
         mode: tournament.mode,
-        mapUpk: s.selectedArena,
+        mapUpk: resolvedArena.upk,
         playerMmr: targetMmr,
         isSquad: isRealVsReal || allHumanPeers.length > 0,
         squadBlueHumans: inTeamA ? Math.min(teamSize, myTeamObj?.memberIds.length || 1) : Math.min(teamSize, match.teamA?.memberIds.length || 0),
@@ -1735,10 +1758,14 @@ export const useHubStore = create<HubStore>((set, get) => ({
       const orderedBlueBots = sortBotsByKickoff(lineup.blueBots, "blue");
       const orderedOrangeBots = sortBotsByKickoff(lineup.orangeBots, "orange");
 
+      const resolvedArena = pickNextArena(s.selectedArena, s.recentArenas);
+      saveLocalPref("recentArenas", resolvedArena.nextRecent);
+      set({ recentArenas: resolvedArena.nextRecent });
+
       const result = await desktopApi.launchMatch({
         platform: s.selectedPlatform,
         transport: "p2p",
-        mapUpk: s.selectedArena,
+        mapUpk: resolvedArena.upk,
         mode: s.selectedMode,
         difficulty: s.selectedDifficulty,
         hardSubTier: s.selectedHardSubTier,
@@ -1817,10 +1844,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
     });
 
     try {
+      const resolvedArena = pickNextArena(opts.arena, s.recentArenas);
+      saveLocalPref("recentArenas", resolvedArena.nextRecent);
+      set({ recentArenas: resolvedArena.nextRecent });
       const result = await desktopApi.launchMatch({
         platform: s.selectedPlatform,
         transport: "rockethost",
-        mapUpk: opts.arena,
+        mapUpk: resolvedArena.upk,
         mode: opts.mode,
         difficulty: opts.difficulty,
         hardSubTier: opts.hardSubTier,

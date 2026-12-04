@@ -176,11 +176,24 @@ export interface PlaylistCareerRecord {
   winStreak: number;
 }
 
+export interface LifetimeCareerStats {
+  totalMatches: number;
+  totalWins: number;
+  totalLosses: number;
+  totalGoals: number;
+  totalAssists: number;
+  totalSaves: number;
+  totalShots: number;
+  totalDemos: number;
+  arenasPlayed: Record<string, number>;
+}
+
 export interface CareerProfile {
   playlists: Record<PlaylistId, PlaylistCareerRecord>;
   seasonRewardTierIndex: number; // 0=Unranked, 1=Bronze..8=SSL
   seasonRewardWins: number; // 0..10 toward next tier
   tournamentWins: number;
+  lifetimeStats?: LifetimeCareerStats;
   matchHistory: MatchTelemetrySummary[];
 }
 
@@ -515,6 +528,52 @@ function createDefaultPlaylistRecord(mmr = 600): PlaylistCareerRecord {
   return { mmr, peakMmr: mmr, wins: 0, losses: 0, matchesPlayed: 0, winStreak: 0 };
 }
 
+export function createEmptyLifetimeStats(): LifetimeCareerStats {
+  return {
+    totalMatches: 0,
+    totalWins: 0,
+    totalLosses: 0,
+    totalGoals: 0,
+    totalAssists: 0,
+    totalSaves: 0,
+    totalShots: 0,
+    totalDemos: 0,
+    arenasPlayed: {},
+  };
+}
+
+function backfillLifetimeStats(
+  playlists: Record<PlaylistId, PlaylistCareerRecord>,
+  history: MatchTelemetrySummary[],
+  existing?: Partial<LifetimeCareerStats>
+): LifetimeCareerStats {
+  const plMatches = Object.values(playlists).reduce((acc, p) => acc + (p?.matchesPlayed || 0), 0);
+  const plWins = Object.values(playlists).reduce((acc, p) => acc + (p?.wins || 0), 0);
+  const plLosses = Object.values(playlists).reduce((acc, p) => acc + (p?.losses || 0), 0);
+  const histGoals = history.reduce((acc, m) => acc + (m.scoreboard?.goals || 0), 0);
+  const histAssists = history.reduce((acc, m) => acc + (m.scoreboard?.assists || 0), 0);
+  const histSaves = history.reduce((acc, m) => acc + (m.scoreboard?.saves || 0), 0);
+  const histShots = history.reduce((acc, m) => acc + (m.scoreboard?.shots || 0), 0);
+  const histDemos = history.reduce((acc, m) => acc + (m.scoreboard?.demos || 0), 0);
+  const arenasPlayed: Record<string, number> = { ...(existing?.arenasPlayed || {}) };
+  if (Object.keys(arenasPlayed).length === 0) {
+    for (const m of history) {
+      if (m.arena) arenasPlayed[m.arena] = (arenasPlayed[m.arena] || 0) + 1;
+    }
+  }
+  return {
+    totalMatches: Math.max(Number(existing?.totalMatches ?? 0), plMatches, history.length),
+    totalWins: Math.max(Number(existing?.totalWins ?? 0), plWins),
+    totalLosses: Math.max(Number(existing?.totalLosses ?? 0), plLosses),
+    totalGoals: Math.max(Number(existing?.totalGoals ?? 0), histGoals),
+    totalAssists: Math.max(Number(existing?.totalAssists ?? 0), histAssists),
+    totalSaves: Math.max(Number(existing?.totalSaves ?? 0), histSaves),
+    totalShots: Math.max(Number(existing?.totalShots ?? 0), histShots),
+    totalDemos: Math.max(Number(existing?.totalDemos ?? 0), histDemos),
+    arenasPlayed,
+  };
+}
+
 export function createDefaultCareerProfile(startingMmr = 600): CareerProfile {
   return {
     playlists: {
@@ -529,6 +588,7 @@ export function createDefaultCareerProfile(startingMmr = 600): CareerProfile {
     seasonRewardTierIndex: 0,
     seasonRewardWins: 0,
     tournamentWins: 0,
+    lifetimeStats: createEmptyLifetimeStats(),
     matchHistory: [],
   };
 }
@@ -539,12 +599,15 @@ export function loadCareerProfile(): CareerProfile {
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<CareerProfile>;
     const def = createDefaultCareerProfile(600);
+    const playlists = { ...def.playlists, ...(parsed.playlists || {}) };
+    const matchHistory = Array.isArray(parsed.matchHistory) ? parsed.matchHistory.slice(0, 250) : [];
     return {
-      playlists: { ...def.playlists, ...(parsed.playlists || {}) },
+      playlists,
       seasonRewardTierIndex: Number(parsed.seasonRewardTierIndex ?? 0),
       seasonRewardWins: Number(parsed.seasonRewardWins ?? 0),
       tournamentWins: Number(parsed.tournamentWins ?? 0),
-      matchHistory: Array.isArray(parsed.matchHistory) ? parsed.matchHistory.slice(0, 50) : [],
+      lifetimeStats: backfillLifetimeStats(playlists, matchHistory, parsed.lifetimeStats),
+      matchHistory,
     };
   } catch {
     return createDefaultCareerProfile(600);
@@ -592,7 +655,20 @@ export function recordCompletedMatchInCareer(summary: MatchTelemetrySummary): Ca
     pl.winStreak = 0;
   }
   career.playlists[summary.playlist] = pl;
-  career.matchHistory = [summary, ...career.matchHistory].slice(0, 40);
+  const life = career.lifetimeStats || backfillLifetimeStats(career.playlists, career.matchHistory);
+  life.totalMatches += 1;
+  if (summary.won) life.totalWins += 1;
+  else life.totalLosses += 1;
+  life.totalGoals += summary.scoreboard?.goals || 0;
+  life.totalAssists += summary.scoreboard?.assists || 0;
+  life.totalSaves += summary.scoreboard?.saves || 0;
+  life.totalShots += summary.scoreboard?.shots || 0;
+  life.totalDemos += summary.scoreboard?.demos || 0;
+  if (summary.arena) {
+    life.arenasPlayed[summary.arena] = (life.arenasPlayed[summary.arena] || 0) + 1;
+  }
+  career.lifetimeStats = life;
+  career.matchHistory = [summary, ...career.matchHistory].slice(0, 250);
   saveCareerProfile(career);
   return career;
 }
