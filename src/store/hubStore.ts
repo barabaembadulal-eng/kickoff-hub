@@ -3,7 +3,9 @@ import { toast } from "sonner";
 import { desktopApi, getDaemonBaseUrl, type DaemonStatusResponse } from "../lib/api";
 import { computeMatchLineup } from "../lib/catalog";
 import {
+  DEFAULT_BLUE_CAR,
   DEFAULT_CAR_LOADOUT,
+  DEFAULT_ORANGE_CAR,
   encodeBakkesLoadoutCode,
   type FullCarLoadout,
 } from "../lib/bakkesLoadout";
@@ -192,6 +194,21 @@ function getOrCreateUserId(): string {
   return fresh;
 }
 
+function loadSafeCarLoadout(): FullCarLoadout {
+  const saved = loadLocalPref<Partial<FullCarLoadout> | null>("carLoadout", null);
+  if (!saved || typeof saved !== "object") return DEFAULT_CAR_LOADOUT;
+  return {
+    sameForBothTeams: Boolean(saved.sameForBothTeams),
+    titleText: typeof saved.titleText === "string" ? saved.titleText : DEFAULT_CAR_LOADOUT.titleText,
+    titleColor: typeof saved.titleColor === "string" ? saved.titleColor : DEFAULT_CAR_LOADOUT.titleColor,
+    titleGlow: typeof saved.titleGlow === "string" ? saved.titleGlow : DEFAULT_CAR_LOADOUT.titleGlow,
+    blue: { ...DEFAULT_BLUE_CAR, ...(saved.blue || {}) },
+    orange: { ...DEFAULT_ORANGE_CAR, ...(saved.orange || {}) },
+  };
+}
+
+const INITIAL_CAR_LOADOUT = loadSafeCarLoadout();
+
 export const useHubStore = create<HubStore>((set, get) => ({
   activeTab: "match",
   setActiveTab: (activeTab) => set({ activeTab }),
@@ -204,15 +221,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
   eacModalOpen: false,
   setEacModalOpen: (eacModalOpen) => set({ eacModalOpen }),
 
-  carLoadout: loadLocalPref<FullCarLoadout>("carLoadout", DEFAULT_CAR_LOADOUT),
+  carLoadout: INITIAL_CAR_LOADOUT,
   setCarLoadout: (carLoadout) => {
     saveLocalPref("carLoadout", carLoadout);
     set({ carLoadout, lastBakkesCode: encodeBakkesLoadoutCode(carLoadout) });
   },
   applyingLoadout: false,
-  lastBakkesCode: encodeBakkesLoadoutCode(
-    loadLocalPref<FullCarLoadout>("carLoadout", DEFAULT_CAR_LOADOUT)
-  ),
+  lastBakkesCode: encodeBakkesLoadoutCode(INITIAL_CAR_LOADOUT),
   applyCarLoadout: async () => {
     const s = get();
     set({ applyingLoadout: true });

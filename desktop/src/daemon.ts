@@ -746,14 +746,29 @@ export async function startDesktopDaemon() {
         return;
       }
 
-      // Serve compiled production SPA from dist/
-      let filePath = path.join(DIST_DIR, pathname === "/" ? "index.html" : pathname);
+      // Serve compiled production SPA from dist/ (never rewrite missing /assets/* to HTML!)
+      const cleanRel = pathname.replace(/^\/+/, "");
+      let filePath = path.join(DIST_DIR, cleanRel || "index.html");
+      const isAssetPath = pathname.startsWith("/assets/");
       if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
+        if (isAssetPath) {
+          sendJson(res, 404, { error: `Asset not found: ${pathname}` });
+          return;
+        }
         filePath = path.join(DIST_DIR, "index.html");
       }
       if (fs.existsSync(filePath)) {
         const ext = path.extname(filePath).toLowerCase();
-        res.writeHead(200, { "Content-Type": MIME_TYPES[ext] || "application/octet-stream" });
+        const cacheControl =
+          ext === ".html"
+            ? "no-store, no-cache, must-revalidate"
+            : isAssetPath
+              ? "public, max-age=31536000, immutable"
+              : "no-cache";
+        res.writeHead(200, {
+          "Content-Type": MIME_TYPES[ext] || "application/octet-stream",
+          "Cache-Control": cacheControl,
+        });
         fs.createReadStream(filePath).pipe(res);
         return;
       }

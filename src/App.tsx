@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect } from "react";
+import { useEffect } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Toaster } from "sonner";
 import { TopBroadcastBar } from "./components/TopBroadcastBar";
@@ -7,13 +7,11 @@ import { FriendsDrawer } from "./components/FriendsDrawer";
 import { SetupModal } from "./components/SetupModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { EacBlockModal } from "./components/EacBlockModal";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MatchArenaView } from "./views/MatchArenaView";
+import { GarageView } from "./views/GarageView";
 import { useHubStore } from "./store/hubStore";
 import { useGamepadAndShortcuts } from "./hooks/useGamepad";
-
-const GarageView = lazy(() =>
-  import("./views/GarageView").then((m) => ({ default: m.GarageView }))
-);
 
 export function App() {
   const activeTab = useHubStore((s) => s.activeTab);
@@ -52,17 +50,13 @@ export function App() {
             className="h-full w-full"
           >
             {activeTab === "match" ? (
-              <MatchArenaView />
+              <ErrorBoundary fallbackTitle="MATCH ARENA RECOVERED">
+                <MatchArenaView />
+              </ErrorBoundary>
             ) : (
-              <Suspense
-                fallback={
-                  <div className="h-full w-full flex items-center justify-center text-xs font-fc tracking-widest text-slate-500">
-                    LOADING 3D STUDIO...
-                  </div>
-                }
-              >
+              <ErrorBoundary fallbackTitle="GARAGE STUDIO RECOVERED">
                 <GarageView />
-              </Suspense>
+              </ErrorBoundary>
             )}
           </motion.div>
         </AnimatePresence>

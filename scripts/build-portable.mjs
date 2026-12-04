@@ -47,6 +47,9 @@ set "DAEMON_JS=%~dp0app\\daemon.cjs"
 set "KICKOFF_DIST_DIR=%~dp0app\\dist"
 set "KICKOFF_APP_PORT=43120"
 
+:: Cleanly stop any stale Kickoff Hub daemon before starting this build
+powershell -NoProfile -WindowStyle Hidden -Command "try{Invoke-WebRequest -UseBasicParsing -Method POST http://127.0.0.1:43120/api/shutdown -TimeoutSec 1 | Out-Null; Start-Sleep -Milliseconds 350}catch{}"
+
 :: Start signed OpenJS Node.js backend hidden (no extra console window)
 powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -FilePath $env:NODE_BIN -ArgumentList ('\\"' + $env:DAEMON_JS + '\\"')"
 
