@@ -6,4 +6,6 @@ contextBridge.exposeInMainWorld("kickoffNative", {
   isFullscreen: () => ipcRenderer.invoke("kickoff:is-fullscreen"),
   minimize: () => ipcRenderer.invoke("kickoff:minimize"),
   exitApp: () => ipcRenderer.invoke("kickoff:exit"),
+  triggerInGameForfeit: () => ipcRenderer.invoke("kickoff:hud-forfeit"),
+  closePauseOverlay: () => ipcRenderer.invoke("kickoff:hud-close-pause"),
 });

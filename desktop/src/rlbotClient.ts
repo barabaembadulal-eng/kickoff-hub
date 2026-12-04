@@ -636,22 +636,58 @@ export interface GeneratedMatchTomlInput {
   customCars?: TomlCarSpec[];
   includeLocalHumanBlue?: boolean;
   matchLength?: "FiveMinutes" | "TenMinutes" | "TwentyMinutes" | "Unlimited";
-  boostAmount?: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge";
+  maxScore?: "Unlimited" | "OneGoal" | "ThreeGoals" | "FiveGoals" | "SevenGoals" | "TenGoals" | "TwentyGoals";
+  overtime?: "Unlimited" | "FiveMaxFirstScore" | "FiveMaxRandomTeam";
+  boostAmount?: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge" | "NoBoost";
+  boostStrength?: "One" | "OneAndAHalf" | "Two" | "Five" | "Ten";
   gameSpeed?: "Default" | "SloMo" | "TimeWarp";
-  maxScore?: "Unlimited" | "ThreeGoals" | "FiveGoals" | "TenGoals";
+  ballMaxSpeed?: "Default" | "Slow" | "Fast" | "SuperFast";
+  ballType?: "Default" | "Cube" | "Puck" | "Basketball" | "Beachball";
+  ballWeight?: "Default" | "Light" | "Heavy" | "SuperLight" | "CurveBall";
+  ballSize?: "Default" | "Small" | "Medium" | "Large" | "Gigantic";
+  ballBounciness?: "Default" | "Low" | "High" | "SuperHigh";
+  gravity?: "Default" | "Low" | "High" | "SuperHigh" | "Reverse";
+  demolish?: "Default" | "Disabled" | "FriendlyFire" | "OnContact" | "OnContactFF";
+  respawnTime?: "ThreeSeconds" | "TwoSeconds" | "OneSecond" | "DisableGoalReset";
+  rumble?: "Off" | "DefaultRumble" | "Slow" | "Civilized" | "DestructionDerby" | "SpringLoaded" | "SpikesOnly" | "SpikeRush";
+  multiBall?: "One" | "Two" | "Four" | "Six";
+  jump?: "Default" | "Two" | "Three" | "Unlimited" | "NoJumps";
+  inputRestriction?: "Default" | "Backwards";
   skipReplays?: boolean;
   launcher?: RlbotLauncherName;
   launcherArg?: "" | "heroic" | "legendary";
 }
 
 /**
- * Generates an RLBot v5.0.1-validated match TOML (verified against RLBot/core ConfigParser.cs & ConfigValidator.cs).
+ * Generates an RLBot v5.0.1-validated match TOML (verified against https://rlbot.org/schemas/match.json).
  * When launcher is "Steam" | "Epic" | "Custom", RLBotServer.exe itself launches Rocket League in No-EAC -rlbot mode!
  */
 export function buildMatchToml(input: GeneratedMatchTomlInput): string {
   const esc = (p: string) => p.replace(/\\/g, "/");
   const escStr = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
   const launcher = input.launcher ?? "NoLaunch";
+  const mutatorLines: string[] = [
+    "[mutators]",
+    `match_length = "${input.matchLength ?? "FiveMinutes"}"`,
+    `max_score = "${input.maxScore ?? "Unlimited"}"`,
+    `boost_amount = "${input.boostAmount ?? "NormalBoost"}"`,
+    `game_speed = "${input.gameSpeed ?? "Default"}"`,
+  ];
+  if (input.overtime && input.overtime !== "Unlimited") mutatorLines.push(`overtime = "${input.overtime}"`);
+  if (input.boostStrength && input.boostStrength !== "One") mutatorLines.push(`boost_strength = "${input.boostStrength}"`);
+  if (input.ballMaxSpeed && input.ballMaxSpeed !== "Default") mutatorLines.push(`ball_max_speed = "${input.ballMaxSpeed}"`);
+  if (input.ballType && input.ballType !== "Default") mutatorLines.push(`ball_type = "${input.ballType}"`);
+  if (input.ballWeight && input.ballWeight !== "Default") mutatorLines.push(`ball_weight = "${input.ballWeight}"`);
+  if (input.ballSize && input.ballSize !== "Default") mutatorLines.push(`ball_size = "${input.ballSize}"`);
+  if (input.ballBounciness && input.ballBounciness !== "Default") mutatorLines.push(`ball_bounciness = "${input.ballBounciness}"`);
+  if (input.gravity && input.gravity !== "Default") mutatorLines.push(`gravity = "${input.gravity}"`);
+  if (input.demolish && input.demolish !== "Default") mutatorLines.push(`demolish = "${input.demolish}"`);
+  if (input.respawnTime && input.respawnTime !== "ThreeSeconds") mutatorLines.push(`respawn_time = "${input.respawnTime}"`);
+  if (input.rumble && input.rumble !== "Off") mutatorLines.push(`rumble = "${input.rumble}"`);
+  if (input.multiBall && input.multiBall !== "One") mutatorLines.push(`multi_ball = "${input.multiBall}"`);
+  if (input.jump && input.jump !== "Default") mutatorLines.push(`jump = "${input.jump}"`);
+  if (input.inputRestriction && input.inputRestriction !== "Default") mutatorLines.push(`input_restriction = "${input.inputRestriction}"`);
+
   const lines: string[] = [
     "[rlbot]",
     `launcher = "${launcher}"`,
@@ -667,11 +703,7 @@ export function buildMatchToml(input: GeneratedMatchTomlInput): string {
     "enable_state_setting = true",
     'enable_rendering = "OnByDefault"',
     "",
-    "[mutators]",
-    `match_length = "${input.matchLength ?? "FiveMinutes"}"`,
-    `boost_amount = "${input.boostAmount ?? "NormalBoost"}"`,
-    `game_speed = "${input.gameSpeed ?? "Default"}"`,
-    `max_score = "${input.maxScore ?? "Unlimited"}"`,
+    ...mutatorLines,
     "",
   ];
 

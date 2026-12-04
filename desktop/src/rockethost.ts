@@ -25,9 +25,23 @@ export interface RocketHostBot {
 
 export interface MatchMutatorOptions {
   matchLength?: "FiveMinutes" | "TenMinutes" | "TwentyMinutes" | "Unlimited";
-  boostAmount?: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge";
+  maxScore?: "Unlimited" | "OneGoal" | "ThreeGoals" | "FiveGoals" | "SevenGoals" | "TenGoals" | "TwentyGoals";
+  overtime?: "Unlimited" | "FiveMaxFirstScore" | "FiveMaxRandomTeam";
+  boostAmount?: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge" | "NoBoost";
+  boostStrength?: "One" | "OneAndAHalf" | "Two" | "Five" | "Ten";
   gameSpeed?: "Default" | "SloMo" | "TimeWarp";
-  maxScore?: "Unlimited" | "ThreeGoals" | "FiveGoals" | "TenGoals";
+  ballMaxSpeed?: "Default" | "Slow" | "Fast" | "SuperFast";
+  ballType?: "Default" | "Cube" | "Puck" | "Basketball" | "Beachball";
+  ballWeight?: "Default" | "Light" | "Heavy" | "SuperLight" | "CurveBall";
+  ballSize?: "Default" | "Small" | "Medium" | "Large" | "Gigantic";
+  ballBounciness?: "Default" | "Low" | "High" | "SuperHigh";
+  gravity?: "Default" | "Low" | "High" | "SuperHigh" | "Reverse";
+  demolish?: "Default" | "Disabled" | "FriendlyFire" | "OnContact" | "OnContactFF";
+  respawnTime?: "ThreeSeconds" | "TwoSeconds" | "OneSecond" | "DisableGoalReset";
+  rumble?: "Off" | "DefaultRumble" | "Slow" | "Civilized" | "DestructionDerby" | "SpringLoaded" | "SpikesOnly" | "SpikeRush";
+  multiBall?: "One" | "Two" | "Four" | "Six";
+  jump?: "Default" | "Two" | "Three" | "Unlimited" | "NoJumps";
+  inputRestriction?: "Default" | "Backwards";
   skipReplays?: boolean;
 }
 
@@ -390,16 +404,58 @@ export function buildRocketHostMutatorTags(mutators?: MatchMutatorOptions): stri
   else if (mutators.matchLength === "TwentyMinutes") tags.push("20Minutes");
   else if (mutators.matchLength === "Unlimited") tags.push("UnlimitedTime");
 
+  if (mutators.maxScore === "OneGoal") tags.push("Max1");
+  else if (mutators.maxScore === "ThreeGoals") tags.push("Max3");
+  else if (mutators.maxScore === "FiveGoals") tags.push("Max5");
+  else if (mutators.maxScore === "SevenGoals") tags.push("Max7");
+  else if (mutators.maxScore === "TenGoals") tags.push("Max10");
+  else if (mutators.maxScore === "TwentyGoals") tags.push("Max20");
+
   if (mutators.boostAmount === "UnlimitedBoost") tags.push("UnlimitedBooster");
   else if (mutators.boostAmount === "SlowRecharge") tags.push("SlowRecharge");
   else if (mutators.boostAmount === "RapidRecharge") tags.push("RapidRecharge");
+  else if (mutators.boostAmount === "NoBoost") tags.push("NoBooster");
+
+  if (mutators.boostStrength === "OneAndAHalf") tags.push("BoostMultiplier1_5x");
+  else if (mutators.boostStrength === "Two") tags.push("BoostMultiplier2x");
+  else if (mutators.boostStrength === "Ten") tags.push("BoostMultiplier10x");
 
   if (mutators.gameSpeed === "SloMo") tags.push("SloMoGameSpeed");
   else if (mutators.gameSpeed === "TimeWarp") tags.push("TimeWarpGameSpeed");
 
-  if (mutators.maxScore === "ThreeGoals") tags.push("Max3");
-  else if (mutators.maxScore === "FiveGoals") tags.push("Max5");
-  else if (mutators.maxScore === "TenGoals") tags.push("Max10");
+  if (mutators.gravity === "Low") tags.push("LowGravity");
+  else if (mutators.gravity === "High") tags.push("HighGravity");
+  else if (mutators.gravity === "SuperHigh") tags.push("SuperGravity");
+
+  if (mutators.ballSize === "Small") tags.push("SmallBall");
+  else if (mutators.ballSize === "Large") tags.push("BigBall");
+  else if (mutators.ballSize === "Gigantic") tags.push("GiantBall");
+
+  if (mutators.ballBounciness === "Low") tags.push("LowBounciness");
+  else if (mutators.ballBounciness === "High") tags.push("HighBounciness");
+  else if (mutators.ballBounciness === "SuperHigh") tags.push("SuperBounciness");
+
+  if (mutators.ballWeight === "Light") tags.push("LightBall");
+  else if (mutators.ballWeight === "Heavy") tags.push("HeavyBall");
+  else if (mutators.ballWeight === "SuperLight") tags.push("SuperLightBall");
+
+  if (mutators.ballType === "Cube") tags.push("BallType_Cube");
+  else if (mutators.ballType === "Puck") tags.push("BallType_Puck");
+  else if (mutators.ballType === "Basketball") tags.push("BallType_Basketball");
+
+  if (mutators.demolish === "Disabled") tags.push("DemolishDisabled");
+  else if (mutators.demolish === "FriendlyFire") tags.push("FriendlyFire");
+  else if (mutators.demolish === "OnContact") tags.push("DemolishAll");
+  else if (mutators.demolish === "OnContactFF") tags.push("DemolishAllFF");
+
+  if (mutators.respawnTime === "TwoSeconds") tags.push("TwoSecondsRespawn");
+  else if (mutators.respawnTime === "OneSecond") tags.push("OneSecondsRespawn");
+  else if (mutators.respawnTime === "DisableGoalReset") tags.push("DisableGoalReset");
+
+  if (mutators.rumble === "DefaultRumble") tags.push("ItemsMode");
+  else if (mutators.rumble === "Slow") tags.push("ItemsModeSlow");
+  else if (mutators.rumble === "SpringLoaded") tags.push("ItemsModeSpringLoaded");
+  else if (mutators.rumble === "SpikesOnly") tags.push("ItemsModeSpikesOnly");
 
   return tags;
 }

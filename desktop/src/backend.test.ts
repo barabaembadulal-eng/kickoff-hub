@@ -35,11 +35,6 @@ import {
   HostUdpTunnel,
 } from "./p2pTunnel.ts";
 import {
-  decodeBakkesLoadoutCode,
-  DEFAULT_CAR_LOADOUT,
-  encodeBakkesLoadoutCode,
-} from "../../src/lib/bakkesLoadout.ts";
-import {
   ARENA_PRESETS,
   RANDOM_ALL_ARENA_KEY,
   applyMatchConfigPatch,
@@ -56,7 +51,9 @@ import {
   getHumanConsistencyForMmr,
   getRankDivisions,
   getRankFromMmr,
+  getSupportedBotPlaystyles,
   PERSISTENT_BOT_ROSTER,
+  pickAdaptiveBotStyle,
   resolvePermanentBotIdentity,
   selectMmrMatchedBots,
 } from "../../src/lib/mmrEngine.ts";
@@ -349,22 +346,91 @@ test("Private match password & mutator flags apply to LAN host & RocketHost", ()
   assert.ok(tags.includes("Max5"));
 });
 
-test("BakkesMod v4 loadout encoder decodes official C++ vector and round-trips custom Fennec + Alpha Boost", () => {
-  const official = decodeBakkesLoadoutCode("hAMwB1wABMItCGEWAAA=");
-  assert.equal(official.version, 4);
-  assert.equal(official.crcValid, true);
-  assert.equal(official.blueItems[0]?.productId, 23); // Octane
-  assert.equal(official.blueItems[2]?.productId, 358); // Goldstone
+test("v1.9.0 Adaptive bot style strictly gates styles to bot capabilities & player stats", () => {
+  // Low-MMR Bronze/Silver bot -> strictly Balanced only (cannot do Mechanical/Pass-First!)
+  const bronzeStyles = getSupportedBotPlaystyles({ botMmr: 380, botEngine: "Element", mode: "1v1" });
+  assert.deepEqual(bronzeStyles, ["Balanced"]);
 
-  const code = encodeBakkesLoadoutCode(DEFAULT_CAR_LOADOUT);
-  const decoded = decodeBakkesLoadoutCode(code);
-  assert.equal(decoded.version, 4);
-  assert.equal(decoded.crcValid, true);
-  assert.equal(decoded.blueItems.find((i) => i.slot === 0)?.productId, 4284); // Fennec
-  assert.equal(decoded.blueItems.find((i) => i.slot === 0)?.paintId, 12); // Titanium White
-  assert.equal(decoded.blueItems.find((i) => i.slot === 3)?.productId, 32); // Gold Rush Alpha Boost
-  assert.equal(decoded.bluePrimaryHex, "#1D4ED8");
-  assert.equal(decoded.orangePrimaryHex, "#EA580C");
+  // Gold/Diamond 1v1 bot -> no Mechanical Carry and no Passing Playmaker in 1v1
+  const dia1s = getSupportedBotPlaystyles({ botMmr: 950, botEngine: "Element", mode: "1v1" });
+  assert.ok(!dia1s.includes("Mechanical Carry"));
+  assert.ok(!dia1s.includes("Passing Playmaker"));
+
+  // SSL Chronos in 2v2 -> supports Mechanical Carry and Passing Playmaker
+  const ssl2s = getSupportedBotPlaystyles({ botMmr: 1950, botEngine: "ChronosV2.1", mode: "2v2" });
+  assert.ok(ssl2s.includes("Mechanical Carry"));
+  assert.ok(ssl2s.includes("Passing Playmaker"));
+
+  // Adaptive picker returns a valid supported style weighted by real player stats
+  for (let i = 0; i < 10; i++) {
+    const picked = pickAdaptiveBotStyle({
+      botMmr: 1950,
+      botEngine: "ChronosV2.1",
+      mode: "2v2",
+      playerStats: {
+        matchesPlayed: 12,
+        winRatePct: 75,
+        avgGoalsPerMatch: 4.5,
+        avgSavesPerMatch: 2.5,
+        avgSpeedUu: 1550,
+        zeroBoostPct: 18,
+      },
+      rng: () => i / 10,
+    });
+    assert.ok(ssl2s.includes(picked));
+  }
+});
+
+test("v1.9.0 Full official RLBot v5 TOML mutators and RocketHost UE3 mutator tags emit accurately", () => {
+  const toml = buildMatchToml({
+    mapUpk: "Stadium_P",
+    existingMatchBehavior: "Restart",
+    blueBotConfigPaths: [],
+    orangeBotConfigPaths: [],
+    matchLength: "TenMinutes",
+    maxScore: "FiveGoals",
+    boostAmount: "UnlimitedBoost",
+    boostStrength: "Two",
+    gameSpeed: "SloMo",
+    gravity: "Low",
+    ballSize: "Large",
+    ballType: "Cube",
+    ballBounciness: "High",
+    demolish: "OnContact",
+    respawnTime: "OneSecond",
+    rumble: "SpikesOnly",
+    multiBall: "Two",
+    jump: "Unlimited",
+    inputRestriction: "Backwards",
+    skipReplays: true,
+  });
+  assert.ok(toml.includes('boost_strength = "Two"'));
+  assert.ok(toml.includes('gravity = "Low"'));
+  assert.ok(toml.includes('ball_size = "Large"'));
+  assert.ok(toml.includes('ball_type = "Cube"'));
+  assert.ok(toml.includes('demolish = "OnContact"'));
+  assert.ok(toml.includes('rumble = "SpikesOnly"'));
+  assert.ok(toml.includes('multi_ball = "Two"'));
+  assert.ok(toml.includes('jump = "Unlimited"'));
+  assert.ok(toml.includes('input_restriction = "Backwards"'));
+
+  const tags = buildRocketHostMutatorTags({
+    matchLength: "TenMinutes",
+    maxScore: "FiveGoals",
+    boostAmount: "UnlimitedBoost",
+    boostStrength: "Two",
+    gravity: "Low",
+    ballSize: "Large",
+    ballType: "Cube",
+    demolish: "OnContact",
+    rumble: "SpikesOnly",
+  });
+  assert.ok(tags.includes("BoostMultiplier2x"));
+  assert.ok(tags.includes("LowGravity"));
+  assert.ok(tags.includes("BigBall"));
+  assert.ok(tags.includes("BallType_Cube"));
+  assert.ok(tags.includes("DemolishAll"));
+  assert.ok(tags.includes("ItemsModeSpikesOnly"));
 });
 
 test("Custom asymmetric matchups (1v4, 3v2, 2v4) compute exact human, bot, and spectator lineups", () => {

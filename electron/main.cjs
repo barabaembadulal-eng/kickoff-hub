@@ -47,12 +47,10 @@ let mercyOverlayWindow = null;
 let mercyHideTimer = null;
 let inGameHudWindow = null;
 let inGameHudReady = false;
-let inGameHudVisible = true;
+let inGamePauseMenuWindow = null;
+let inGamePauseMenuReady = false;
+let manualPauseMenuOpen = false;
 let latestHudPayload = null;
-let forfeitConfirmArmed = false;
-let forfeitConfirmTimer = null;
-let forfeitBannerMsg = "";
-let forfeitBannerTimer = null;
 let inGameHotkeysRegistered = false;
 let invokeInGameForfeitFn = null;
 let daemonHandle = null;
@@ -60,35 +58,13 @@ let isShuttingDown = false;
 let wasFullscreenBeforeMinimize = true;
 
 function pushHudStateToWindow() {
-  if (!inGameHudWindow || inGameHudWindow.isDestroyed() || !inGameHudReady || !latestHudPayload) return;
-  const state = {
-    ...latestHudPayload,
-    hidden: !inGameHudVisible,
-    confirmArmed: forfeitConfirmArmed,
-    bannerMsg: forfeitBannerMsg,
-  };
-  inGameHudWindow.webContents
-    .executeJavaScript(`window.__updateKickoffHud && window.__updateKickoffHud(${JSON.stringify(state)})`)
-    .catch(() => {});
-}
-
-function clearForfeitConfirm() {
-  forfeitConfirmArmed = false;
-  if (forfeitConfirmTimer) {
-    clearTimeout(forfeitConfirmTimer);
-    forfeitConfirmTimer = null;
+  if (!latestHudPayload) return;
+  if (inGameHudWindow && !inGameHudWindow.isDestroyed() && inGameHudReady) {
+    inGameHudWindow.webContents
+      .executeJavaScript(`window.__updateKickoffScorebug && window.__updateKickoffScorebug(${JSON.stringify(latestHudPayload)})`)
+      .catch(() => {});
   }
-}
-
-function flashHudBanner(msg, ms = 3200) {
-  forfeitBannerMsg = msg;
-  if (forfeitBannerTimer) clearTimeout(forfeitBannerTimer);
-  forfeitBannerTimer = setTimeout(() => {
-    forfeitBannerMsg = "";
-    forfeitBannerTimer = null;
-    pushHudStateToWindow();
-  }, ms);
-  pushHudStateToWindow();
+  syncPauseMenuOverlay();
 }
 
 function unregisterInGameHotkeys() {
@@ -96,8 +72,6 @@ function unregisterInGameHotkeys() {
   inGameHotkeysRegistered = false;
   try {
     globalShortcut.unregister("F8");
-    globalShortcut.unregister("F9");
-    globalShortcut.unregister("F10");
   } catch {
     // ignore
   }
@@ -107,69 +81,264 @@ function registerInGameHotkeys() {
   if (inGameHotkeysRegistered) return;
   inGameHotkeysRegistered = true;
   try {
+    // F8 fallback opens/closes the Pause Forfeit Menu in LAN matches where the host server doesn't freeze
     globalShortcut.register("F8", () => {
-      inGameHudVisible = !inGameHudVisible;
-      if (inGameHudWindow && !inGameHudWindow.isDestroyed()) {
-        if (inGameHudVisible) inGameHudWindow.showInactive();
-        else inGameHudWindow.hide();
-      }
-      pushHudStateToWindow();
-    });
-
-    globalShortcut.register("F9", () => {
       if (!latestHudPayload) return;
-      if (!inGameHudVisible && inGameHudWindow && !inGameHudWindow.isDestroyed()) {
-        inGameHudVisible = true;
-        inGameHudWindow.showInactive();
-      }
-      if (!latestHudPayload.forfeitUnlocked) {
-        const sec = Math.max(1, Number(latestHudPayload.forfeitUnlockInSec) || 0);
-        const m = Math.floor(sec / 60);
-        const s = String(sec % 60).padStart(2, "0");
-        const label = latestHudPayload.matchFormat === "short" ? "HALF-TIME" : "2:30 HALF-TIME";
-        flashHudBanner(`FORFEIT LOCKED · UNLOCKS AT ${label} (${m}:${s})`, 3200);
-        return;
-      }
-      if (!forfeitConfirmArmed) {
-        forfeitConfirmArmed = true;
-        forfeitBannerMsg = "";
-        if (forfeitConfirmTimer) clearTimeout(forfeitConfirmTimer);
-        forfeitConfirmTimer = setTimeout(() => {
-          clearForfeitConfirm();
-          pushHudStateToWindow();
-        }, 6500);
-        pushHudStateToWindow();
-        return;
-      }
-      // Confirmed on 2nd F9 press!
-      clearForfeitConfirm();
-      flashHudBanner("FORFEITING MATCH · RETURNING TO HUB...", 2500);
-      if (typeof invokeInGameForfeitFn === "function") {
-        invokeInGameForfeitFn().catch(() => {});
-      }
-    });
-
-    globalShortcut.register("F10", () => {
-      if (!forfeitConfirmArmed) return;
-      clearForfeitConfirm();
-      flashHudBanner("FORFEIT CANCELLED", 1800);
+      manualPauseMenuOpen = !manualPauseMenuOpen;
+      syncPauseMenuOverlay();
     });
   } catch {
     // ignore shortcut registration conflicts
   }
 }
 
+function destroyPauseMenuOverlay() {
+  manualPauseMenuOpen = false;
+  inGamePauseMenuReady = false;
+  if (inGamePauseMenuWindow && !inGamePauseMenuWindow.isDestroyed()) {
+    try {
+      inGamePauseMenuWindow.destroy();
+    } catch {
+      // ignore
+    }
+  }
+  inGamePauseMenuWindow = null;
+}
+
+function ensurePauseMenuWindow() {
+  if (inGamePauseMenuWindow && !inGamePauseMenuWindow.isDestroyed()) return inGamePauseMenuWindow;
+  try {
+    const display = screen.getPrimaryDisplay();
+    const width = 340;
+    const height = 276;
+    const x = Math.round(display.bounds.x + display.bounds.width - width - 38);
+    const y = Math.round(display.bounds.y + (display.bounds.height - height) / 2);
+
+    const win = new BrowserWindow({
+      width,
+      height,
+      x,
+      y,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      focusable: true,
+      skipTaskbar: true,
+      resizable: false,
+      movable: false,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        preload: path.join(__dirname, "preload.cjs"),
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    win.setAlwaysOnTop(true, "screen-saver");
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+
+    const html = `<!doctype html>
+<html>
+<head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; background: transparent; overflow: hidden;
+    font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
+    user-select: none;
+  }
+  .card {
+    width: 332px;
+    margin: 4px;
+    background: rgba(11, 13, 19, 0.96);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-top: 3px solid #D9FF3F;
+    border-radius: 12px;
+    box-shadow: 0 20px 50px rgba(0, 0, 0, 0.78);
+    padding: 18px;
+    color: #F4F6FA;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .head {
+    display: flex; align-items: center; justify-content: space-between;
+  }
+  .brand { font-size: 11px; font-weight: 900; letter-spacing: 0.18em; color: #D9FF3F; }
+  .fmt {
+    font-size: 10px; font-weight: 800; letter-spacing: 0.08em;
+    padding: 3px 8px; border-radius: 5px; background: rgba(255,255,255,0.08); color: #E2E8F0;
+  }
+  .fmt.short { background: rgba(217,255,63,0.16); color: #D9FF3F; }
+  .scoreRow {
+    display: flex; align-items: center; justify-content: space-between;
+    padding: 10px 14px; border-radius: 8px;
+    background: rgba(255, 255, 255, 0.04);
+    border: 1px solid rgba(255, 255, 255, 0.08);
+    font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  .sc { font-size: 20px; font-weight: 900; display: flex; align-items: center; gap: 8px; }
+  .b { color: #38BDF8; }
+  .o { color: #FB923C; }
+  .clk { font-size: 15px; font-weight: 800; color: #FFFFFF; }
+  .status {
+    font-size: 11px; font-weight: 700; letter-spacing: 0.06em;
+    text-align: center; padding: 8px 10px; border-radius: 7px;
+    background: rgba(255,255,255,0.05); color: #94A3B8;
+  }
+  .status.ready { background: rgba(244,63,94,0.14); color: #FDA4AF; border: 1px solid rgba(244,63,94,0.35); }
+  .btn {
+    width: 100%; height: 42px; border-radius: 8px; border: none; cursor: pointer;
+    font-size: 12px; font-weight: 900; letter-spacing: 0.1em; text-transform: uppercase;
+    transition: transform 100ms ease, background 120ms ease, opacity 120ms ease;
+  }
+  .btn:active { transform: scale(0.98); }
+  .btn-ff {
+    background: #E11D48; color: #FFFFFF;
+  }
+  .btn-ff:hover { background: #F43F5E; }
+  .btn-ff:disabled {
+    background: #1E2433; color: #64748B; cursor: not-allowed; opacity: 0.75;
+  }
+  .btn-row { display: flex; gap: 8px; }
+  .btn-confirm { flex: 1; background: #F43F5E; color: #FFFFFF; }
+  .btn-cancel { flex: 1; background: #1E2433; color: #E2E8F0; border: 1px solid rgba(255,255,255,0.12); }
+  .btn-close {
+    width: 100%; height: 34px; border-radius: 7px; border: 1px solid rgba(255,255,255,0.12);
+    background: rgba(255,255,255,0.05); color: #CBD5E1; font-size: 11px; font-weight: 700;
+    letter-spacing: 0.08em; cursor: pointer;
+  }
+  .btn-close:hover { background: rgba(255,255,255,0.1); color: #FFFFFF; }
+</style></head>
+<body>
+  <div class="card">
+    <div class="head">
+      <span class="brand">KICKOFF MATCH MENU</span>
+      <span class="fmt" id="fmt">LONG 5:00</span>
+    </div>
+    <div class="scoreRow">
+      <div class="sc"><span class="b" id="bs">0</span><span style="opacity:.4">–</span><span class="o" id="os">0</span></div>
+      <div class="clk" id="clk">5:00</div>
+    </div>
+    <div class="status" id="status">FORFEIT UNLOCKS AT HALF-TIME</div>
+    <div id="actionArea">
+      <button type="button" class="btn btn-ff" id="ffBtn" disabled>FORFEIT MATCH</button>
+    </div>
+    <button type="button" class="btn-close" id="closeBtn">CLOSE MENU</button>
+  </div>
+  <script>
+    var confirmMode = false;
+    var lastState = null;
+
+    function renderActions() {
+      var area = document.getElementById("actionArea");
+      if (!area || !lastState) return;
+      if (!lastState.forfeitUnlocked) {
+        confirmMode = false;
+        var u = Math.max(1, Math.ceil(lastState.forfeitUnlockInSec || 0));
+        var um = Math.floor(u / 60);
+        var us = String(u % 60).padStart(2, "0");
+        area.innerHTML = '<button type="button" class="btn btn-ff" disabled>FORFEIT LOCKED (' + um + ':' + us + ')</button>';
+        return;
+      }
+      if (!confirmMode) {
+        area.innerHTML = '<button type="button" class="btn btn-ff" id="armBtn">FORFEIT MATCH</button>';
+        var armBtn = document.getElementById("armBtn");
+        if (armBtn) armBtn.onclick = function() { confirmMode = true; renderActions(); };
+      } else {
+        area.innerHTML = '<div class="btn-row"><button type="button" class="btn btn-confirm" id="yesBtn">CONFIRM FF</button><button type="button" class="btn btn-cancel" id="noBtn">CANCEL</button></div>';
+        var yesBtn = document.getElementById("yesBtn");
+        var noBtn = document.getElementById("noBtn");
+        if (noBtn) noBtn.onclick = function() { confirmMode = false; renderActions(); };
+        if (yesBtn) yesBtn.onclick = function() {
+          yesBtn.disabled = true;
+          yesBtn.textContent = "FORFEITING...";
+          if (window.kickoffNative && window.kickoffNative.triggerInGameForfeit) {
+            window.kickoffNative.triggerInGameForfeit();
+          }
+        };
+      }
+    }
+
+    var closeBtn = document.getElementById("closeBtn");
+    if (closeBtn) {
+      closeBtn.onclick = function() {
+        confirmMode = false;
+        if (window.kickoffNative && window.kickoffNative.closePauseOverlay) {
+          window.kickoffNative.closePauseOverlay();
+        }
+      };
+    }
+
+    window.__updatePauseMenu = function(s) {
+      lastState = s;
+      var fmt = document.getElementById("fmt");
+      var bs = document.getElementById("bs");
+      var os = document.getElementById("os");
+      var clk = document.getElementById("clk");
+      var st = document.getElementById("status");
+      if (!fmt) return;
+      var isShort = s.matchFormat === "short";
+      fmt.textContent = isShort ? "SHORT FT5 · 50%" : "LONG 5:00 · 100%";
+      fmt.className = isShort ? "fmt short" : "fmt";
+      bs.textContent = String(s.blueScore || 0);
+      os.textContent = String(s.orangeScore || 0);
+      var t = Math.max(0, Math.floor(s.gameTimeRemaining || 0));
+      var mm = Math.floor(t / 60);
+      var ss = String(t % 60).padStart(2, "0");
+      clk.textContent = s.isOvertime ? "+" + mm + ":" + ss : mm + ":" + ss;
+      if (s.forfeitUnlocked) {
+        st.className = "status ready";
+        st.textContent = "FORFEIT AVAILABLE · PRESS TO CONCEDE";
+      } else {
+        var u = Math.max(1, Math.ceil(s.forfeitUnlockInSec || 0));
+        var um = Math.floor(u / 60);
+        var us = String(u % 60).padStart(2, "0");
+        st.className = "status";
+        st.textContent = "FORFEIT UNLOCKS IN " + um + ":" + us;
+      }
+      renderActions();
+    };
+  </script>
+</body>
+</html>`;
+
+    win.webContents.once("did-finish-load", () => {
+      inGamePauseMenuReady = true;
+      syncPauseMenuOverlay();
+    });
+    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    inGamePauseMenuWindow = win;
+    return win;
+  } catch {
+    return null;
+  }
+}
+
+function syncPauseMenuOverlay() {
+  const shouldShow = Boolean(latestHudPayload && (latestHudPayload.isPaused || manualPauseMenuOpen));
+  if (!shouldShow) {
+    if (inGamePauseMenuWindow && !inGamePauseMenuWindow.isDestroyed() && inGamePauseMenuWindow.isVisible()) {
+      inGamePauseMenuWindow.hide();
+    }
+    return;
+  }
+  const win = ensurePauseMenuWindow();
+  if (!win || win.isDestroyed() || !inGamePauseMenuReady) return;
+  win.webContents
+    .executeJavaScript(`window.__updatePauseMenu && window.__updatePauseMenu(${JSON.stringify(latestHudPayload)})`)
+    .catch(() => {});
+  if (!win.isVisible()) {
+    win.showInactive();
+  }
+}
+
 function hideInGameHud() {
   unregisterInGameHotkeys();
-  clearForfeitConfirm();
-  if (forfeitBannerTimer) {
-    clearTimeout(forfeitBannerTimer);
-    forfeitBannerTimer = null;
-  }
-  forfeitBannerMsg = "";
+  destroyPauseMenuOverlay();
   latestHudPayload = null;
   inGameHudReady = false;
-  inGameHudVisible = true;
   if (inGameHudWindow && !inGameHudWindow.isDestroyed()) {
     try {
       inGameHudWindow.destroy();
@@ -181,6 +350,10 @@ function hideInGameHud() {
 }
 
 function updateInGameHud(payload) {
+  // Auto-clear manual fallback toggle if RL itself unpaused
+  if (latestHudPayload && latestHudPayload.isPaused && !payload.isPaused) {
+    manualPauseMenuOpen = false;
+  }
   latestHudPayload = payload;
   registerInGameHotkeys();
   if (inGameHudWindow && !inGameHudWindow.isDestroyed()) {
@@ -189,10 +362,12 @@ function updateInGameHud(payload) {
   }
   try {
     const display = screen.getPrimaryDisplay();
-    const width = 520;
-    const height = 98;
+    const scale = Math.max(0.85, Math.min(2.0, display.bounds.height / 1080));
+    // Sized & pinned flush at y=0 top-center to cleanly cover/hide Rocket League's default scoreboard & clock!
+    const width = Math.round(540 * scale);
+    const height = Math.round(88 * scale);
     const x = Math.round(display.bounds.x + (display.bounds.width - width) / 2);
-    const y = Math.round(display.bounds.y + 10);
+    const y = Math.round(display.bounds.y);
 
     const win = new BrowserWindow({
       width,
@@ -221,120 +396,133 @@ function updateInGameHud(payload) {
     const html = `<!doctype html>
 <html>
 <head><meta charset="utf-8" /><style>
+  * { box-sizing: border-box; }
   html, body {
-    margin: 0; padding: 0; background: transparent; overflow: hidden;
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    background: transparent; overflow: hidden;
     font-family: "Segoe UI", system-ui, -apple-system, sans-serif;
     user-select: none;
   }
-  .wrap {
-    display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 2px 6px;
+  .bug {
+    width: 100%;
+    height: 100%;
+    display: grid;
+    grid-template-columns: 1fr 1.25fr 1fr;
+    background: #0A0C12;
+    border-left: 1px solid rgba(255,255,255,0.12);
+    border-right: 1px solid rgba(255,255,255,0.12);
+    border-bottom: 2px solid #D9FF3F;
+    border-bottom-left-radius: 12px;
+    border-bottom-right-radius: 12px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.78);
+    overflow: hidden;
   }
-  .bar {
-    display: flex; align-items: center; gap: 10px;
-    padding: 6px 14px;
-    background: rgba(9, 10, 14, 0.88);
-    border: 1px solid rgba(255, 255, 255, 0.12);
-    border-top: 2px solid #D9FF3F;
-    border-radius: 8px;
-    box-shadow: 0 8px 24px rgba(0, 0, 0, 0.55);
-    color: #F4F6FA;
-    font-size: 11px;
-    font-weight: 700;
-    letter-spacing: 0.06em;
-    white-space: nowrap;
+  .team {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 0 18px;
+    position: relative;
   }
-  .brand { color: #D9FF3F; font-weight: 900; letter-spacing: 0.14em; }
-  .sep { width: 1px; height: 14px; background: rgba(255,255,255,0.14); }
-  .pill {
-    padding: 2px 7px; border-radius: 4px; font-size: 10px; font-weight: 800; letter-spacing: 0.08em;
-    background: rgba(255,255,255,0.08); color: #E2E8F0;
+  .team.blue {
+    background: linear-gradient(135deg, #0D3A66 0%, #0A1D36 100%);
+    border-right: 1px solid rgba(255,255,255,0.1);
   }
-  .pill.short { background: rgba(217,255,63,0.14); color: #D9FF3F; }
-  .score {
-    display: inline-flex; align-items: center; gap: 5px;
+  .team.orange {
+    background: linear-gradient(225deg, #7C2D12 0%, #2A120A 100%);
+    border-left: 1px solid rgba(255,255,255,0.1);
+    flex-direction: row-reverse;
+  }
+  .teamLabel {
+    font-size: 12px;
+    font-weight: 900;
+    letter-spacing: 0.16em;
+    text-transform: uppercase;
+    opacity: 0.85;
+  }
+  .blue .teamLabel { color: #7DD3FC; }
+  .orange .teamLabel { color: #FDBA74; }
+  .teamScore {
     font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-    font-size: 13px; font-weight: 900; font-variant-numeric: tabular-nums;
+    font-size: 36px;
+    font-weight: 900;
+    line-height: 1;
+    color: #FFFFFF;
+    font-variant-numeric: tabular-nums;
+    text-shadow: 0 2px 10px rgba(0,0,0,0.45);
   }
-  .b { color: #38BDF8; }
-  .o { color: #FB923C; }
+  .center {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    background: #090B10;
+    padding: 6px 10px;
+  }
   .clock {
     font-family: ui-monospace, "Cascadia Mono", Consolas, monospace;
-    font-size: 12px; font-weight: 800; color: #FFFFFF; font-variant-numeric: tabular-nums;
+    font-size: 30px;
+    font-weight: 900;
+    line-height: 1;
+    color: #FFFFFF;
+    letter-spacing: 0.02em;
+    font-variant-numeric: tabular-nums;
   }
-  .ff {
-    display: inline-flex; align-items: center; gap: 5px;
-    padding: 2px 8px; border-radius: 4px; font-size: 10px; font-weight: 800;
-    letter-spacing: 0.07em;
+  .clock.ot { color: #FBBF24; }
+  .meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 10px;
+    font-weight: 900;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
   }
-  .ff.locked { background: rgba(255,255,255,0.06); color: #94A3B8; }
-  .ff.ready { background: rgba(244,63,94,0.18); color: #FDA4AF; border: 1px solid rgba(244,63,94,0.45); }
-  .kbd {
-    display: inline-block; padding: 1px 4px; border-radius: 3px;
-    background: rgba(255,255,255,0.12); color: #FFFFFF; font-size: 9px; font-weight: 900;
+  .brand { color: #D9FF3F; }
+  .fmt {
+    padding: 1px 6px;
+    border-radius: 3px;
+    background: rgba(255,255,255,0.09);
+    color: #E2E8F0;
   }
-  .sub {
-    display: none; align-items: center; gap: 8px;
-    padding: 6px 14px; border-radius: 7px;
-    background: rgba(18, 12, 16, 0.95);
-    border: 1px solid rgba(244, 63, 94, 0.7);
-    color: #FFE4E6; font-size: 11px; font-weight: 800; letter-spacing: 0.08em;
-    box-shadow: 0 8px 22px rgba(0, 0, 0, 0.6);
-  }
-  .sub.show { display: inline-flex; }
-  .sub.info { border-color: rgba(217, 255, 63, 0.55); background: rgba(10, 12, 16, 0.94); color: #E2E8F0; }
+  .fmt.short { background: rgba(217,255,63,0.16); color: #D9FF3F; }
 </style></head>
 <body>
-  <div class="wrap">
-    <div class="bar">
-      <span class="brand">KICKOFF</span>
-      <span class="pill" id="fmt">LONG 5:00</span>
-      <span class="sep"></span>
-      <span class="score"><span class="b" id="bs">0</span><span style="opacity:.45">–</span><span class="o" id="os">0</span></span>
-      <span class="clock" id="clk">5:00</span>
-      <span class="sep"></span>
-      <span class="ff locked" id="ff">FF 2:30</span>
-      <span class="kbd" title="Toggle HUD">F8</span>
+  <div class="bug">
+    <div class="team blue">
+      <span class="teamLabel">BLUE</span>
+      <span class="teamScore" id="bs">0</span>
     </div>
-    <div class="sub" id="sub"></div>
+    <div class="center">
+      <div class="clock" id="clk">5:00</div>
+      <div class="meta">
+        <span class="brand">KICKOFF</span>
+        <span class="fmt" id="fmt">LONG 5:00</span>
+      </div>
+    </div>
+    <div class="team orange">
+      <span class="teamLabel">ORANGE</span>
+      <span class="teamScore" id="os">0</span>
+    </div>
   </div>
   <script>
-    window.__updateKickoffHud = function(s) {
-      var fmt = document.getElementById("fmt");
+    window.__updateKickoffScorebug = function(s) {
       var bs = document.getElementById("bs");
       var os = document.getElementById("os");
       var clk = document.getElementById("clk");
-      var ff = document.getElementById("ff");
-      var sub = document.getElementById("sub");
-      if (!fmt) return;
-      var isShort = s.matchFormat === "short";
-      fmt.textContent = isShort ? "SHORT FT5 · 50%" : "LONG 5:00";
-      fmt.className = isShort ? "pill short" : "pill";
+      var fmt = document.getElementById("fmt");
+      if (!bs) return;
       bs.textContent = String(s.blueScore || 0);
       os.textContent = String(s.orangeScore || 0);
       var t = Math.max(0, Math.floor(s.gameTimeRemaining || 0));
       var mm = Math.floor(t / 60);
       var ss = String(t % 60).padStart(2, "0");
       clk.textContent = s.isOvertime ? "+" + mm + ":" + ss : mm + ":" + ss;
-      if (s.forfeitUnlocked) {
-        ff.className = "ff ready";
-        ff.innerHTML = 'FORFEIT <span class="kbd">F9</span>';
-      } else {
-        var u = Math.max(1, Math.ceil(s.forfeitUnlockInSec || 0));
-        var um = Math.floor(u / 60);
-        var us = String(u % 60).padStart(2, "0");
-        ff.className = "ff locked";
-        ff.textContent = "FF " + um + ":" + us;
-      }
-      if (s.confirmArmed) {
-        sub.className = "sub show";
-        sub.innerHTML = 'CONFIRM FORFEIT? <span class="kbd">F9</span> YES &nbsp;·&nbsp; <span class="kbd">F10</span> CANCEL';
-      } else if (s.bannerMsg) {
-        sub.className = "sub show info";
-        sub.textContent = s.bannerMsg;
-      } else {
-        sub.className = "sub";
-        sub.textContent = "";
-      }
+      clk.className = s.isOvertime ? "clock ot" : "clock";
+      var isShort = s.matchFormat === "short";
+      fmt.textContent = isShort ? "FT5 · 50%" : "5:00";
+      fmt.className = isShort ? "fmt short" : "fmt";
     };
   </script>
 </body>
@@ -343,7 +531,7 @@ function updateInGameHud(payload) {
     win.webContents.once("did-finish-load", () => {
       inGameHudReady = true;
       pushHudStateToWindow();
-      if (inGameHudVisible && !win.isDestroyed()) {
+      if (!win.isDestroyed()) {
         win.showInactive();
       }
     });
@@ -670,6 +858,21 @@ app.whenReady().then(async () => {
       mainWindow.destroy();
     }
     app.quit();
+  });
+
+  ipcMain.handle("kickoff:hud-forfeit", async () => {
+    if (typeof invokeInGameForfeitFn === "function") {
+      return invokeInGameForfeitFn();
+    }
+    return { ok: false, message: "No active match." };
+  });
+
+  ipcMain.handle("kickoff:hud-close-pause", () => {
+    manualPauseMenuOpen = false;
+    if (inGamePauseMenuWindow && !inGamePauseMenuWindow.isDestroyed()) {
+      inGamePauseMenuWindow.hide();
+    }
+    return { ok: true };
   });
 });
 

@@ -1,4 +1,4 @@
-import type { DiscoveredBot, GameMode } from "../types/hub";
+import type { BotPlaystyle, DiscoveredBot, GameMode } from "../types/hub";
 
 export type PlaylistId =
   | "ranked_1v1"
@@ -733,12 +733,120 @@ export function selectMmrMatchedBots(params: {
   return out;
 }
 
-export const CALIBRATION_PRESETS: Array<{ label: string; mmr: number; desc: string }> = [
-  { label: "Silver II", mmr: 380, desc: "Custom entry RLBot bots (TensorBot Rookie, Beast, Kira)" },
-  { label: "Gold II", mmr: 560, desc: "Gold-calibrated custom bots (Element Gold, ReliefBot Gold)" },
-  { label: "Platinum II", mmr: 740, desc: "Custom Plat bots (TensorBot, Beast, Kira, Phoenix)" },
-  { label: "Diamond II", mmr: 950, desc: "Element, Phoenix CS & ReliefBot — grounded rotations" },
-  { label: "Champion II", mmr: 1240, desc: "Necto, Kilobyte, Ducky & Willo fast aerials" },
-  { label: "Grand Champ I", mmr: 1490, desc: "Wisp, Nexto, Megabyte & high-speed play" },
-  { label: "Supersonic Legend", mmr: 1900, desc: "Chronos, Galactus, Ripple, Seer & LeBot" },
-];
+/**
+ * Determines which playstyles a specific bot is genuinely capable of executing cleanly
+ * based on its real MMR tier, engine mechanics, and match mode.
+ * Prevents assigning "Mechanical" to grounded Bronze/Gold/Diamond bots or "Pass-First" in 1v1!
+ */
+export function getSupportedBotPlaystyles(params: {
+  botMmr: number;
+  botEngine?: string;
+  mode: string;
+}): BotPlaystyle[] {
+  const { botMmr, botEngine = "", mode } = params;
+  const eng = botEngine.toLowerCase();
+  const is1v1 = mode === "1v1";
+  const styles: BotPlaystyle[] = ["Balanced"];
+
+  // Mid-tier+ bots (Gold III / 620+) can reliably execute Aggressive Striker / Defensive Anchor styles
+  if (botMmr >= 620) {
+    styles.push("Aggressive Striker", "Defensive Anchor");
+  }
+  // Demo / Disruptor pressure style works cleanly for Platinum+ (780+)
+  if (botMmr >= 780) {
+    styles.push("Demo / Disruptor");
+  }
+  // Passing Playmaker ONLY applies in 2v2/3v3 and ONLY for team-capable Champ+ bots (1150+)
+  const isTeamPassCapable =
+    !is1v1 &&
+    botMmr >= 1150 &&
+    !eng.includes("element") &&
+    !eng.includes("tensor") &&
+    !eng.includes("beast") &&
+    !eng.includes("kira");
+  if (isTeamPassCapable) {
+    styles.push("Passing Playmaker");
+  }
+  // Mechanical Carry ONLY applies to GC/SSL aerial/flip-reset bots (1450+)
+  const isMechanicalCapable =
+    botMmr >= 1450 &&
+    (eng.includes("chronos") ||
+      eng.includes("galactus") ||
+      eng.includes("ripple") ||
+      eng.includes("seer") ||
+      eng.includes("lebot") ||
+      eng.includes("fury") ||
+      eng.includes("questionmark") ||
+      eng.includes("wisp") ||
+      eng.includes("nexto") ||
+      eng.includes("megabyte") ||
+      eng.includes("rain") ||
+      eng.includes("dice"));
+  if (isMechanicalCapable) {
+    styles.push("Mechanical Carry");
+  }
+
+  return styles;
+}
+
+/**
+ * Stat-driven randomized bot playstyle selector.
+ * Reads the player's REAL measured career telemetry & match stats, builds a weighted pool
+ * intersected strictly with styles the target bot can actually execute, and picks randomly.
+ */
+export function pickAdaptiveBotStyle(params: {
+  botMmr: number;
+  botEngine?: string;
+  mode: string;
+  playerStats?: {
+    matchesPlayed: number;
+    winRatePct: number;
+    avgGoalsPerMatch: number;
+    avgSavesPerMatch: number;
+    avgSpeedUu: number;
+    zeroBoostPct: number;
+  };
+  rng?: () => number;
+}): BotPlaystyle {
+  const supported = getSupportedBotPlaystyles({
+    botMmr: params.botMmr,
+    botEngine: params.botEngine,
+    mode: params.mode,
+  });
+  if (supported.length <= 1) return "Balanced";
+
+  const weights = new Map<BotPlaystyle, number>();
+  for (const s of supported) weights.set(s, 1.0);
+
+  const st = params.playerStats;
+  if (st && st.matchesPlayed > 0) {
+    // High-scoring offensive player -> challenge them with Defensive Anchor / Demo / Mechanical variety
+    if (st.avgGoalsPerMatch >= 3.2) {
+      if (weights.has("Defensive Anchor")) weights.set("Defensive Anchor", (weights.get("Defensive Anchor") || 1) + 1.5);
+    }
+    // High-save defensive player -> test their defense with Aggressive Striker / Passing Playmaker pressure
+    if (st.avgSavesPerMatch >= 2.2) {
+      if (weights.has("Aggressive Striker")) weights.set("Aggressive Striker", (weights.get("Aggressive Striker") || 1) + 1.3);
+      if (weights.has("Passing Playmaker")) weights.set("Passing Playmaker", (weights.get("Passing Playmaker") || 1) + 1.4);
+    }
+    // Player runs out of boost often -> pressure boost management with Demo / Disruptor & Aggressive Striker
+    if (st.zeroBoostPct >= 15) {
+      if (weights.has("Demo / Disruptor")) weights.set("Demo / Disruptor", (weights.get("Demo / Disruptor") || 1) + 1.2);
+      if (weights.has("Aggressive Striker")) weights.set("Aggressive Striker", (weights.get("Aggressive Striker") || 1) + 0.9);
+    }
+    // Fast / hot-streak player -> mix in Mechanical Carry
+    if (st.winRatePct >= 62 || st.avgSpeedUu >= 1500) {
+      if (weights.has("Mechanical Carry")) weights.set("Mechanical Carry", (weights.get("Mechanical Carry") || 1) + 1.6);
+    }
+  }
+
+  let total = 0;
+  for (const w of weights.values()) total += w;
+  const roll = (params.rng ? params.rng() : Math.random()) * total;
+  let acc = 0;
+  for (const [style, w] of weights.entries()) {
+    acc += w;
+    if (roll <= acc) return style;
+  }
+  return supported[supported.length - 1];
+}

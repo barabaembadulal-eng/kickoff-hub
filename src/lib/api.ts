@@ -129,18 +129,6 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify({ peerId, endpoint }),
     }),
-  applyGarageLoadout: (loadout: unknown) =>
-    apiFetch<{
-      ok: boolean;
-      code: string;
-      configPath: string;
-      wroteConfig: boolean;
-      rconLiveApplied: boolean;
-      note: string;
-    }>("/api/garage/apply", {
-      method: "POST",
-      body: JSON.stringify({ loadout }),
-    }),
   getDetectedAccounts: () =>
     apiFetch<{ ok: true; accounts: DetectedPlatformAccount[] }>("/api/accounts/detected"),
   getCareer: () => apiFetch<{ ok: true; career: CareerProfile }>("/api/career"),
@@ -153,11 +141,6 @@ export const desktopApi = {
     apiFetch<{ ok: true; career: CareerProfile }>("/api/career/reset", {
       method: "POST",
       body: "{}",
-    }),
-  calibrateCareer: (mmr: number) =>
-    apiFetch<{ ok: true; career: CareerProfile }>("/api/career/calibrate", {
-      method: "POST",
-      body: JSON.stringify({ mmr }),
     }),
   launchQueuedMatch: (payload: Record<string, unknown>) =>
     apiFetch<Record<string, any>>("/api/match/queue-launch", {

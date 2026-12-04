@@ -8,7 +8,6 @@ import {
   Flame,
   Play,
   Radio,
-  Sliders,
   Swords,
   Users,
   X,
@@ -17,13 +16,11 @@ import {
 import { useHubStore } from "../store/hubStore";
 import { ARENA_PRESETS, RANDOM_ALL_ARENA_KEY } from "../lib/catalog";
 import {
-  BOT_PLAYSTYLES,
-  CALIBRATION_PRESETS,
   formatRankDisplay,
   getRankFromMmr,
   type PlaylistId,
 } from "../lib/mmrEngine";
-import type { BotPlaystyle, MatchLengthFormat } from "../types/hub";
+import type { MatchLengthFormat } from "../types/hub";
 import { RankEmblem } from "../components/RankEmblem";
 import { ControllerGlyph } from "../components/ControllerGlyph";
 import { MatchArenaView } from "./MatchArenaView";
@@ -111,8 +108,6 @@ export function PlayHubView() {
     launchPercent,
     launchMessage,
     inOfflineMatch,
-    globalBotPlaystyle,
-    setGlobalBotPlaystyle,
     matchFormat,
     setMatchFormat,
     selectedArena,
@@ -124,7 +119,6 @@ export function PlayHubView() {
     cancelMatchQueue,
     joinLeaderActiveMatch,
     stopOfflineMatch,
-    calibrateSkillMmr,
     setFriendsDrawerOpen,
   } = useHubStore();
 
@@ -154,13 +148,12 @@ export function PlayHubView() {
       localStorage.setItem("kickoffhub:playCardMode", next);
     } catch {}
   };
-  const [calibrateOpen, setCalibrateOpen] = useState(false);
 
   if (subMode === "custom") {
     return (
       <div className="h-full w-full flex flex-col overflow-hidden bg-[#090A0D]">
-        <div className="px-6 py-2.5 border-b border-[#1E222E] bg-[#0B0C10] flex items-center justify-between shrink-0">
-          <div className="inline-flex p-0.5 rounded bg-[#12151D] border border-[#222736]">
+        <div className="px-8 py-3 border-b border-[#1E222E] bg-[#0B0C10] flex items-center justify-between shrink-0">
+          <div className="inline-flex p-1 rounded-lg bg-[#12151D] border border-[#222736]">
             {(
               [
                 ["competitive", "RANKED"],
@@ -172,7 +165,7 @@ export function PlayHubView() {
                 key={id}
                 type="button"
                 onClick={() => setSubMode(id)}
-                className={`h-8 px-4 rounded font-fc text-xs tracking-wider transition-colors ${
+                className={`h-8 px-4 rounded-md font-fc text-xs tracking-wider transition-colors ${
                   subMode === id ? "bg-[#D9FF3F] text-[#090A0D]" : "text-[#8B94A7] hover:text-white"
                 }`}
               >
@@ -180,8 +173,8 @@ export function PlayHubView() {
               </button>
             ))}
           </div>
-          <span className="text-[11px] font-mono-num text-[#7D8599]">
-            CUSTOM PITCH
+          <span className="text-xs font-fc tracking-wider text-[#7D8599]">
+            CUSTOM MATCH STUDIO
           </span>
         </div>
         <div className="flex-1 min-h-0 overflow-hidden">
@@ -245,13 +238,13 @@ export function PlayHubView() {
           ))}
         </div>
 
-        <div className="flex items-center gap-2 flex-wrap">
+        <div className="flex items-center gap-2.5 flex-wrap">
           <select
             value={selectedArena}
             disabled={!isLeader}
             onChange={(e) => setMatchConfig({ arena: e.target.value })}
             aria-label="Arena"
-            className="h-8 max-w-[180px] px-2.5 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] focus:outline-none focus:border-[#D9FF3F]"
+            className="h-8 max-w-[190px] px-3 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] focus:outline-none focus:border-[#D9FF3F]"
           >
             <option value={RANDOM_ALL_ARENA_KEY} className="bg-[#0E1015]">
               All Maps ({ARENA_PRESETS.length})
@@ -259,19 +252,6 @@ export function PlayHubView() {
             {ARENA_PRESETS.map((a) => (
               <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
                 {a.name}
-              </option>
-            ))}
-          </select>
-
-          <select
-            value={globalBotPlaystyle}
-            onChange={(e) => setGlobalBotPlaystyle(e.target.value as BotPlaystyle)}
-            aria-label="Bot Style"
-            className="h-8 px-2.5 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] focus:outline-none focus:border-[#D9FF3F]"
-          >
-            {BOT_PLAYSTYLES.map((style) => (
-              <option key={style} value={style} className="bg-[#0E1015]">
-                Style: {style}
               </option>
             ))}
           </select>
@@ -296,15 +276,6 @@ export function PlayHubView() {
 
           <button
             type="button"
-            onClick={() => setCalibrateOpen((v) => !v)}
-            className="h-8 px-3 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] flex items-center gap-1.5 press-scale"
-          >
-            <Sliders className="w-3.5 h-3.5 text-[#D9FF3F]" />
-            <span>Skill ({selectedRank.shortName})</span>
-          </button>
-
-          <button
-            type="button"
             onClick={() => setFriendsDrawerOpen(true)}
             className="h-8 px-3 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
           >
@@ -314,29 +285,7 @@ export function PlayHubView() {
         </div>
       </div>
 
-      {/* Starting Skill Calibration Strip */}
-      {calibrateOpen && (
-        <div className="px-8 py-2.5 border-b border-[#222736] bg-[#0F131C] flex items-center justify-between gap-3 flex-wrap shrink-0">
-          <span className="font-fc text-xs text-white tracking-wider">STARTING RANK</span>
-          <div className="flex items-center gap-1.5 flex-wrap">
-            {CALIBRATION_PRESETS.map((p) => (
-              <button
-                key={p.label}
-                type="button"
-                onClick={() => {
-                  calibrateSkillMmr(p.mmr);
-                  setCalibrateOpen(false);
-                }}
-                className="h-7 px-2.5 rounded bg-[#171C28] hover:bg-[#D9FF3F] hover:text-[#090A0D] border border-[#283044] text-[11px] font-semibold text-white transition-colors press-scale"
-              >
-                {p.label} · {p.mmr}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* MAIN CENTER STAGE: Visual Playlist Cards + Long/Short Toggle + Queue Bar */}
+      {/* MAIN CENTER STAGE: Visual Playlist Cards + Long/Short Toggle + Single Quick Queue Bar */}
       <div className="flex-1 min-h-0 flex flex-col justify-between px-8 py-6 overflow-y-auto">
         <div className="max-w-5xl w-full mx-auto space-y-6 my-auto">
           {/* Header + Long vs Short Match Selector */}
@@ -350,7 +299,7 @@ export function PlayHubView() {
               </span>
             </div>
 
-            {/* FACEIT-style Match Length Toggle: Long (5:00 · 100% MMR) vs Short (First to 5 · 50% MMR) */}
+            {/* Match Length Toggle: Long (5:00 · 100% MMR) vs Short (First to 5 · 50% MMR) */}
             <div
               role="group"
               aria-label="Match Length"
@@ -390,7 +339,7 @@ export function PlayHubView() {
             </div>
           </div>
 
-          {/* 3 Clean Visual Playlist Cards (Zero filler descriptions!) */}
+          {/* 3 Clean Visual Playlist Cards */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             {PLAYLIST_CARDS.map((card) => {
               const pid = isCasual ? card.casualId : card.rankedId;
@@ -420,7 +369,6 @@ export function PlayHubView() {
                       : "border-[#222938] hover:border-[#3A445C] opacity-85 hover:opacity-100"
                   }`}
                 >
-                  {/* Top visual accent bar */}
                   <div
                     className="absolute inset-x-0 top-0 h-1 transition-opacity"
                     style={{
@@ -482,7 +430,7 @@ export function PlayHubView() {
             })}
           </div>
 
-          {/* MATCHMAKING QUEUE & PRIMARY ACTION BAR */}
+          {/* SINGLE PRIMARY QUICK QUEUE ACTION BAR */}
           <div className="rounded-xl border border-[#23293A] bg-[#0E1119]/95 p-4 sm:p-5 flex flex-col md:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2.5 flex-wrap min-w-0">
               <Swords className="w-4 h-4 text-[#D9FF3F] shrink-0" />
@@ -490,58 +438,56 @@ export function PlayHubView() {
                 {isCasual ? "CASUAL" : "RANKED"} {selectedCardMode.toUpperCase()}
               </span>
               <span
-                className={`px-2 py-0.5 rounded font-fc text-[11px] tracking-wider border ${
+                className={`px-2.5 py-0.5 rounded font-fc text-[11px] tracking-wider border ${
                   isShort
                     ? "bg-[#D9FF3F]/15 border-[#D9FF3F]/45 text-[#D9FF3F]"
                     : "bg-white/[0.06] border-white/15 text-[#D7DCE7]"
                 }`}
               >
-                {isShort ? "SHORT · FIRST TO 5 · 50% MMR" : "LONG · 5:00 · 100% MMR"}
+                {isShort ? "SHORT · FT5 · 50% MMR" : "LONG · 5:00 · 100% MMR"}
               </span>
-              <span className="px-2 py-0.5 rounded bg-[#151A26] border border-[#252D40] font-mono-num text-[10px] text-[#9AA3B5]">
-                IN-GAME FF {isShort ? "@ 1:15 · F9" : "@ 2:30 · F9"}
+              <span className="px-2.5 py-0.5 rounded bg-[#151A26] border border-[#252D40] font-mono-num text-[10px] text-[#9AA3B5]">
+                PAUSE MENU FF {isShort ? "@ 1:15" : "@ 2:30"}
               </span>
             </div>
 
-            <div className="w-full md:w-[400px] shrink-0">
+            <div className="w-full md:w-[320px] shrink-0">
               {queueState.active && queueState.phase !== "launching" ? (
-                <div className="space-y-2">
-                  <div className="h-12 px-4 rounded bg-[#141925] border border-[#D9FF3F]/60 flex items-center justify-between">
-                    <div className="flex items-center gap-2.5 min-w-0">
-                      <Radio className="w-4 h-4 text-[#D9FF3F] animate-pulse shrink-0" />
-                      <div className="min-w-0">
-                        <div className="font-fc text-xs text-white tracking-wider truncate">
-                          {queueState.matchedHumanOpponent
-                            ? `LIVE PLAYER: ${queueState.matchedHumanOpponent.displayName} (${queueState.matchedHumanOpponent.mmr} MMR)`
-                            : queueState.phase === "found"
-                              ? `MATCH FOUND · JOINING IN ${queueState.countdownSec}...`
-                              : `${queueState.quickMode ? "QUICK QUEUE" : "SEARCHING"} ${queueState.mode.toUpperCase()} · ${formatQueueClock(queueState.elapsedSec)}`}
-                        </div>
-                        <div className="font-mono-num text-[10px] text-[#8B94A7] truncate">
-                          {queueState.matchedHumanOpponent
-                            ? "CONNECTING TO LIVE ENCRYPTED PRIVATE ARENA..."
-                            : queueState.phase === "found"
-                              ? "CUSTOM RANKED BOT ARENA READY"
-                              : describeQueueStage(
-                                  queueState.elapsedSec,
-                                  queueState.targetMmr,
-                                  queueState.searchStage,
-                                  queueState.onlineInQueue
-                                )}
-                        </div>
+                <div className="h-12 px-4 rounded-lg bg-[#141925] border border-[#D9FF3F]/60 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Radio className="w-4 h-4 text-[#D9FF3F] animate-pulse shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-fc text-xs text-white tracking-wider truncate">
+                        {queueState.matchedHumanOpponent
+                          ? `LIVE: ${queueState.matchedHumanOpponent.displayName}`
+                          : queueState.phase === "found"
+                            ? `MATCH FOUND · ${queueState.countdownSec}...`
+                            : `QUICK QUEUE ${queueState.mode.toUpperCase()} · ${formatQueueClock(queueState.elapsedSec)}`}
+                      </div>
+                      <div className="font-mono-num text-[10px] text-[#8B94A7] truncate">
+                        {queueState.matchedHumanOpponent
+                          ? "CONNECTING TO PRIVATE ARENA..."
+                          : queueState.phase === "found"
+                            ? "LAUNCHING ARENA..."
+                            : describeQueueStage(
+                                queueState.elapsedSec,
+                                queueState.targetMmr,
+                                queueState.searchStage,
+                                queueState.onlineInQueue
+                              )}
                       </div>
                     </div>
-                    <button
-                      type="button"
-                      onClick={cancelMatchQueue}
-                      className="h-7 px-2.5 rounded bg-[#23293A] hover:bg-rose-600 text-[10px] font-fc text-white transition-colors"
-                    >
-                      CANCEL
-                    </button>
                   </div>
+                  <button
+                    type="button"
+                    onClick={cancelMatchQueue}
+                    className="h-7 px-2.5 rounded bg-[#23293A] hover:bg-rose-600 text-[10px] font-fc text-white transition-colors shrink-0"
+                  >
+                    CANCEL
+                  </button>
                 </div>
               ) : launching ? (
-                <div className="relative w-full h-12 rounded bg-[#151821] border border-[#2A3042] overflow-hidden select-none">
+                <div className="relative w-full h-12 rounded-lg bg-[#151821] border border-[#2A3042] overflow-hidden select-none">
                   <div
                     className="absolute inset-y-0 left-0 bg-[#D9FF3F] transition-[width] duration-300 ease-out"
                     style={{ width: `${Math.max(4, launchPercent)}%` }}
@@ -563,46 +509,31 @@ export function PlayHubView() {
                 <button
                   type="button"
                   onClick={stopOfflineMatch}
-                  className="w-full h-12 rounded bg-rose-600 hover:bg-rose-500 text-white font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
+                  className="w-full h-12 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
                 >
                   <X className="w-4 h-4" />
                   <span>END MATCH &amp; RETURN</span>
                 </button>
               ) : !isLeader && squad?.queueState?.active ? (
-                <div className="h-12 px-4 rounded bg-[#141925] border border-[#D9FF3F]/60 flex items-center justify-between">
-                  <div className="flex items-center gap-2.5 min-w-0">
-                    <Radio className="w-4 h-4 text-[#D9FF3F] animate-pulse shrink-0" />
-                    <div className="min-w-0">
-                      <div className="font-fc text-xs text-white tracking-wider truncate">
-                        {squad.queueState.phase === "found"
-                          ? "MATCH FOUND · LEADER LAUNCHING..."
-                          : `PARTY QUEUING ${squad.queueState.mode.toUpperCase()}...`}
-                      </div>
-                      <div className="font-mono-num text-[10px] text-[#8B94A7] truncate">
-                        PRIVATE SQUAD QUEUE · ~{squad.queueState.targetMmr} MMR
-                      </div>
-                    </div>
-                  </div>
+                <div className="h-12 px-4 rounded-lg bg-[#141925] border border-[#D9FF3F]/60 flex items-center gap-2.5">
+                  <Radio className="w-4 h-4 text-[#D9FF3F] animate-pulse shrink-0" />
+                  <span className="font-fc text-xs text-white tracking-wider truncate">
+                    {squad.queueState.phase === "found"
+                      ? "MATCH FOUND · LAUNCHING..."
+                      : `PARTY QUEUING ${squad.queueState.mode.toUpperCase()}...`}
+                  </span>
                 </div>
               ) : !isLeader && squad?.status === "launching" ? (
-                <div className="relative w-full h-12 rounded bg-[#151821] border border-[#D9FF3F]/50 overflow-hidden select-none">
+                <div className="relative w-full h-12 rounded-lg bg-[#151821] border border-[#D9FF3F]/50 overflow-hidden select-none">
                   <div
                     className="absolute inset-y-0 left-0 bg-[#D9FF3F] transition-[width] duration-300 ease-out"
                     style={{ width: `${Math.max(12, squad.matchLoad?.overallPercent ?? 18)}%` }}
                   />
                   <div className="relative z-10 h-full flex items-center justify-between px-4 font-fc text-xs tracking-wide">
-                    <span
-                      className={
-                        (squad.matchLoad?.overallPercent ?? 18) > 48 ? "text-[#090A0D]" : "text-white"
-                      }
-                    >
-                      LEADER STARTING PRIVATE SERVER...
+                    <span className={(squad.matchLoad?.overallPercent ?? 18) > 48 ? "text-[#090A0D]" : "text-white"}>
+                      STARTING SERVER...
                     </span>
-                    <span
-                      className={`font-mono-num font-bold ${
-                        (squad.matchLoad?.overallPercent ?? 18) > 78 ? "text-[#090A0D]" : "text-[#D9FF3F]"
-                      }`}
-                    >
+                    <span className="font-mono-num font-bold text-[#D9FF3F]">
                       {squad.matchLoad?.overallPercent ?? 18}%
                     </span>
                   </div>
@@ -611,45 +542,29 @@ export function PlayHubView() {
                 <button
                   type="button"
                   onClick={() => joinLeaderActiveMatch(squad.activeMatch!)}
-                  className="w-full h-12 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
+                  className="w-full h-12 rounded-lg bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
                 >
                   <Play className="w-4 h-4 fill-current" />
-                  <span>JOIN PARTY LEADER&apos;S MATCH</span>
+                  <span>JOIN PARTY MATCH</span>
                 </button>
               ) : (
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    disabled={!isLeader}
-                    onClick={() => startMatchQueue(selectedPlaylist, selectedCardMode, true)}
-                    title="Search live real players near your MMR first — switches to Custom Ranked Bots if none found"
-                    className="h-12 px-4 rounded bg-[#161D2C] hover:bg-[#1F2940] disabled:opacity-40 border border-[#D9FF3F]/60 text-[#D9FF3F] font-fc text-xs tracking-wider flex items-center justify-center gap-1.5 shrink-0 press-scale"
-                  >
-                    {connectedController ? (
-                      <ControllerGlyph family={connectedController.family} action="alt" size="xs" />
-                    ) : (
-                      <Zap className="w-4 h-4 fill-current" />
-                    )}
-                    <span>QUICK QUEUE</span>
-                  </button>
-                  <button
-                    type="button"
-                    disabled={!isLeader}
-                    onClick={() => startMatchQueue(selectedPlaylist, selectedCardMode, false)}
-                    className="flex-1 h-12 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] disabled:opacity-40 text-[#090A0D] font-fc text-sm sm:text-base tracking-wide flex items-center justify-center gap-2 press-scale"
-                  >
-                    {connectedController ? (
-                      <ControllerGlyph family={connectedController.family} action="confirm" size="xs" />
-                    ) : (
-                      <Play className="w-4 h-4 fill-current" />
-                    )}
-                    <span>
-                      {!isLeader
-                        ? "WAITING FOR PARTY LEADER"
-                        : `FIND ${isCasual ? "CASUAL" : "RANKED"} ${selectedCardMode.toUpperCase()}`}
-                    </span>
-                  </button>
-                </div>
+                <button
+                  type="button"
+                  disabled={!isLeader}
+                  onClick={() => startMatchQueue(selectedPlaylist, selectedCardMode, true)}
+                  className="w-full h-12 px-5 rounded-lg bg-[#D9FF3F] hover:bg-[#e5ff70] disabled:opacity-40 text-[#090A0D] font-fc text-base tracking-wide flex items-center justify-center gap-2.5 shadow-[0_8px_24px_rgba(217,255,63,0.22)] press-scale"
+                >
+                  {connectedController ? (
+                    <ControllerGlyph family={connectedController.family} action="alt" size="xs" />
+                  ) : (
+                    <Zap className="w-4 h-4 fill-current" />
+                  )}
+                  <span>
+                    {!isLeader
+                      ? "WAITING FOR PARTY LEADER"
+                      : `QUICK QUEUE · ${selectedCardMode.toUpperCase()}`}
+                  </span>
+                </button>
               )}
               {launching && launchMessage && (
                 <div className="text-[11px] text-[#8B94A7] mt-1.5 truncate">{launchMessage}</div>

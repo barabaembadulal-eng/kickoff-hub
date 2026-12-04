@@ -18,7 +18,6 @@ import { TournamentsView } from "./views/TournamentsView";
 import { LeaderboardView } from "./views/LeaderboardView";
 import { CoachAnalysisView } from "./views/CoachAnalysisView";
 import { PublicServersView } from "./views/PublicServersView";
-import { GarageView } from "./views/GarageView";
 import { useHubStore } from "./store/hubStore";
 import { useGamepadAndShortcuts } from "./hooks/useGamepad";
 import type { LeaderboardEntry } from "./types/hub";
@@ -158,13 +157,9 @@ export function App() {
               <ErrorBoundary fallbackTitle="COACH ANALYSIS RECOVERED">
                 <CoachAnalysisView />
               </ErrorBoundary>
-            ) : activeTab === "public" ? (
+            ) : (
               <ErrorBoundary fallbackTitle="PUBLIC SERVERS RECOVERED">
                 <PublicServersView />
-              </ErrorBoundary>
-            ) : (
-              <ErrorBoundary fallbackTitle="GARAGE STUDIO RECOVERED">
-                <GarageView />
               </ErrorBoundary>
             )}
           </motion.div>

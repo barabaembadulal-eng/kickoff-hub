@@ -18,13 +18,6 @@ import {
 import { describeRankDivisionDelta, type PlaylistId } from "../lib/mmrEngine";
 import type { ControllerFamily } from "../lib/controllerProfile";
 import {
-  DEFAULT_BLUE_CAR,
-  DEFAULT_CAR_LOADOUT,
-  DEFAULT_ORANGE_CAR,
-  encodeBakkesLoadoutCode,
-  type FullCarLoadout,
-} from "../lib/bakkesLoadout";
-import {
   parseModeSizes,
   type AccountPlatform,
   type BotPlaystyle,
@@ -134,13 +127,6 @@ interface HubStore {
   setSettingsModalOpen: (open: boolean) => void;
   eacModalOpen: boolean;
   setEacModalOpen: (open: boolean) => void;
-
-  // 1:1 Car Customizer (BakkesMod v4 synced)
-  carLoadout: FullCarLoadout;
-  setCarLoadout: (next: FullCarLoadout) => void;
-  applyingLoadout: boolean;
-  lastBakkesCode: string;
-  applyCarLoadout: () => Promise<void>;
 
   // Performance & Game Mode
   lowPowerMode: boolean;
@@ -281,7 +267,6 @@ interface HubStore {
     } | null;
   };
   refreshCareer: () => Promise<void>;
-  calibrateSkillMmr: (mmr: number) => Promise<void>;
   syncCareerToLeaderboard: () => void;
   startMatchQueue: (playlist: PlaylistId, mode: "1v1" | "2v2" | "3v3", quickMode?: boolean) => void;
   cancelMatchQueue: () => void;
@@ -326,6 +311,8 @@ interface HubStore {
     blueBots: string[];
     orangeBots: string[];
     serverAddress?: string;
+    mutators?: Partial<MatchMutators>;
+    hostTeam?: TeamSlot;
   }) => Promise<void>;
   joinPublicLobby: (lobby: RLLobbyListing, password?: string) => Promise<void>;
   joinLeaderActiveMatch: (matchOverride?: Record<string, any>) => Promise<void>;
@@ -351,21 +338,6 @@ function getOrCreateUserId(): string {
   saveLocalPref("userId", fresh);
   return fresh;
 }
-
-function loadSafeCarLoadout(): FullCarLoadout {
-  const saved = loadLocalPref<Partial<FullCarLoadout> | null>("carLoadout", null);
-  if (!saved || typeof saved !== "object") return DEFAULT_CAR_LOADOUT;
-  return {
-    sameForBothTeams: Boolean(saved.sameForBothTeams),
-    titleText: typeof saved.titleText === "string" ? saved.titleText : DEFAULT_CAR_LOADOUT.titleText,
-    titleColor: typeof saved.titleColor === "string" ? saved.titleColor : DEFAULT_CAR_LOADOUT.titleColor,
-    titleGlow: typeof saved.titleGlow === "string" ? saved.titleGlow : DEFAULT_CAR_LOADOUT.titleGlow,
-    blue: { ...DEFAULT_BLUE_CAR, ...(saved.blue || {}) },
-    orange: { ...DEFAULT_ORANGE_CAR, ...(saved.orange || {}) },
-  };
-}
-
-const INITIAL_CAR_LOADOUT = loadSafeCarLoadout();
 
 export const useHubStore = create<HubStore>((set, get) => ({
   activeTab: "match",
@@ -439,31 +411,6 @@ export const useHubStore = create<HubStore>((set, get) => ({
   setSettingsModalOpen: (settingsModalOpen) => set({ settingsModalOpen }),
   eacModalOpen: false,
   setEacModalOpen: (eacModalOpen) => set({ eacModalOpen }),
-
-  carLoadout: INITIAL_CAR_LOADOUT,
-  setCarLoadout: (carLoadout) => {
-    saveLocalPref("carLoadout", carLoadout);
-    set({ carLoadout, lastBakkesCode: encodeBakkesLoadoutCode(carLoadout) });
-  },
-  applyingLoadout: false,
-  lastBakkesCode: encodeBakkesLoadoutCode(INITIAL_CAR_LOADOUT),
-  applyCarLoadout: async () => {
-    const s = get();
-    set({ applyingLoadout: true });
-    try {
-      const res = await desktopApi.applyGarageLoadout(s.carLoadout);
-      saveLocalPref("useBakkesModOffline", true);
-      set({
-        applyingLoadout: false,
-        lastBakkesCode: res.code,
-        useBakkesModOffline: true,
-      });
-      toast.success(res.note);
-    } catch (err) {
-      set({ applyingLoadout: false });
-      toast.error(err instanceof Error ? err.message : "Failed to apply BakkesMod loadout");
-    }
-  },
 
   lowPowerMode: false,
   autoLowPowerInMatch: loadLocalPref("autoLowPower", true),
@@ -834,17 +781,6 @@ export const useHubStore = create<HubStore>((set, get) => ({
       get().syncCareerToLeaderboard();
     } catch {
       // ignore if daemon offline
-    }
-  },
-
-  calibrateSkillMmr: async (mmr) => {
-    try {
-      const res = await desktopApi.calibrateCareer(mmr);
-      set({ career: res.career });
-      get().syncCareerToLeaderboard();
-      toast.success(`Calibrated starting MMR to ${mmr}. Bots will match your skill tier.`);
-    } catch (err) {
-      toast.error(err instanceof Error ? err.message : "Failed to calibrate MMR");
     }
   },
 
@@ -2339,7 +2275,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         mode: opts.mode,
         difficulty: opts.difficulty,
         hardSubTier: opts.hardSubTier,
-        mutators: s.matchMutators,
+        mutators: { ...s.matchMutators, ...(opts.mutators || {}) },
         blueBots: opts.blueBots,
         orangeBots: opts.orangeBots,
         blueBotCount: opts.blueBots.length,
@@ -2347,7 +2283,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         rocketHostServer: opts.serverAddress || s.selectedRocketHostServer,
         launchBakkesMod: s.useBakkesModOffline,
         isSquad: false,
-        hostTeam: "blue",
+        hostTeam: opts.hostTeam || "blue",
         allowedPeerIds: [],
       });
       set({

@@ -60,6 +60,7 @@ import {
 } from "./windowManager.ts";
 export { registerNativeWindowController, invokeInGameForfeit };
 import {
+  pickAdaptiveBotStyle,
   resolvePermanentBotIdentity,
   selectMmrMatchedBots,
   type PlaylistId,
@@ -73,8 +74,6 @@ import {
   type MatchMutatorOptions,
 } from "./rockethost.ts";
 import { ClientUdpTunnel, generateSessionKey, HostUdpTunnel } from "./p2pTunnel.ts";
-import { applyCarLoadoutToBakkesMod } from "./bakkesApply.ts";
-import type { FullCarLoadout } from "../../src/lib/bakkesLoadout.ts";
 
 const APP_PORT = Number(process.env.KICKOFF_APP_PORT || 43120);
 const DEFAULT_CLOUDFLARE_WS = "wss://kickoff-hub.charlofg.workers.dev/ws";
@@ -347,7 +346,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.8.0",
+          appVersion: "1.9.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -469,33 +468,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         return;
       }
 
-      if (pathname === "/api/garage/apply" && req.method === "POST") {
-        const body = await readJsonBody(req);
-        const loadout = body.loadout as FullCarLoadout;
-        if (!loadout || !loadout.blue) {
-          sendJson(res, 400, { ok: false, error: "Invalid car loadout payload." });
-          return;
-        }
-        const result = await applyCarLoadoutToBakkesMod(loadout);
-        sendJson(res, 200, result);
-        return;
-      }
-
       if (pathname === "/api/career" && req.method === "GET") {
         sendJson(res, 200, { ok: true, career: loadCareerProfile() });
-        return;
-      }
-
-      if (pathname === "/api/career/calibrate" && req.method === "POST") {
-        const body = await readJsonBody(req);
-        const mmr = Math.max(150, Math.min(2200, Math.round(Number(body.mmr) || 600)));
-        const career = loadCareerProfile();
-        for (const key of Object.keys(career.playlists) as PlaylistId[]) {
-          career.playlists[key].mmr = mmr;
-          career.playlists[key].peakMmr = Math.max(career.playlists[key].peakMmr, mmr);
-        }
-        saveCareerProfile(career);
-        sendJson(res, 200, { ok: true, career });
         return;
       }
 
@@ -628,6 +602,26 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             ? Math.round(orangeAssigned.reduce((a, b) => a + b.estimatedMmr, 0) / orangeAssigned.length)
             : playerMmr;
 
+        const hist = career.matchHistory || [];
+        const histCount = Math.max(1, hist.length);
+        const totalCareerMatches = Math.max(career.lifetimeStats?.totalMatches ?? 0, hist.length);
+        const totalCareerWins = Math.max(
+          career.lifetimeStats?.totalWins ?? 0,
+          hist.filter((m) => m.won).length
+        );
+        const playerAdaptiveStats = {
+          matchesPlayed: totalCareerMatches,
+          winRatePct: totalCareerMatches > 0 ? Math.round((totalCareerWins / totalCareerMatches) * 100) : 50,
+          avgGoalsPerMatch:
+            hist.length > 0 ? hist.reduce((a, m) => a + (m.scoreboard?.goals || 0), 0) / histCount : 0,
+          avgSavesPerMatch:
+            hist.length > 0 ? hist.reduce((a, m) => a + (m.scoreboard?.saves || 0), 0) / histCount : 0,
+          avgSpeedUu:
+            hist.length > 0 ? hist.reduce((a, m) => a + (m.metrics?.avgSpeedUu || 1250), 0) / histCount : 1250,
+          zeroBoostPct:
+            hist.length > 0 ? hist.reduce((a, m) => a + (m.metrics?.zeroBoostPct || 10), 0) / histCount : 10,
+        };
+
         const botParticipants = [
           ...blueAssigned.map((b) => ({
             botId: b.botId,
@@ -637,7 +631,14 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             mmrBefore: b.estimatedMmr,
             consistency: b.consistency,
             role: b.role,
-            playstyle: botPlaystyles[b.botId] || globalBotPlaystyle || "Balanced",
+            playstyle:
+              botPlaystyles[b.botId] ||
+              pickAdaptiveBotStyle({
+                botMmr: b.estimatedMmr,
+                botEngine: b.botName,
+                mode,
+                playerStats: playerAdaptiveStats,
+              }),
           })),
           ...orangeAssigned.map((b) => ({
             botId: b.botId,
@@ -647,7 +648,14 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             mmrBefore: b.estimatedMmr,
             consistency: b.consistency,
             role: b.role,
-            playstyle: botPlaystyles[b.botId] || globalBotPlaystyle || "Balanced",
+            playstyle:
+              botPlaystyles[b.botId] ||
+              pickAdaptiveBotStyle({
+                botMmr: b.estimatedMmr,
+                botEngine: b.botName,
+                mode,
+                playerStats: playerAdaptiveStats,
+              }),
           })),
         ];
 
@@ -1360,9 +1368,23 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             customCars: customPitchCars,
             includeLocalHumanBlue: hostTeam !== "spectator",
             matchLength: mutators.matchLength ?? "FiveMinutes",
-            boostAmount: mutators.boostAmount ?? "NormalBoost",
-            gameSpeed: mutators.gameSpeed ?? "Default",
             maxScore: mutators.maxScore ?? "Unlimited",
+            overtime: mutators.overtime,
+            boostAmount: mutators.boostAmount ?? "NormalBoost",
+            boostStrength: mutators.boostStrength,
+            gameSpeed: mutators.gameSpeed ?? "Default",
+            ballMaxSpeed: mutators.ballMaxSpeed,
+            ballType: mutators.ballType,
+            ballWeight: mutators.ballWeight,
+            ballSize: mutators.ballSize,
+            ballBounciness: mutators.ballBounciness,
+            gravity: mutators.gravity,
+            demolish: mutators.demolish,
+            respawnTime: mutators.respawnTime,
+            rumble: mutators.rumble,
+            multiBall: mutators.multiBall,
+            jump: mutators.jump,
+            inputRestriction: mutators.inputRestriction,
             skipReplays: Boolean(mutators.skipReplays),
             launcher,
             launcherArg,
@@ -1398,9 +1420,23 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               customCars: customPitchCars,
               includeLocalHumanBlue: hostTeam !== "spectator",
               matchLength: mutators.matchLength ?? "FiveMinutes",
-              boostAmount: mutators.boostAmount ?? "NormalBoost",
-              gameSpeed: mutators.gameSpeed ?? "Default",
               maxScore: mutators.maxScore ?? "Unlimited",
+              overtime: mutators.overtime,
+              boostAmount: mutators.boostAmount ?? "NormalBoost",
+              boostStrength: mutators.boostStrength,
+              gameSpeed: mutators.gameSpeed ?? "Default",
+              ballMaxSpeed: mutators.ballMaxSpeed,
+              ballType: mutators.ballType,
+              ballWeight: mutators.ballWeight,
+              ballSize: mutators.ballSize,
+              ballBounciness: mutators.ballBounciness,
+              gravity: mutators.gravity,
+              demolish: mutators.demolish,
+              respawnTime: mutators.respawnTime,
+              rumble: mutators.rumble,
+              multiBall: mutators.multiBall,
+              jump: mutators.jump,
+              inputRestriction: mutators.inputRestriction,
               skipReplays: Boolean(mutators.skipReplays),
               launcher: "NoLaunch",
             });
@@ -1503,9 +1539,23 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             customCars: customPitchCars,
             includeLocalHumanBlue: hostTeam === "blue",
             matchLength: mutators.matchLength ?? "FiveMinutes",
-            boostAmount: mutators.boostAmount ?? "NormalBoost",
-            gameSpeed: mutators.gameSpeed ?? "Default",
             maxScore: mutators.maxScore ?? "Unlimited",
+            overtime: mutators.overtime,
+            boostAmount: mutators.boostAmount ?? "NormalBoost",
+            boostStrength: mutators.boostStrength,
+            gameSpeed: mutators.gameSpeed ?? "Default",
+            ballMaxSpeed: mutators.ballMaxSpeed,
+            ballType: mutators.ballType,
+            ballWeight: mutators.ballWeight,
+            ballSize: mutators.ballSize,
+            ballBounciness: mutators.ballBounciness,
+            gravity: mutators.gravity,
+            demolish: mutators.demolish,
+            respawnTime: mutators.respawnTime,
+            rumble: mutators.rumble,
+            multiBall: mutators.multiBall,
+            jump: mutators.jump,
+            inputRestriction: mutators.inputRestriction,
             skipReplays: Boolean(mutators.skipReplays),
             launcher: "NoLaunch",
           });

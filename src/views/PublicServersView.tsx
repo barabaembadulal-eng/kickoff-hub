@@ -3,19 +3,25 @@ import {
   Cloud,
   Globe,
   Lock,
+  Minus,
   Play,
+  Plus,
   RefreshCw,
+  RotateCcw,
   Search,
+  SlidersHorizontal,
   Users,
   X,
 } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
-import { ARENA_PRESETS, RANDOM_ALL_ARENA_KEY, getPresetBotsForMatch } from "../lib/catalog";
+import { ARENA_PRESETS, RANDOM_ALL_ARENA_KEY, getArenaDisplayName, getPresetBotsForMatch } from "../lib/catalog";
 import {
   type DifficultyTier,
   type GameMode,
   type HardSubTier,
+  type MatchMutators,
   type RLLobbyListing,
+  type TeamSlot,
 } from "../types/hub";
 
 const CLOUD_PRESET_MODES: Array<{ mode: GameMode; label: string; blueBots: number; orangeBots: number }> = [
@@ -31,14 +37,32 @@ const CLOUD_PRESET_MODES: Array<{ mode: GameMode; label: string; blueBots: numbe
 const CLOUD_RANKS: Array<{
   id: "diamond" | "champ" | "gc" | "ssl";
   short: string;
+  label: string;
   difficulty: DifficultyTier;
   hardSubTier: HardSubTier;
 }> = [
-  { id: "diamond", short: "DIA", difficulty: "easy", hardSubTier: "gc" },
-  { id: "champ", short: "CHP", difficulty: "medium", hardSubTier: "gc" },
-  { id: "gc", short: "GC", difficulty: "hard", hardSubTier: "gc" },
-  { id: "ssl", short: "SSL", difficulty: "hard", hardSubTier: "ssl" },
+  { id: "diamond", short: "DIA", label: "Diamond", difficulty: "easy", hardSubTier: "gc" },
+  { id: "champ", short: "CHP", label: "Champion", difficulty: "medium", hardSubTier: "gc" },
+  { id: "gc", short: "GC", label: "Grand Champ", difficulty: "hard", hardSubTier: "gc" },
+  { id: "ssl", short: "SSL", label: "SSL", difficulty: "hard", hardSubTier: "ssl" },
 ];
+
+const DEFAULT_CLOUD_MUTATORS: MatchMutators = {
+  matchLength: "FiveMinutes",
+  maxScore: "Unlimited",
+  boostAmount: "NormalBoost",
+  boostStrength: "One",
+  gameSpeed: "Default",
+  gravity: "Default",
+  ballSize: "Default",
+  ballType: "Default",
+  ballBounciness: "Default",
+  ballWeight: "Default",
+  demolish: "Default",
+  respawnTime: "ThreeSeconds",
+  rumble: "Off",
+  skipReplays: false,
+};
 
 function readCloudPref<T>(key: string, fallback: T): T {
   try {
@@ -55,7 +79,43 @@ function writeCloudPref(key: string, value: unknown) {
   } catch {}
 }
 
-type PublicSubTab = "lobbies" | "cloud_bots";
+type PublicSubTab = "setup" | "cloud_bots" | "lobbies";
+
+function CloudPillGroup<T extends string>({
+  label,
+  value,
+  options,
+  onChange,
+}: {
+  label: string;
+  value: T;
+  options: Array<[T, string]>;
+  onChange: (val: T) => void;
+}) {
+  return (
+    <div className="p-4 rounded-xl bg-[#0F131D] border border-[#1E2434] space-y-2.5">
+      <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8B94A7]">
+        {label}
+      </div>
+      <div className="flex flex-wrap gap-1.5">
+        {options.map(([val, lbl]) => (
+          <button
+            key={val}
+            type="button"
+            onClick={() => onChange(val)}
+            className={`h-8 px-3 rounded-lg font-fc text-xs tracking-wide transition-colors press-scale ${
+              value === val
+                ? "bg-[#D9FF3F] text-[#090A0D]"
+                : "bg-[#161B28] text-[#B8C0D0] hover:text-white border border-[#242B3D]"
+            }`}
+          >
+            {lbl}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+}
 
 export function PublicServersView() {
   const {
@@ -77,15 +137,17 @@ export function PublicServersView() {
     stopOfflineMatch,
   } = useHubStore();
 
-  const [subTab, setSubTab] = useState<PublicSubTab>(() => readCloudPref<PublicSubTab>("subTab", "lobbies"));
+  const [subTab, setSubTab] = useState<PublicSubTab>(() => readCloudPref<PublicSubTab>("subTabV2", "setup"));
   const [query, setQuery] = useState("");
   const [rankFilter, setRankFilter] = useState<"all" | "ssl" | "gc" | "champ" | "diamond">("all");
-  const [cloudMode, setCloudMode] = useState<GameMode>(() => readCloudPref<GameMode>("cloudMode", "2v2"));
   const [cloudBlueBotCount, setCloudBlueBotCount] = useState<number>(() =>
     readCloudPref<number>("cloudBlueBotCount", 1)
   );
   const [cloudOrangeBotCount, setCloudOrangeBotCount] = useState<number>(() =>
     readCloudPref<number>("cloudOrangeBotCount", 2)
+  );
+  const [cloudHostTeam, setCloudHostTeam] = useState<TeamSlot>(() =>
+    readCloudPref<TeamSlot>("cloudHostTeam", "blue")
   );
   const [cloudDifficulty, setCloudDifficulty] = useState<DifficultyTier>(() =>
     readCloudPref<DifficultyTier>("cloudDifficulty", "hard")
@@ -96,33 +158,28 @@ export function PublicServersView() {
   const [cloudArena, setCloudArena] = useState<string>(() =>
     readCloudPref<string>("cloudArena", RANDOM_ALL_ARENA_KEY)
   );
-  const [selectedBot, setSelectedBot] = useState<string>(() => readCloudPref<string>("selectedBot", ""));
+  const [cloudBlueCustom, setCloudBlueCustom] = useState<string[]>(() =>
+    readCloudPref<string[]>("cloudBlueCustom", [])
+  );
+  const [cloudOrangeCustom, setCloudOrangeCustom] = useState<string[]>(() =>
+    readCloudPref<string[]>("cloudOrangeCustom", [])
+  );
+  const [cloudMutators, setCloudMutators] = useState<MatchMutators>(() => ({
+    ...DEFAULT_CLOUD_MUTATORS,
+    ...readCloudPref<Partial<MatchMutators>>("cloudMutators", {}),
+  }));
   const [passwords, setPasswords] = useState<Record<string, string>>({});
 
-  useEffect(() => {
-    writeCloudPref("subTab", subTab);
-  }, [subTab]);
-  useEffect(() => {
-    writeCloudPref("cloudMode", cloudMode);
-  }, [cloudMode]);
-  useEffect(() => {
-    writeCloudPref("cloudBlueBotCount", cloudBlueBotCount);
-  }, [cloudBlueBotCount]);
-  useEffect(() => {
-    writeCloudPref("cloudOrangeBotCount", cloudOrangeBotCount);
-  }, [cloudOrangeBotCount]);
-  useEffect(() => {
-    writeCloudPref("cloudDifficulty", cloudDifficulty);
-  }, [cloudDifficulty]);
-  useEffect(() => {
-    writeCloudPref("cloudSubTier", cloudSubTier);
-  }, [cloudSubTier]);
-  useEffect(() => {
-    writeCloudPref("cloudArena", cloudArena);
-  }, [cloudArena]);
-  useEffect(() => {
-    writeCloudPref("selectedBot", selectedBot);
-  }, [selectedBot]);
+  useEffect(() => writeCloudPref("subTabV2", subTab), [subTab]);
+  useEffect(() => writeCloudPref("cloudBlueBotCount", cloudBlueBotCount), [cloudBlueBotCount]);
+  useEffect(() => writeCloudPref("cloudOrangeBotCount", cloudOrangeBotCount), [cloudOrangeBotCount]);
+  useEffect(() => writeCloudPref("cloudHostTeam", cloudHostTeam), [cloudHostTeam]);
+  useEffect(() => writeCloudPref("cloudDifficulty", cloudDifficulty), [cloudDifficulty]);
+  useEffect(() => writeCloudPref("cloudSubTier", cloudSubTier), [cloudSubTier]);
+  useEffect(() => writeCloudPref("cloudArena", cloudArena), [cloudArena]);
+  useEffect(() => writeCloudPref("cloudBlueCustom", cloudBlueCustom), [cloudBlueCustom]);
+  useEffect(() => writeCloudPref("cloudOrangeCustom", cloudOrangeCustom), [cloudOrangeCustom]);
+  useEffect(() => writeCloudPref("cloudMutators", cloudMutators), [cloudMutators]);
 
   useEffect(() => {
     refreshRlLobbies();
@@ -166,52 +223,11 @@ export function PublicServersView() {
   }, [rocketHostBots, rankFilter, query]);
 
   const activeServer = rocketHostServers.find((s) => s.address === selectedRocketHostServer);
-  const effectiveBlueSize = Math.max(1, Math.min(4, 1 + cloudBlueBotCount));
-  const effectiveOrangeSize = Math.max(1, Math.min(4, Math.max(1, cloudOrangeBotCount)));
+  const humanBlue = cloudHostTeam === "blue" ? 1 : 0;
+  const humanOrange = cloudHostTeam === "orange" ? 1 : 0;
+  const effectiveBlueSize = Math.max(1, Math.min(4, humanBlue + cloudBlueBotCount));
+  const effectiveOrangeSize = Math.max(1, Math.min(4, Math.max(1, humanOrange + cloudOrangeBotCount)));
   const effectiveMode = `${effectiveBlueSize}v${effectiveOrangeSize}` as GameMode;
-
-  const handleLaunchCloud = (botOverride?: string) => {
-    const bot = botOverride ?? selectedBot;
-    const orangeBots =
-      cloudOrangeBotCount <= 0
-        ? []
-        : bot
-          ? Array.from({ length: cloudOrangeBotCount }, () => bot)
-          : getPresetBotsForMatch(
-              cloudDifficulty,
-              cloudSubTier,
-              "rockethost",
-              cloudOrangeBotCount,
-              rocketHostBots,
-              effectiveMode
-            );
-    const blueBots =
-      cloudBlueBotCount > 0
-        ? getPresetBotsForMatch(
-            cloudDifficulty,
-            cloudSubTier,
-            "rockethost",
-            cloudBlueBotCount,
-            rocketHostBots,
-            effectiveMode
-          )
-        : [];
-
-    launchPublicCloudMatch({
-      mode: effectiveMode,
-      difficulty: cloudDifficulty,
-      hardSubTier: cloudSubTier,
-      arena: cloudArena,
-      blueBots,
-      orangeBots,
-      serverAddress: selectedRocketHostServer,
-    });
-  };
-
-  const handleJoinLobby = (lobby: RLLobbyListing) => {
-    const pw = passwords[lobby.id] || "";
-    joinPublicLobby(lobby, pw);
-  };
 
   const activeRank =
     CLOUD_RANKS.find((r) =>
@@ -224,191 +240,722 @@ export function PublicServersView() {
             : r.id === "gc"
     ) || CLOUD_RANKS[3];
 
+  const activeCloudMutatorCount = useMemo(() => {
+    let c = 0;
+    if (cloudMutators.matchLength !== "FiveMinutes") c++;
+    if (cloudMutators.maxScore !== "Unlimited") c++;
+    if (cloudMutators.boostAmount !== "NormalBoost") c++;
+    if (cloudMutators.boostStrength && cloudMutators.boostStrength !== "One") c++;
+    if (cloudMutators.gameSpeed !== "Default") c++;
+    if (cloudMutators.gravity && cloudMutators.gravity !== "Default") c++;
+    if (cloudMutators.ballSize && cloudMutators.ballSize !== "Default") c++;
+    if (cloudMutators.ballType && cloudMutators.ballType !== "Default") c++;
+    if (cloudMutators.ballBounciness && cloudMutators.ballBounciness !== "Default") c++;
+    if (cloudMutators.ballWeight && cloudMutators.ballWeight !== "Default") c++;
+    if (cloudMutators.demolish && cloudMutators.demolish !== "Default") c++;
+    if (cloudMutators.respawnTime && cloudMutators.respawnTime !== "ThreeSeconds") c++;
+    if (cloudMutators.rumble && cloudMutators.rumble !== "Off") c++;
+    return c;
+  }, [cloudMutators]);
+
+  const addCloudBotToSide = (botName: string, side: "blue" | "orange") => {
+    if (side === "blue") {
+      const targetCount = Math.max(1, cloudBlueBotCount);
+      if (cloudBlueBotCount === 0) setCloudBlueBotCount(1);
+      setCloudBlueCustom((prev) => [...prev, botName].slice(-targetCount));
+    } else {
+      const targetCount = Math.max(1, cloudOrangeBotCount);
+      if (cloudOrangeBotCount === 0) setCloudOrangeBotCount(1);
+      setCloudOrangeCustom((prev) => [...prev, botName].slice(-targetCount));
+    }
+  };
+
+  const handleLaunchCloud = (orangeOverride?: string) => {
+    const autoBlue =
+      cloudBlueBotCount > 0
+        ? getPresetBotsForMatch(
+            cloudDifficulty,
+            cloudSubTier,
+            "rockethost",
+            cloudBlueBotCount,
+            rocketHostBots,
+            effectiveMode
+          )
+        : [];
+    const autoOrange =
+      cloudOrangeBotCount > 0
+        ? getPresetBotsForMatch(
+            cloudDifficulty,
+            cloudSubTier,
+            "rockethost",
+            cloudOrangeBotCount,
+            rocketHostBots,
+            effectiveMode
+          )
+        : [];
+
+    const blueBots =
+      cloudBlueBotCount <= 0
+        ? []
+        : Array.from({ length: cloudBlueBotCount }, (_, i) => cloudBlueCustom[i] || autoBlue[i] || "Wisp");
+    const orangeBots =
+      cloudOrangeBotCount <= 0
+        ? []
+        : orangeOverride
+          ? Array.from({ length: cloudOrangeBotCount }, () => orangeOverride)
+          : Array.from({ length: cloudOrangeBotCount }, (_, i) => cloudOrangeCustom[i] || autoOrange[i] || "Wisp");
+
+    launchPublicCloudMatch({
+      mode: effectiveMode,
+      difficulty: cloudDifficulty,
+      hardSubTier: cloudSubTier,
+      arena: cloudArena,
+      blueBots,
+      orangeBots,
+      serverAddress: selectedRocketHostServer,
+      mutators: cloudMutators,
+      hostTeam: cloudHostTeam,
+    });
+  };
+
+  const handleJoinLobby = (lobby: RLLobbyListing) => {
+    const pw = passwords[lobby.id] || "";
+    joinPublicLobby(lobby, pw);
+  };
+
   return (
-    <div className="h-full w-full grid grid-cols-1 lg:grid-cols-[344px_1fr] overflow-hidden bg-[#090A0D]">
-      {/* LEFT CONTROL RAIL — Public Cloud Quick Host */}
-      <aside className="h-full border-r border-[#1E222E] bg-[#0E1015] flex flex-col overflow-hidden">
-        <div className="flex-1 overflow-y-auto divide-y divide-[#1A1E29]">
-          <div className="p-5 space-y-2.5">
-            <div className="flex items-center justify-between">
-              <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-amber-300">
-                Public Servers &amp; Cloud
-              </span>
-              <span className="font-mono-num text-[10px] text-[#7D8599]">NO-EAC</span>
-            </div>
-            <p className="text-[11px] text-[#9AA3B5] leading-relaxed">
-              Browse live BakkesMod / RLLobby servers or spin up a 0% CPU RocketHost cloud match.
-              Matches here are <span className="text-amber-200 font-medium">publicly listed</span> — use{" "}
-              <span className="text-emerald-300 font-medium">PLAY</span> for 100% locked private lobbies.
-            </p>
-          </div>
+    <div className="h-full w-full flex flex-col overflow-hidden bg-[#090A0D]">
+      {/* Top Studio Navigation */}
+      <div className="px-8 py-4 border-b border-[#1E222E] bg-[#0B0C10] flex items-center justify-between gap-4 flex-wrap shrink-0">
+        <div className="flex items-center gap-4 flex-wrap">
+          <h1 className="font-fc text-3xl text-white tracking-[-0.03em]">PUBLIC CLOUD</h1>
 
-          <div className="p-5 space-y-3">
-            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
-              Quick Cloud Bot Match
-            </div>
-
-            <div className="grid grid-cols-4 gap-1">
-              {CLOUD_PRESET_MODES.map((p) => {
-                const active = cloudBlueBotCount === p.blueBots && cloudOrangeBotCount === p.orangeBots;
-                return (
-                  <button
-                    key={p.mode}
-                    type="button"
-                    onClick={() => {
-                      setCloudMode(p.mode);
-                      setCloudBlueBotCount(p.blueBots);
-                      setCloudOrangeBotCount(p.orangeBots);
-                    }}
-                    className={`h-8 rounded text-xs font-fc tracking-wide transition-colors press-scale ${
-                      active
-                        ? "bg-[#D9FF3F] text-[#090A0D]"
-                        : "bg-[#151821] text-[#9AA3B5] hover:bg-[#1E222E] hover:text-white"
-                    }`}
-                  >
-                    {p.label}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Independent Team Bot Counts (1v3, 1v4, 2v4, custom asymmetric setups) */}
-            <div className="grid grid-cols-2 gap-2">
-              <div className="rounded bg-[#121621] border border-[#232A3C] px-2.5 py-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-400">
-                  Blue Bots (Teammates)
-                </div>
-                <div className="mt-1.5 flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => setCloudBlueBotCount((c) => Math.max(0, c - 1))}
-                    className="w-7 h-7 rounded bg-[#1B2030] hover:bg-[#262E44] text-white font-bold text-sm"
-                  >
-                    –
-                  </button>
-                  <span className="font-mono-num text-sm font-bold text-white">{cloudBlueBotCount}</span>
-                  <button
-                    type="button"
-                    onClick={() => setCloudBlueBotCount((c) => Math.min(3, c + 1))}
-                    className="w-7 h-7 rounded bg-[#1B2030] hover:bg-[#262E44] text-white font-bold text-sm"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-
-              <div className="rounded bg-[#121621] border border-[#232A3C] px-2.5 py-2">
-                <div className="text-[10px] font-semibold uppercase tracking-wider text-orange-400">
-                  Orange Bots (Opponents)
-                </div>
-                <div className="mt-1.5 flex items-center justify-between">
-                  <button
-                    type="button"
-                    onClick={() => setCloudOrangeBotCount((c) => Math.max(0, c - 1))}
-                    className="w-7 h-7 rounded bg-[#1B2030] hover:bg-[#262E44] text-white font-bold text-sm"
-                  >
-                    –
-                  </button>
-                  <span className="font-mono-num text-sm font-bold text-white">{cloudOrangeBotCount}</span>
-                  <button
-                    type="button"
-                    onClick={() => setCloudOrangeBotCount((c) => Math.min(4, c + 1))}
-                    className="w-7 h-7 rounded bg-[#1B2030] hover:bg-[#262E44] text-white font-bold text-sm"
-                  >
-                    +
-                  </button>
-                </div>
-              </div>
-            </div>
-
-            <div className="grid grid-cols-4 gap-1">
-              {CLOUD_RANKS.map((r) => {
-                const active = activeRank.id === r.id;
-                return (
-                  <button
-                    key={r.id}
-                    type="button"
-                    onClick={() => {
-                      setCloudDifficulty(r.difficulty);
-                      setCloudSubTier(r.hardSubTier);
-                      setSelectedBot("");
-                    }}
-                    className={`h-8 rounded text-[11px] font-fc border transition-colors press-scale ${
-                      active
-                        ? "bg-white text-[#090A0D] border-white"
-                        : "bg-[#151821] border-[#242937] text-[#9AA3B5] hover:text-white"
-                    }`}
-                  >
-                    {r.short}
-                  </button>
-                );
-              })}
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={cloudArena}
-                onChange={(e) => setCloudArena(e.target.value)}
-                className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
+          <div className="inline-flex p-1 rounded-xl bg-[#121621] border border-[#22283A] gap-1">
+            {(
+              [
+                { id: "setup" as PublicSubTab, label: `MATCH & MUTATORS${activeCloudMutatorCount > 0 ? ` (${activeCloudMutatorCount})` : ""}`, Icon: SlidersHorizontal },
+                { id: "cloud_bots" as PublicSubTab, label: `CLOUD BOTS (${rocketHostBots.length})`, Icon: Cloud },
+                { id: "lobbies" as PublicSubTab, label: `LIVE SERVERS (${rlLobbies.length})`, Icon: Globe },
+              ]
+            ).map(({ id, label, Icon }) => (
+              <button
+                key={id}
+                type="button"
+                onClick={() => setSubTab(id)}
+                className={`h-9 px-4 rounded-lg font-fc text-xs tracking-wider flex items-center gap-2 transition-colors press-scale ${
+                  subTab === id
+                    ? "bg-[#D9FF3F] text-[#090A0D]"
+                    : "text-[#9AA3B5] hover:text-white hover:bg-white/[0.04]"
+                }`}
               >
-                <option value={RANDOM_ALL_ARENA_KEY} className="bg-[#0E1015]">
-                  All Arenas (Auto-Rotate · {ARENA_PRESETS.length})
-                </option>
-                {ARENA_PRESETS.map((a) => (
-                  <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-
-              <select
-                value={selectedRocketHostServer}
-                onChange={(e) => setSelectedRocketHostServer(e.target.value)}
-                className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
-              >
-                {rocketHostServers.length === 0 && (
-                  <option value="" className="bg-[#0E1015]">
-                    Auto Region
-                  </option>
-                )}
-                {rocketHostServers.map((srv) => (
-                  <option key={srv.address} value={srv.address} className="bg-[#0E1015]">
-                    {srv.location} {srv.latencyMs ? `${srv.latencyMs}ms` : ""}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            {selectedBot && (
-              <div className="flex items-center justify-between px-2.5 py-1.5 rounded bg-[#151821] border border-[#242937] text-xs">
-                <span className="text-[#9AA3B5] truncate">
-                  Bot: <span className="text-white font-semibold">{selectedBot}</span>
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setSelectedBot("")}
-                  className="text-[#7D8599] hover:text-white"
-                >
-                  <X className="w-3.5 h-3.5" />
-                </button>
-              </div>
-            )}
+                <Icon className="w-3.5 h-3.5" />
+                <span>{label}</span>
+              </button>
+            ))}
           </div>
         </div>
 
-        {/* Sticky Primary Button with Left-to-Right 0-100% Loader */}
-        <div className="p-5 border-t border-[#1E222E] bg-[#0B0C10] space-y-2.5 shrink-0">
+        <button
+          type="button"
+          onClick={() => {
+            refreshRlLobbies();
+            refreshCloudServers();
+          }}
+          className="h-9 px-3.5 rounded-lg bg-[#151A26] hover:bg-[#1E2538] border border-[#252D40] text-xs font-medium text-white flex items-center gap-2 press-scale"
+        >
+          <RefreshCw className={`w-3.5 h-3.5 text-[#D9FF3F] ${loadingCloud || loadingLobbies ? "animate-spin" : ""}`} />
+          <span>Refresh</span>
+        </button>
+      </div>
+
+      {/* Main Content Area */}
+      <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6">
+        <div className="max-w-6xl mx-auto space-y-6">
+          {subTab === "setup" && (
+            <>
+              {/* Top 3 Core Match Settings Cards */}
+              <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+                {/* Teams & Bots */}
+                <div className="p-5 rounded-2xl bg-[#0F131D] border border-[#1E2434] space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8B94A7]">
+                      Team &amp; Bot Counts
+                    </span>
+                    <span className="font-fc text-sm text-[#D9FF3F]">{effectiveMode.toUpperCase()}</span>
+                  </div>
+
+                  <div className="grid grid-cols-2 gap-3">
+                    <div className="p-3 rounded-xl bg-[#0B1220] border border-sky-500/35 flex items-center justify-between">
+                      <button
+                        type="button"
+                        disabled={cloudBlueBotCount <= 0}
+                        onClick={() => setCloudBlueBotCount((v) => Math.max(0, v - 1))}
+                        className="w-7 h-7 rounded-md bg-[#162136] text-sky-200 disabled:opacity-30 flex items-center justify-center"
+                        aria-label="Fewer Blue bots"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="text-center">
+                        <div className="text-[9px] font-fc text-sky-300">BLUE BOTS</div>
+                        <div className="font-fc text-xl text-white leading-none">{cloudBlueBotCount}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={cloudBlueBotCount >= 4}
+                        onClick={() => setCloudBlueBotCount((v) => Math.min(4, v + 1))}
+                        className="w-7 h-7 rounded-md bg-[#162136] text-sky-200 disabled:opacity-30 flex items-center justify-center"
+                        aria-label="More Blue bots"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+
+                    <div className="p-3 rounded-xl bg-[#1C120C] border border-orange-500/35 flex items-center justify-between">
+                      <button
+                        type="button"
+                        disabled={cloudOrangeBotCount <= 0}
+                        onClick={() => setCloudOrangeBotCount((v) => Math.max(0, v - 1))}
+                        className="w-7 h-7 rounded-md bg-[#2E1B11] text-orange-200 disabled:opacity-30 flex items-center justify-center"
+                        aria-label="Fewer Orange bots"
+                      >
+                        <Minus className="w-3.5 h-3.5" />
+                      </button>
+                      <div className="text-center">
+                        <div className="text-[9px] font-fc text-orange-300">ORANGE BOTS</div>
+                        <div className="font-fc text-xl text-white leading-none">{cloudOrangeBotCount}</div>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={cloudOrangeBotCount >= 4}
+                        onClick={() => setCloudOrangeBotCount((v) => Math.min(4, v + 1))}
+                        className="w-7 h-7 rounded-md bg-[#2E1B11] text-orange-200 disabled:opacity-30 flex items-center justify-center"
+                        aria-label="More Orange bots"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="flex flex-wrap gap-1.5">
+                    {CLOUD_PRESET_MODES.map((p) => {
+                      const active = cloudBlueBotCount === p.blueBots && cloudOrangeBotCount === p.orangeBots;
+                      return (
+                        <button
+                          key={p.mode}
+                          type="button"
+                          onClick={() => {
+                            setCloudBlueBotCount(p.blueBots);
+                            setCloudOrangeBotCount(p.orangeBots);
+                          }}
+                          className={`h-7 px-2.5 rounded-md font-fc text-[11px] transition-colors ${
+                            active
+                              ? "bg-[#D9FF3F] text-[#090A0D]"
+                              : "bg-[#151A26] text-[#9AA3B5] hover:text-white"
+                          }`}
+                        >
+                          {p.label}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Rank & Your Team */}
+                <div className="p-5 rounded-2xl bg-[#0F131D] border border-[#1E2434] space-y-4">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8B94A7]">
+                      Cloud Bot Skill &amp; Side
+                    </span>
+                    <span className="font-fc text-xs text-white">{activeRank.label.toUpperCase()}</span>
+                  </div>
+
+                  <div className="grid grid-cols-4 gap-2">
+                    {CLOUD_RANKS.map((r) => (
+                      <button
+                        key={r.id}
+                        type="button"
+                        onClick={() => {
+                          setCloudDifficulty(r.difficulty);
+                          setCloudSubTier(r.hardSubTier);
+                        }}
+                        className={`h-10 rounded-lg font-fc text-xs tracking-wider transition-colors press-scale ${
+                          activeRank.id === r.id
+                            ? "bg-[#D9FF3F] text-[#090A0D]"
+                            : "bg-[#161B28] text-[#9AA3B5] hover:text-white border border-[#242B3D]"
+                        }`}
+                      >
+                        {r.short}
+                      </button>
+                    ))}
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        ["blue", "PLAY BLUE"],
+                        ["orange", "PLAY ORANGE"],
+                        ["spectator", "SPECTATE"],
+                      ] as Array<[TeamSlot, string]>
+                    ).map(([t, lbl]) => (
+                      <button
+                        key={t}
+                        type="button"
+                        onClick={() => setCloudHostTeam(t)}
+                        className={`h-8 rounded-lg font-fc text-[10px] tracking-wider transition-colors ${
+                          cloudHostTeam === t
+                            ? t === "blue"
+                              ? "bg-sky-500 text-white"
+                              : t === "orange"
+                                ? "bg-orange-500 text-white"
+                                : "bg-white text-[#090A0D]"
+                            : "bg-[#161B28] text-[#9AA3B5] hover:text-white"
+                        }`}
+                      >
+                        {lbl}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* Region & Arena */}
+                <div className="p-5 rounded-2xl bg-[#0F131D] border border-[#1E2434] space-y-3.5">
+                  <div className="text-[11px] font-semibold uppercase tracking-[0.12em] text-[#8B94A7]">
+                    Cloud Region &amp; Arena
+                  </div>
+
+                  <select
+                    value={selectedRocketHostServer}
+                    onChange={(e) => setSelectedRocketHostServer(e.target.value)}
+                    aria-label="Cloud Server Region"
+                    className="w-full h-10 px-3 rounded-lg bg-[#161B28] border border-[#252D40] text-xs font-medium text-white focus:outline-none focus:border-[#D9FF3F]"
+                  >
+                    {rocketHostServers.length === 0 ? (
+                      <option value="">Loading regions...</option>
+                    ) : (
+                      rocketHostServers.map((s) => (
+                        <option key={s.address} value={s.address} className="bg-[#0E1015]">
+                          {s.location} {s.latencyMs !== null ? `(${s.latencyMs}ms)` : ""}
+                        </option>
+                      ))
+                    )}
+                  </select>
+
+                  <select
+                    value={cloudArena}
+                    onChange={(e) => setCloudArena(e.target.value)}
+                    aria-label="Cloud Arena"
+                    className="w-full h-10 px-3 rounded-lg bg-[#161B28] border border-[#252D40] text-xs font-medium text-white focus:outline-none focus:border-[#D9FF3F]"
+                  >
+                    <option value={RANDOM_ALL_ARENA_KEY} className="bg-[#0E1015]">
+                      All Arenas (Auto-Rotate · {ARENA_PRESETS.length} Maps)
+                    </option>
+                    {ARENA_PRESETS.map((a) => (
+                      <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
+                        {a.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              {/* Selected Custom Cloud Bots Strip */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                <div className="p-4 rounded-xl bg-[#0D131E] border border-sky-500/25 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-fc text-xs text-sky-300">BLUE BOTS:</span>
+                    {cloudBlueCustom.length === 0 ? (
+                      <span className="text-xs text-[#7D8599]">Auto ({activeRank.label})</span>
+                    ) : (
+                      cloudBlueCustom.map((b, i) => (
+                        <button
+                          key={`${b}-${i}`}
+                          type="button"
+                          onClick={() => setCloudBlueCustom((p) => p.filter((_, idx) => idx !== i))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-sky-500/15 border border-sky-400/35 text-xs text-sky-200 hover:bg-rose-500/25"
+                        >
+                          <span>{b}</span>
+                          <X className="w-3 h-3" />
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab("cloud_bots")}
+                    className="text-xs font-fc text-[#D9FF3F] hover:underline"
+                  >
+                    + PICK BOTS
+                  </button>
+                </div>
+
+                <div className="p-4 rounded-xl bg-[#18110D] border border-orange-500/25 flex items-center justify-between gap-2 flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    <span className="font-fc text-xs text-orange-300">ORANGE BOTS:</span>
+                    {cloudOrangeCustom.length === 0 ? (
+                      <span className="text-xs text-[#7D8599]">Auto ({activeRank.label})</span>
+                    ) : (
+                      cloudOrangeCustom.map((b, i) => (
+                        <button
+                          key={`${b}-${i}`}
+                          type="button"
+                          onClick={() => setCloudOrangeCustom((p) => p.filter((_, idx) => idx !== i))}
+                          className="inline-flex items-center gap-1 px-2.5 py-1 rounded-md bg-orange-500/15 border border-orange-400/35 text-xs text-orange-200 hover:bg-rose-500/25"
+                        >
+                          <span>{b}</span>
+                          <X className="w-3 h-3" />
+                        </button>
+                      ))
+                    )}
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setSubTab("cloud_bots")}
+                    className="text-xs font-fc text-[#D9FF3F] hover:underline"
+                  >
+                    + PICK BOTS
+                  </button>
+                </div>
+              </div>
+
+              {/* Full Real RocketHost Cloud Mutators */}
+              <div className="space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-fc text-xl text-white tracking-wide">CLOUD MATCH MUTATORS</h2>
+                  <button
+                    type="button"
+                    onClick={() => setCloudMutators(DEFAULT_CLOUD_MUTATORS)}
+                    className="h-8 px-3 rounded-lg bg-[#161B28] hover:bg-[#20273A] border border-[#283044] text-xs font-fc text-[#D7DCE7] flex items-center gap-1.5"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5 text-[#D9FF3F]" />
+                    <span>RESET</span>
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  <CloudPillGroup
+                    label="Match Length"
+                    value={cloudMutators.matchLength}
+                    options={[
+                      ["FiveMinutes", "5 Min"],
+                      ["TenMinutes", "10 Min"],
+                      ["TwentyMinutes", "20 Min"],
+                      ["Unlimited", "Unlimited"],
+                    ]}
+                    onChange={(matchLength) => setCloudMutators((m) => ({ ...m, matchLength }))}
+                  />
+                  <CloudPillGroup
+                    label="Max Score"
+                    value={cloudMutators.maxScore}
+                    options={[
+                      ["Unlimited", "Unlimited"],
+                      ["OneGoal", "1 Goal"],
+                      ["ThreeGoals", "3 Goals"],
+                      ["FiveGoals", "5 Goals"],
+                      ["TenGoals", "10 Goals"],
+                    ]}
+                    onChange={(maxScore) => setCloudMutators((m) => ({ ...m, maxScore }))}
+                  />
+                  <CloudPillGroup
+                    label="Boost Amount"
+                    value={cloudMutators.boostAmount}
+                    options={[
+                      ["NormalBoost", "Default"],
+                      ["UnlimitedBoost", "Unlimited"],
+                      ["SlowRecharge", "Slow Recharge"],
+                      ["RapidRecharge", "Fast Recharge"],
+                      ["NoBoost", "No Boost"],
+                    ]}
+                    onChange={(boostAmount) => setCloudMutators((m) => ({ ...m, boostAmount }))}
+                  />
+                  <CloudPillGroup
+                    label="Boost Strength"
+                    value={cloudMutators.boostStrength || "One"}
+                    options={[
+                      ["One", "1x"],
+                      ["OneAndAHalf", "1.5x"],
+                      ["Two", "2x"],
+                      ["Ten", "10x"],
+                    ]}
+                    onChange={(boostStrength) => setCloudMutators((m) => ({ ...m, boostStrength }))}
+                  />
+                  <CloudPillGroup
+                    label="Game Speed"
+                    value={cloudMutators.gameSpeed}
+                    options={[
+                      ["Default", "Default"],
+                      ["SloMo", "Slo-Mo"],
+                      ["TimeWarp", "Time Warp"],
+                    ]}
+                    onChange={(gameSpeed) => setCloudMutators((m) => ({ ...m, gameSpeed }))}
+                  />
+                  <CloudPillGroup
+                    label="Gravity"
+                    value={cloudMutators.gravity || "Default"}
+                    options={[
+                      ["Default", "Default"],
+                      ["Low", "Low"],
+                      ["High", "High"],
+                      ["SuperHigh", "Super High"],
+                    ]}
+                    onChange={(gravity) => setCloudMutators((m) => ({ ...m, gravity }))}
+                  />
+                  <CloudPillGroup
+                    label="Ball Size & Type"
+                    value={cloudMutators.ballSize || "Default"}
+                    options={[
+                      ["Default", "Default Size"],
+                      ["Small", "Small"],
+                      ["Large", "Large"],
+                      ["Gigantic", "Gigantic"],
+                    ]}
+                    onChange={(ballSize) => setCloudMutators((m) => ({ ...m, ballSize }))}
+                  />
+                  <CloudPillGroup
+                    label="Ball Shape"
+                    value={cloudMutators.ballType || "Default"}
+                    options={[
+                      ["Default", "Soccar"],
+                      ["Cube", "Cube"],
+                      ["Puck", "Puck"],
+                      ["Basketball", "Hoops Ball"],
+                    ]}
+                    onChange={(ballType) => setCloudMutators((m) => ({ ...m, ballType }))}
+                  />
+                  <CloudPillGroup
+                    label="Ball Bounciness"
+                    value={cloudMutators.ballBounciness || "Default"}
+                    options={[
+                      ["Default", "Default"],
+                      ["Low", "Low"],
+                      ["High", "High"],
+                      ["SuperHigh", "Super High"],
+                    ]}
+                    onChange={(ballBounciness) => setCloudMutators((m) => ({ ...m, ballBounciness }))}
+                  />
+                  <CloudPillGroup
+                    label="Demolish & Rumble"
+                    value={cloudMutators.demolish || "Default"}
+                    options={[
+                      ["Default", "Default Demos"],
+                      ["Disabled", "No Demos"],
+                      ["FriendlyFire", "Friendly Fire"],
+                      ["OnContact", "On Contact"],
+                    ]}
+                    onChange={(demolish) => setCloudMutators((m) => ({ ...m, demolish }))}
+                  />
+                  <CloudPillGroup
+                    label="Rumble Items"
+                    value={cloudMutators.rumble || "Off"}
+                    options={[
+                      ["Off", "Off"],
+                      ["DefaultRumble", "Rumble"],
+                      ["Slow", "Slow"],
+                      ["SpringLoaded", "Spring"],
+                      ["SpikesOnly", "Spikes Only"],
+                    ]}
+                    onChange={(rumble) => setCloudMutators((m) => ({ ...m, rumble }))}
+                  />
+                  <CloudPillGroup
+                    label="Respawn Time"
+                    value={cloudMutators.respawnTime || "ThreeSeconds"}
+                    options={[
+                      ["ThreeSeconds", "3s"],
+                      ["TwoSeconds", "2s"],
+                      ["OneSecond", "1s"],
+                      ["DisableGoalReset", "No Goal Reset"],
+                    ]}
+                    onChange={(respawnTime) => setCloudMutators((m) => ({ ...m, respawnTime }))}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {subTab === "cloud_bots" && (
+            <div className="space-y-5">
+              <div className="flex items-center justify-between gap-3 flex-wrap">
+                <div className="inline-flex p-1 rounded-lg bg-[#121621] border border-[#22283A] gap-1">
+                  {(["all", "ssl", "gc", "champ", "diamond"] as const).map((rf) => (
+                    <button
+                      key={rf}
+                      type="button"
+                      onClick={() => setRankFilter(rf)}
+                      className={`h-8 px-3.5 rounded-md font-fc text-xs tracking-wider ${
+                        rankFilter === rf ? "bg-[#D9FF3F] text-[#090A0D]" : "text-[#8B94A7] hover:text-white"
+                      }`}
+                    >
+                      {rf.toUpperCase()}
+                    </button>
+                  ))}
+                </div>
+
+                <div className="relative">
+                  <Search className="w-3.5 h-3.5 text-[#6D7588] absolute left-3 top-1/2 -translate-y-1/2" />
+                  <input
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Search cloud bots..."
+                    className="h-9 pl-8 pr-3 w-56 rounded-lg bg-[#121621] border border-[#22283A] text-xs text-white placeholder:text-[#636C80] focus:outline-none focus:border-[#D9FF3F]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                {filteredCloudBots.map((bot) => (
+                  <div
+                    key={bot.name}
+                    className="p-5 rounded-xl bg-[#0F131D] border border-[#1E2434] hover:border-[#323C56] flex flex-col justify-between gap-4"
+                  >
+                    <div className="space-y-2">
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <div className="font-fc text-lg text-white truncate">{bot.displayName}</div>
+                          <div className="text-[11px] text-[#7D8599] truncate">by {bot.developer}</div>
+                        </div>
+                        <span className="px-2 py-0.5 rounded bg-[#D9FF3F]/15 text-[#D9FF3F] font-fc text-[10px]">
+                          {bot.subTier.toUpperCase()}
+                        </span>
+                      </div>
+                      <p className="text-xs text-[#9AA3B5] line-clamp-2 leading-relaxed">
+                        {bot.description || "0% CPU RocketHost cloud neural bot."}
+                      </p>
+                    </div>
+
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => addCloudBotToSide(bot.name, "blue")}
+                        className="h-8 rounded-lg bg-sky-500/15 hover:bg-sky-500 border border-sky-400/35 text-sky-200 hover:text-white font-fc text-[11px] transition-colors"
+                      >
+                        + BLUE
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => addCloudBotToSide(bot.name, "orange")}
+                        className="h-8 rounded-lg bg-orange-500/15 hover:bg-orange-500 border border-orange-400/35 text-orange-200 hover:text-white font-fc text-[11px] transition-colors"
+                      >
+                        + ORANGE
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleLaunchCloud(bot.name)}
+                        className="h-8 rounded-lg bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-[11px] transition-colors"
+                      >
+                        PLAY
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {subTab === "lobbies" && (
+            <div className="space-y-4">
+              <div className="relative max-w-sm">
+                <Search className="w-3.5 h-3.5 text-[#6D7588] absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={query}
+                  onChange={(e) => setQuery(e.target.value)}
+                  placeholder="Search live public servers..."
+                  className="w-full h-9 pl-8 pr-3 rounded-lg bg-[#121621] border border-[#22283A] text-xs text-white placeholder:text-[#636C80] focus:outline-none focus:border-[#D9FF3F]"
+                />
+              </div>
+
+              {filteredLobbies.length === 0 ? (
+                <div className="p-12 rounded-2xl border border-[#1E2434] bg-[#0F131D] text-center space-y-2">
+                  <div className="font-fc text-lg text-white">NO PUBLIC SERVERS ONLINE RIGHT NOW</div>
+                  <p className="text-xs text-[#8B94A7]">
+                    Host your own 0% CPU RocketHost cloud match in the Match &amp; Mutators tab.
+                  </p>
+                </div>
+              ) : (
+                <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                  {filteredLobbies.map((lobby) => (
+                    <div
+                      key={lobby.id}
+                      className="p-5 rounded-xl bg-[#0F131D] border border-[#1E2434] flex items-center justify-between gap-4 flex-wrap"
+                    >
+                      <div className="min-w-0 space-y-1">
+                        <div className="flex items-center gap-2">
+                          <span className="font-fc text-base text-white truncate">{lobby.name}</span>
+                          {lobby.hasPassword && <Lock className="w-3.5 h-3.5 text-amber-400 shrink-0" />}
+                        </div>
+                        <div className="text-xs text-[#8B94A7] flex items-center gap-2 font-mono-num">
+                          <span>{lobby.map}</span>
+                          <span>·</span>
+                          <span className="inline-flex items-center gap-1 text-emerald-300">
+                            <Users className="w-3 h-3" />
+                            {lobby.playerCount} online
+                          </span>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {lobby.hasPassword && (
+                          <input
+                            type="password"
+                            placeholder="Password"
+                            value={passwords[lobby.id] || ""}
+                            onChange={(e) => setPasswords((p) => ({ ...p, [lobby.id]: e.target.value }))}
+                            className="h-9 w-28 px-2.5 rounded-lg bg-[#161B28] border border-[#252D40] text-xs text-white"
+                          />
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleJoinLobby(lobby)}
+                          className="h-9 px-4 rounded-lg bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-xs tracking-wider"
+                        >
+                          JOIN
+                        </button>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {/* Sticky Bottom Host Cloud Match Bar */}
+      <div className="px-8 py-4 border-t border-[#1E222E] bg-[#0B0D14] flex items-center justify-between gap-4 flex-wrap shrink-0">
+        <div className="flex items-center gap-2.5 flex-wrap text-xs">
+          <span className="font-fc text-base text-white">{effectiveMode.toUpperCase()}</span>
+          <span className="px-2.5 py-1 rounded-md bg-[#161B28] border border-[#242B3D] text-[#D7DCE7] font-mono-num">
+            {activeRank.label}
+          </span>
+          <span className="px-2.5 py-1 rounded-md bg-[#161B28] border border-[#242B3D] text-[#D7DCE7]">
+            {cloudArena === RANDOM_ALL_ARENA_KEY
+              ? `Auto-Rotate (${ARENA_PRESETS.length})`
+              : getArenaDisplayName(cloudArena)}
+          </span>
+          {activeServer && (
+            <span className="px-2.5 py-1 rounded-md bg-[#161B28] border border-[#242B3D] text-emerald-300 font-mono-num">
+              {activeServer.location}
+              {activeServer.latencyMs !== null ? ` · ${activeServer.latencyMs}ms` : ""}
+            </span>
+          )}
+          {activeCloudMutatorCount > 0 && (
+            <span className="px-2.5 py-1 rounded-md bg-[#D9FF3F]/15 border border-[#D9FF3F]/40 text-[#D9FF3F] font-fc">
+              {activeCloudMutatorCount} MUTATOR{activeCloudMutatorCount === 1 ? "" : "S"}
+            </span>
+          )}
+        </div>
+
+        <div className="w-full sm:w-[300px] shrink-0">
           {launching ? (
-            <div className="relative w-full h-12 rounded bg-[#151821] border border-[#2A3042] overflow-hidden select-none">
+            <div className="relative w-full h-11 rounded-lg bg-[#151821] border border-[#2A3042] overflow-hidden">
               <div
-                className="absolute inset-y-0 left-0 bg-[#D9FF3F] transition-[width] duration-300 ease-out"
-                style={{ width: `${Math.max(4, launchPercent)}%` }}
+                className="absolute inset-y-0 left-0 bg-[#D9FF3F] transition-[width] duration-300"
+                style={{ width: `${Math.max(6, launchPercent)}%` }}
               />
-              <div className="relative z-10 h-full flex items-center justify-between px-4 font-fc text-sm tracking-wide">
-                <span className={launchPercent > 45 ? "text-[#090A0D]" : "text-white"}>
-                  LOADING SERVER...
+              <div className="relative z-10 h-full flex items-center justify-between px-4 font-fc text-xs">
+                <span className={launchPercent > 48 ? "text-[#090A0D]" : "text-white"}>
+                  {launchMessage || "ALLOCATING CLOUD..."}
                 </span>
-                <span className={`font-mono-num font-bold ${launchPercent > 75 ? "text-[#090A0D]" : "text-[#D9FF3F]"}`}>
+                <span className={launchPercent > 80 ? "text-[#090A0D]" : "text-[#D9FF3F]"}>
                   {launchPercent}%
                 </span>
               </div>
@@ -417,258 +964,23 @@ export function PublicServersView() {
             <button
               type="button"
               onClick={stopOfflineMatch}
-              className="w-full h-12 rounded bg-rose-600 hover:bg-rose-500 text-white font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
+              className="w-full h-11 rounded-lg bg-rose-600 hover:bg-rose-500 text-white font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
             >
               <X className="w-4 h-4" />
-              <span>END MATCH</span>
+              <span>LEAVE CLOUD MATCH</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={() => handleLaunchCloud()}
-              className="w-full h-12 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
+              className="w-full h-11 rounded-lg bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-sm tracking-wider flex items-center justify-center gap-2 shadow-[0_8px_22px_rgba(217,255,63,0.2)] press-scale"
             >
               <Play className="w-4 h-4 fill-current" />
-              <span>
-                HOST CLOUD {1 + cloudBlueBotCount}V{cloudOrangeBotCount} · {selectedBot || activeRank.short}
-              </span>
+              <span>HOST CLOUD {effectiveMode.toUpperCase()} · {activeRank.short}</span>
             </button>
           )}
-
-          <div className="flex items-center justify-between text-[11px] text-[#6D7588]">
-            <span className="truncate">
-              {launching && launchMessage
-                ? launchMessage
-                : "Public RocketHost · Listed on BakkesMod RLLobby"}
-            </span>
-            {activeServer?.latencyMs && (
-              <span className="font-mono-num shrink-0 ml-2">{activeServer.latencyMs}ms</span>
-            )}
-          </div>
         </div>
-      </aside>
-
-      {/* RIGHT MAIN STAGE — Live BakkesMod / RLLobby Servers & Cloud Bot Roster */}
-      <section className="h-full flex flex-col overflow-hidden">
-        <div className="px-6 py-4 border-b border-[#1E222E] bg-[#0B0C10] flex flex-wrap items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-3">
-            <div className="inline-flex p-0.5 rounded bg-[#12151D] border border-[#222736]">
-              <button
-                type="button"
-                onClick={() => setSubTab("lobbies")}
-                className={`h-8 px-3.5 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                  subTab === "lobbies"
-                    ? "bg-white text-[#090A0D]"
-                    : "text-[#8B94A7] hover:text-white"
-                }`}
-              >
-                <Globe className="w-3.5 h-3.5" />
-                <span>Live BakkesMod Servers ({rlLobbies.length})</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSubTab("cloud_bots")}
-                className={`h-8 px-3.5 rounded text-xs font-semibold flex items-center gap-1.5 transition-colors ${
-                  subTab === "cloud_bots"
-                    ? "bg-white text-[#090A0D]"
-                    : "text-[#8B94A7] hover:text-white"
-                }`}
-              >
-                <Cloud className="w-3.5 h-3.5" />
-                <span>Cloud Bots ({rocketHostBots.length})</span>
-              </button>
-            </div>
-
-            {subTab === "cloud_bots" && (
-              <div className="inline-flex items-center gap-1">
-                {(["all", "ssl", "gc", "champ", "diamond"] as const).map((rf) => (
-                  <button
-                    key={rf}
-                    type="button"
-                    onClick={() => setRankFilter(rf)}
-                    className={`h-7 px-2.5 rounded text-[10px] font-fc tracking-wider transition-colors ${
-                      rankFilter === rf
-                        ? "bg-[#D9FF3F] text-[#090A0D]"
-                        : "bg-[#151821] text-[#8B94A7] hover:text-white"
-                    }`}
-                  >
-                    {rf.toUpperCase()}
-                  </button>
-                ))}
-              </div>
-            )}
-          </div>
-
-          <div className="flex items-center gap-2">
-            <div className="relative">
-              <Search className="w-3.5 h-3.5 text-[#6D7588] absolute left-2.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder={subTab === "lobbies" ? "Search server, map, IP..." : "Search Cloud bots..."}
-                className="h-8 w-52 pl-8 pr-2.5 rounded bg-[#12151D] border border-[#242937] text-xs text-white placeholder:text-[#586073] focus:outline-none focus:border-[#D9FF3F]"
-              />
-            </div>
-
-            <button
-              type="button"
-              onClick={() => {
-                refreshRlLobbies();
-                refreshCloudServers();
-              }}
-              className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#242937] flex items-center gap-1.5 text-xs text-[#D7DCE7] hover:text-white press-scale"
-            >
-              <RefreshCw
-                className={`w-3.5 h-3.5 ${loadingLobbies || loadingCloud ? "animate-spin" : ""}`}
-              />
-              <span>Refresh</span>
-            </button>
-          </div>
-        </div>
-
-        <div className="flex-1 min-h-0 overflow-y-auto p-6">
-          {subTab === "lobbies" ? (
-            filteredLobbies.length === 0 ? (
-              <div className="h-full flex flex-col items-center justify-center text-center p-8 rounded bg-[#0E1015] border border-[#1E222E]">
-                <Globe className="w-6 h-6 text-[#586073] mb-2" />
-                <div className="font-fc text-base text-white">
-                  {loadingLobbies ? "SCANNING LIVE BAKKESMOD SERVERS..." : "NO LIVE PUBLIC LOBBIES RIGHT NOW"}
-                </div>
-                <p className="text-xs text-[#8B94A7] max-w-md mt-1.5">
-                  Lobbies from rllobby.martinn.no appear here live. Click Refresh or switch to Cloud Bots to spawn one.
-                </p>
-              </div>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                {filteredLobbies.map((lobby) => (
-                  <div
-                    key={lobby.id}
-                    className="p-4 rounded bg-[#101218] border border-[#1E222E] hover:border-[#2E3446] flex flex-col justify-between gap-3 transition-colors"
-                  >
-                    <div className="space-y-2">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="font-fc text-sm text-white truncate">
-                            {lobby.name || `${lobby.ipAddress}:${lobby.port}`}
-                          </div>
-                          <div className="font-mono-num text-[11px] text-[#6D7588] truncate">
-                            {lobby.ipAddress}:{lobby.port}
-                          </div>
-                        </div>
-                        <span className="h-6 px-2 rounded bg-[#171B26] border border-[#242938] text-[11px] font-mono-num text-[#D9FF3F] flex items-center gap-1 shrink-0">
-                          <Users className="w-3 h-3" />
-                          <span>{lobby.playerCount}</span>
-                        </span>
-                      </div>
-
-                      <div className="flex items-center justify-between text-[11px] text-[#9AA3B5]">
-                        <span>Map: {lobby.map || "Stadium_P"}</span>
-                        <span className="font-mono-num text-[10px] text-[#6D7588]">
-                          {lobby.secondsSinceUpdate}s ago
-                        </span>
-                      </div>
-
-                      {lobby.description && (
-                        <p className="text-[11px] text-[#8B94A7] line-clamp-2">{lobby.description}</p>
-                      )}
-
-                      {lobby.hasPassword && (
-                        <div className="flex items-center gap-1.5">
-                          <Lock className="w-3 h-3 text-amber-400 shrink-0" />
-                          <input
-                            type="password"
-                            value={passwords[lobby.id] || ""}
-                            onChange={(e) =>
-                              setPasswords((p) => ({ ...p, [lobby.id]: e.target.value }))
-                            }
-                            placeholder="Server password..."
-                            className="h-7 flex-1 px-2 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
-                          />
-                        </div>
-                      )}
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={launching}
-                      onClick={() => handleJoinLobby(lobby)}
-                      className="w-full h-8 rounded bg-[#181C27] hover:bg-[#D9FF3F] hover:text-[#090A0D] disabled:opacity-40 border border-[#262B3A] text-white font-fc text-[11px] tracking-wide transition-colors press-scale"
-                    >
-                      JOIN SERVER (NO-EAC)
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5">
-              {filteredCloudBots.map((bot) => {
-                const picked = selectedBot === bot.name;
-                return (
-                  <div
-                    key={bot.name}
-                    className={`p-3.5 rounded border flex flex-col justify-between gap-3 transition-colors ${
-                      picked
-                        ? "bg-[#161A25] border-[#D9FF3F]/65"
-                        : "bg-[#101218] border-[#1E222E] hover:border-[#2E3446]"
-                    }`}
-                  >
-                    <div className="space-y-1.5">
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="font-fc text-sm text-white truncate">
-                            {bot.displayName}
-                          </div>
-                          <div className="text-[11px] text-[#6D7588] truncate">
-                            by {bot.developer}
-                          </div>
-                        </div>
-                        <span
-                          className={`text-[10px] font-fc px-1.5 py-0.5 rounded bg-[#181C27] shrink-0 ${
-                            bot.subTier === "ssl"
-                              ? "text-[#D9FF3F]"
-                              : bot.subTier === "gc"
-                                ? "text-orange-400"
-                                : bot.subTier === "champ"
-                                  ? "text-purple-400"
-                                  : "text-sky-400"
-                          }`}
-                        >
-                          {bot.subTier.toUpperCase()}
-                        </span>
-                      </div>
-                      <p className="text-[11px] text-[#9AA3B5] leading-relaxed line-clamp-2 min-h-[34px]">
-                        {bot.description}
-                      </p>
-                      <div className="flex items-center gap-1.5 text-[10px] text-amber-300/90">
-                        <Cloud className="w-3 h-3 text-amber-400" />
-                        <span>RocketHost Cloud · 0% CPU</span>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={launching}
-                      onClick={() => {
-                        setSelectedBot(bot.name);
-                        handleLaunchCloud(bot.name);
-                      }}
-                      className={`w-full h-8 px-2.5 rounded text-[11px] font-fc tracking-wide truncate transition-colors press-scale ${
-                        picked
-                          ? "bg-[#D9FF3F] text-[#090A0D]"
-                          : "bg-[#181C27] hover:bg-[#23293A] text-white border border-[#262B3A]"
-                      }`}
-                    >
-                      PLAY {cloudMode.toUpperCase()} VS {bot.displayName.toUpperCase()}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-        </div>
-      </section>
+      </div>
     </div>
   );
 }

@@ -14,7 +14,7 @@ import {
 import { playNavTick } from "../lib/soundEffects";
 import type { HubTab } from "../types/hub";
 
-const TAB_ORDER: HubTab[] = ["match", "tournaments", "leaderboard", "coach", "garage", "public"];
+const TAB_ORDER: HubTab[] = ["match", "tournaments", "leaderboard", "coach", "public"];
 
 const STICK_DEADZONE = 0.44;
 const RIGHT_STICK_DEADZONE = 0.25;
@@ -95,8 +95,6 @@ export function useGamepadAndShortcuts() {
       } else if (e.key === "4") {
         store.setActiveTab("coach");
       } else if (e.key === "5") {
-        store.setActiveTab("garage");
-      } else if (e.key === "6") {
         store.setActiveTab("public");
       }
     };

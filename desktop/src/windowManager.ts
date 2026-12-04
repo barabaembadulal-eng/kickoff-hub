@@ -20,6 +20,7 @@ export interface InGameHudPayload {
   gameTimeRemaining: number;
   activePlaySeconds: number;
   isOvertime: boolean;
+  isPaused: boolean;
   forfeitUnlocked: boolean;
   forfeitUnlockInSec: number;
 }

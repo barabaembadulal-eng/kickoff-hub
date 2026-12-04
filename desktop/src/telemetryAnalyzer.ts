@@ -378,31 +378,53 @@ export function generateWeakPointDiagnostics(
   metrics: MatchTelemetrySummary["metrics"],
   scoreboard: MatchTelemetrySummary["scoreboard"],
   concededGoals: number,
-  hadTeammates: boolean
+  hadTeammates: boolean,
+  playerMmr = 600
 ): { weakPoints: WeakPointDiagnosis[]; pillars: MatchTelemetrySummary["pillars"] } {
   const weakPoints: WeakPointDiagnosis[] = [];
 
-  if (metrics.zeroBoostPct >= 16) {
+  // Rank-calibrated real benchmarks (so a Gold player gets Platinum-step targets, not SSL targets!)
+  const bench =
+    playerMmr >= 1435
+      ? { tier: "GC/SSL", zeroBoostMax: 10, avgBoostMin: 44, speedMin: 1480, slowMax: 18, supersonicMin: 24, shotAccMin: 34, saveRateMin: 55 }
+      : playerMmr >= 1075
+        ? { tier: "Champ", zeroBoostMax: 12, avgBoostMin: 40, speedMin: 1380, slowMax: 22, supersonicMin: 19, shotAccMin: 30, saveRateMin: 50 }
+        : playerMmr >= 715
+          ? { tier: "Plat/Diamond", zeroBoostMax: 14, avgBoostMin: 36, speedMin: 1260, slowMax: 26, supersonicMin: 15, shotAccMin: 27, saveRateMin: 45 }
+          : { tier: "Bronze–Gold", zeroBoostMax: 16, avgBoostMin: 32, speedMin: 1160, slowMax: 30, supersonicMin: 11, shotAccMin: 24, saveRateMin: 40 };
+
+  if (metrics.zeroBoostPct >= bench.zeroBoostMax) {
     weakPoints.push({
       id: "boost_starved",
       category: "boost",
-      severity: metrics.zeroBoostPct >= 24 ? "critical" : "moderate",
+      severity: metrics.zeroBoostPct >= bench.zeroBoostMax + 8 ? "critical" : "moderate",
       title: "Boost Starvation on Rotations",
-      measuredStat: `${metrics.zeroBoostPct.toFixed(1)}% of match at 0 boost`,
-      targetStat: "< 12.0%",
-      explanation: `You spent ${metrics.zeroBoostPct.toFixed(1)}% of active play completely out of boost, forcing slow recoveries and missed saves.`,
-      drill: "Chain 3 small 12-boost pads through midfield lanes instead of driving all the way to empty corner 100s.",
+      measuredStat: `${metrics.zeroBoostPct.toFixed(1)}% at 0 boost (${metrics.avgBoost.toFixed(0)} avg)`,
+      targetStat: `< ${bench.zeroBoostMax}.0% (${bench.tier})`,
+      explanation: `You ran completely dry for ${metrics.zeroBoostPct.toFixed(1)}% of play (avg ${metrics.avgBoost.toFixed(0)} boost). Empty tanks force late challenges and prevent aerial saves.`,
+      drill: "Drive over the 3-pad midfield curve (36 boost) on every back-rotation instead of leaving the play for corner 100s.",
     });
   } else if (metrics.fullBoostPct >= 22) {
     weakPoints.push({
       id: "boost_hoarding",
       category: "boost",
       severity: "moderate",
-      title: "Over-Holding 100 Boost",
-      measuredStat: `${metrics.fullBoostPct.toFixed(1)}% of match stuck at 100 boost`,
+      title: "Holding 100 Boost Too Long",
+      measuredStat: `${metrics.fullBoostPct.toFixed(1)}% spent at 100 boost`,
       targetStat: "< 15.0%",
-      explanation: `You held a full tank for ${metrics.fullBoostPct.toFixed(1)}% of play, leaving speed and early challenges on the table.`,
-      drill: "Feather 15–25 boost to reach supersonic early on transitions, then refill on small pads.",
+      explanation: `You sat at full boost for ${metrics.fullBoostPct.toFixed(1)}% of active play — meaning you stayed slow when you could have taken earlier pressure or beat opponents to 50/50s.`,
+      drill: "Spend 15–25 boost to hit supersonic immediately after winning possession, then top up on small pads.",
+    });
+  } else if (metrics.avgBoost >= bench.avgBoostMin && metrics.zeroBoostPct < bench.zeroBoostMax - 2) {
+    weakPoints.push({
+      id: "boost_discipline_strength",
+      category: "boost",
+      severity: "strength",
+      title: "Strong Boost Management",
+      measuredStat: `${metrics.avgBoost.toFixed(0)} avg boost · ${metrics.zeroBoostPct.toFixed(1)}% empty`,
+      targetStat: `> ${bench.avgBoostMin} avg (${bench.tier})`,
+      explanation: "You consistently stayed fueled through rotations without over-hoarding, keeping boost ready for recoveries and shots.",
+      drill: "Keep chaining small pads while staying closer to the play to convert possession into faster attacks.",
     });
   }
 
@@ -412,10 +434,10 @@ export function generateWeakPointDiagnostics(
       category: "positioning",
       severity: metrics.overcommitsLeadingToGoals >= 2 ? "critical" : "moderate",
       title: "Overcommits Leading Directly to Conceded Goals",
-      measuredStat: `${metrics.overcommitsLeadingToGoals} of ${Math.max(1, concededGoals)} goals conceded`,
+      measuredStat: `${metrics.overcommitsLeadingToGoals} of ${Math.max(1, concededGoals)} conceded`,
       targetStat: "0 overcommit goals",
-      explanation: `Opponent scored ${metrics.overcommitsLeadingToGoals} time(s) while your car was pushed deep past midfield behind the play.`,
-      drill: "As last man, shadow-defend from backpost instead of diving at low-percentage offensive 50/50s.",
+      explanation: `Opponent scored ${metrics.overcommitsLeadingToGoals} time(s) while you were pushed deep in the offensive half behind the ball.`,
+      drill: "When an opponent controls the ball cleanly, fake-challenge and shadow backpost instead of flipping into low-percentage 50/50s.",
     });
   }
 
@@ -425,10 +447,10 @@ export function generateWeakPointDiagnostics(
       category: "kickoff",
       severity: metrics.kickoffGoalsConceded >= 2 ? "critical" : "moderate",
       title: "Kickoff Goals Conceded",
-      measuredStat: `${metrics.kickoffGoalsConceded} goal(s) conceded within 6s of kickoff`,
+      measuredStat: `${metrics.kickoffGoalsConceded} conceded within 6s of kickoff`,
       targetStat: "0 kickoff goals",
-      explanation: `You lost immediate kickoff control leading to ${metrics.kickoffGoalsConceded} quick goal(s) before recovering to net.`,
-      drill: "Hit the center of the ball slightly below the equator on kickoff and hold ~12 boost for your recovery flip.",
+      explanation: `You conceded ${metrics.kickoffGoalsConceded} quick goal(s) right off kickoff before recovering back to net.`,
+      drill: "Stay centered between the ball and your own goal on contact, flip through the middle, and keep ~12 boost to recover.",
     });
   }
 
@@ -438,60 +460,106 @@ export function generateWeakPointDiagnostics(
       category: "teamplay",
       severity: metrics.doubleCommitPct >= 22 ? "critical" : "moderate",
       title: "Teammate Spacing & Double-Commits",
-      measuredStat: `${metrics.doubleCommitPct.toFixed(1)}% within 750uu of a teammate`,
+      measuredStat: `${metrics.doubleCommitPct.toFixed(1)}% within 750uu of teammate`,
       targetStat: "< 10.0%",
-      explanation: `You overlapped tightly with a teammate for ${metrics.doubleCommitPct.toFixed(1)}% of active play, leaving the opposite lane and net unguarded.`,
-      drill: "Keep at least one midfield quadrant of separation from the first man and rotate to the far post.",
+      explanation: `You overlapped tightly with a teammate for ${metrics.doubleCommitPct.toFixed(1)}% of active play, leaving the weak side and net open.`,
+      drill: "Stay one field zone behind or across from your first man so you can collect midfield rebounds or protect net.",
     });
   }
 
-  if (metrics.slowPct >= 28 || metrics.avgSpeedUu < 1150) {
+  if (metrics.slowPct >= bench.slowMax || metrics.avgSpeedUu < bench.speedMin) {
     weakPoints.push({
       id: "low_momentum",
       category: "speed",
-      severity: metrics.slowPct >= 38 ? "critical" : "moderate",
+      severity: metrics.slowPct >= bench.slowMax + 10 ? "critical" : "moderate",
       title: "Momentum Drops & Hesitation",
-      measuredStat: `${metrics.avgSpeedUu} uu/s avg (${metrics.slowPct.toFixed(1)}% slow)`,
-      targetStat: "> 1,350 uu/s (< 20% slow)",
-      explanation: `Your average speed dropped to ${metrics.avgSpeedUu} uu/s with ${metrics.slowPct.toFixed(1)}% of play spent under 600 uu/s.`,
-      drill: "Use wavedashes off walls and wide curved turns instead of braking to a dead stop before challenges.",
+      measuredStat: `${metrics.avgSpeedUu} uu/s avg · ${metrics.slowPct.toFixed(1)}% slow`,
+      targetStat: `> ${bench.speedMin} uu/s (< ${bench.slowMax}% slow)`,
+      explanation: `Average speed sat at ${metrics.avgSpeedUu} uu/s (${metrics.slowPct.toFixed(1)}% under 600 uu/s). Stopping dead costs 1–2 seconds on every challenge.`,
+      drill: "Hold powerslide on tight turns, use single diagonal flips when moving across midfield, and land with all 4 wheels aligned.",
+    });
+  } else if (metrics.supersonicPct >= bench.supersonicMin && metrics.avgSpeedUu >= bench.speedMin + 100) {
+    weakPoints.push({
+      id: "high_pace_strength",
+      category: "speed",
+      severity: "strength",
+      title: "High Recovery Pace & Momentum",
+      measuredStat: `${metrics.avgSpeedUu} uu/s · ${metrics.supersonicPct.toFixed(1)}% supersonic`,
+      targetStat: `> ${bench.speedMin} uu/s (${bench.tier})`,
+      explanation: `You kept strong car speed throughout the match without stalling out in rotations.`,
+      drill: "Pair your speed with controlled soft first touches so fast rotations turn into threatening dribbles and shots.",
     });
   }
 
-  if (scoreboard.shots >= 4 && metrics.shotAccuracyPct < 25) {
+  if (metrics.defensiveThirdPct >= 52 && concededGoals >= 2) {
+    weakPoints.push({
+      id: "trapped_defensive_third",
+      category: "positioning",
+      severity: "moderate",
+      title: "Pinned in Your Defensive Third",
+      measuredStat: `${metrics.defensiveThirdPct.toFixed(0)}% defensive · ${metrics.offensiveThirdPct.toFixed(0)}% offensive`,
+      targetStat: "< 45% defensive third",
+      explanation: `You spent ${metrics.defensiveThirdPct.toFixed(0)}% of the match pinned near your own net, giving opponents repeated boost steals and second chances.`,
+      drill: "Clear high toward the side wall or take a controlled dribble out of your corner instead of booming straight back to midfield defenders.",
+    });
+  }
+
+  if (scoreboard.shots >= 4 && metrics.shotAccuracyPct < bench.shotAccMin) {
     weakPoints.push({
       id: "shot_conversion",
       category: "shooting",
       severity: "moderate",
-      title: "Low Shot Conversion Rate",
-      measuredStat: `${scoreboard.goals}/${scoreboard.shots} shots converted (${metrics.shotAccuracyPct.toFixed(0)}%)`,
-      targetStat: "> 30% conversion",
-      explanation: `You generated ${scoreboard.shots} shots on target but converted ${scoreboard.goals}, letting defenders farm easy saves.`,
-      drill: "Aim top-corner or low far-post with power-slide cuts rather than shooting straight into the goalie.",
+      title: "Shot Placement & Finishing",
+      measuredStat: `${scoreboard.goals}/${scoreboard.shots} converted (${metrics.shotAccuracyPct.toFixed(0)}%)`,
+      targetStat: `> ${bench.shotAccMin}% (${bench.tier})`,
+      explanation: `You created ${scoreboard.shots} shots on target but scored ${scoreboard.goals}, sending too many shots straight into the defender's path.`,
+      drill: "Hit the ball slightly after the bounce for top-shelf power or cut across the goalkeeper's momentum toward far post.",
+    });
+  } else if (scoreboard.shots >= 3 && metrics.shotAccuracyPct >= 50) {
+    weakPoints.push({
+      id: "clinical_finishing_strength",
+      category: "shooting",
+      severity: "strength",
+      title: "Clinical Finishing & Shot Quality",
+      measuredStat: `${scoreboard.goals}/${scoreboard.shots} shots (${metrics.shotAccuracyPct.toFixed(0)}%)`,
+      targetStat: `> ${bench.shotAccMin}%`,
+      explanation: `You converted ${metrics.shotAccuracyPct.toFixed(0)}% of your shots on goal — punishing open nets and weak clears consistently.`,
+      drill: "Keep creating high-percentage looks by forcing defenders to jump early before shooting.",
     });
   } else if (scoreboard.shots <= 1 && concededGoals > scoreboard.goals) {
     weakPoints.push({
       id: "low_shot_pressure",
       category: "shooting",
       severity: "moderate",
-      title: "Low Shots on Goal Pressure",
-      measuredStat: `${scoreboard.shots} shot(s) on goal`,
+      title: "Low Offensive Shot Pressure",
+      measuredStat: `${scoreboard.shots} shot(s) on target`,
       targetStat: "4+ shots per match",
-      explanation: `You only put ${scoreboard.shots} shot(s) on target all match, allowing opponents to stay full boost and control midfield.`,
-      drill: "Force high-percentage shots on target from midfield turnovers instead of driving the ball into the corner.",
+      explanation: `With only ${scoreboard.shots} shot(s) on target, opponents stayed comfortable on full boost and controlled midfield.`,
+      drill: "Put early shots on net from midfield turnovers — even saved shots force defenders to burn boost and open rebound goals.",
     });
   }
 
-  if (concededGoals >= 3 && scoreboard.saves === 0) {
+  if (concededGoals >= 3 && metrics.saveRatePct < bench.saveRateMin) {
     weakPoints.push({
-      id: "zero_saves_under_pressure",
+      id: scoreboard.saves === 0 ? "zero_saves_under_pressure" : "goal_line_defense",
       category: "defense",
-      severity: concededGoals >= 5 ? "critical" : "moderate",
-      title: "Goal-Line Defense & Saves",
-      measuredStat: `0 saves (${concededGoals} goals conceded)`,
-      targetStat: "2+ saves · > 45% save rate",
-      explanation: `You conceded ${concededGoals} goals without registering a save, indicating late backpost rotations or diving out of net too early.`,
-      drill: "Rotate to the far post inside the goal line so you can cover the whole net facing outward.",
+      severity: scoreboard.saves === 0 && concededGoals >= 4 ? "critical" : "moderate",
+      title: "Goal-Line Defense & Backpost Positioning",
+      measuredStat: `${scoreboard.saves} saves · ${metrics.saveRatePct.toFixed(0)}% save rate (${concededGoals} conceded)`,
+      targetStat: `> ${bench.saveRateMin}% save rate (${bench.tier})`,
+      explanation: `You saved ${scoreboard.saves} of ${scoreboard.saves + concededGoals} dangerous shots, showing late backpost arrivals or diving near-post.`,
+      drill: "Rotate wide to the far post inside the goal line so you can drive forward into saves with momentum instead of reversing.",
+    });
+  } else if (scoreboard.saves >= 2 && metrics.saveRatePct >= 65) {
+    weakPoints.push({
+      id: "brick_wall_defense_strength",
+      category: "defense",
+      severity: "strength",
+      title: "Reliable Goal-Line Defense",
+      measuredStat: `${scoreboard.saves} saves (${metrics.saveRatePct.toFixed(0)}% save rate)`,
+      targetStat: `> ${bench.saveRateMin}%`,
+      explanation: `You turned away ${scoreboard.saves} dangerous shots, keeping your team in control during heavy pressure.`,
+      drill: "Direct your saves toward your own corner rather than center midfield so opponents don't get free follow-up shots.",
     });
   }
 
@@ -500,11 +568,11 @@ export function generateWeakPointDiagnostics(
       id: "clean_match",
       category: "positioning",
       severity: "strength",
-      title: "Disciplined Boost, Spacing & Defensive Shape",
-      measuredStat: `${metrics.avgBoost.toFixed(0)} avg boost · ${scoreboard.saves} saves · ${scoreboard.shots} shots`,
-      targetStat: "Maintain & raise pace",
-      explanation: "Zero critical boost-starvation, overcommit, or kickoff leaks detected in this match's telemetry.",
-      drill: "Push higher-rank lobbies or practice earlier aerial challenges to keep climbing MMR.",
+      title: "Balanced Boost, Pace & Positioning",
+      measuredStat: `${metrics.avgBoost.toFixed(0)} avg boost · ${metrics.avgSpeedUu} uu/s · ${scoreboard.goals}G/${scoreboard.saves}SV`,
+      targetStat: `On pace for next ${bench.tier} division`,
+      explanation: "No major boost starvation, overcommit, or kickoff leaks showed up in this match's real telemetry.",
+      drill: "Focus on faster first-touch control out of defense to keep climbing into higher MMR lobbies.",
     });
   }
 
@@ -932,10 +1000,12 @@ export class LiveMatchTelemetryObserver {
     gameTimeRemaining: number;
     activePlaySeconds: number;
     isOvertime: boolean;
+    isPaused: boolean;
     forfeitUnlocked: boolean;
     forfeitUnlockInSec: number;
   }) => void;
   private lastHudEmitWallMs = 0;
+  private lastHudPaused = false;
   private onMercyWarning?: (event: MercyWarningEvent) => void;
   private onMercyCleared?: () => void;
 
@@ -1002,6 +1072,7 @@ export class LiveMatchTelemetryObserver {
         gameTimeRemaining: number;
         activePlaySeconds: number;
         isOvertime: boolean;
+        isPaused: boolean;
         forfeitUnlocked: boolean;
         forfeitUnlockInSec: number;
       }) => void;
@@ -1261,10 +1332,19 @@ export class LiveMatchTelemetryObserver {
       this.lastKickoffSec = gp.secondsElapsed;
     }
 
-    // Emit live FACEIT-style In-Game HUD state at ~2Hz (ultra lightweight)
+    // Emit live Broadcast Scoreboard + instant Pause Menu transition state
     const nowWall = Date.now();
-    if (this.meta && this.onLiveHudTick && nowWall - this.lastHudEmitWallMs >= 500 && gp.matchPhase >= 1 && gp.matchPhase <= 6) {
+    const isPausedNow = gp.matchPhase === 6;
+    const pauseChanged = isPausedNow !== this.lastHudPaused;
+    if (
+      this.meta &&
+      this.onLiveHudTick &&
+      (pauseChanged || nowWall - this.lastHudEmitWallMs >= 400) &&
+      gp.matchPhase >= 1 &&
+      gp.matchPhase <= 6
+    ) {
       this.lastHudEmitWallMs = nowWall;
+      this.lastHudPaused = isPausedNow;
       const oppScoreNow = humanTeam === 0 ? gp.orangeScore : gp.blueScore;
       const matchFmt = this.meta.matchFormat === "short" ? "short" : "long";
       const ff = evaluateForfeitEligibility({
@@ -1283,6 +1363,7 @@ export class LiveMatchTelemetryObserver {
         gameTimeRemaining: Math.max(0, Math.round(gp.gameTimeRemaining)),
         activePlaySeconds: Math.round(this.activePlaySeconds),
         isOvertime: gp.isOvertime,
+        isPaused: isPausedNow,
         forfeitUnlocked: ff.unlocked,
         forfeitUnlockInSec: ff.unlockInSec,
       });
@@ -1624,7 +1705,8 @@ export class LiveMatchTelemetryObserver {
       metrics,
       scoreboard,
       oppScore,
-      this.hadTeammates
+      this.hadTeammates,
+      mmrBefore
     );
 
     const finalReason =

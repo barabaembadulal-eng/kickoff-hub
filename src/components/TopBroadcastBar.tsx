@@ -12,7 +12,6 @@ const NAV_TABS: Array<{ id: HubTab; label: string }> = [
   { id: "tournaments", label: "TOURNAMENTS" },
   { id: "leaderboard", label: "LEADERBOARD" },
   { id: "coach", label: "COACH" },
-  { id: "garage", label: "GARAGE" },
   { id: "public", label: "PUBLIC" },
 ];
 

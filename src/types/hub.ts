@@ -1,4 +1,4 @@
-export type HubTab = "match" | "tournaments" | "leaderboard" | "coach" | "public" | "garage";
+export type HubTab = "match" | "tournaments" | "leaderboard" | "coach" | "public";
 export type MatchLengthFormat = "long" | "short";
 export type TeamCount = 1 | 2 | 3 | 4;
 export type GameMode = `${TeamCount}v${TeamCount}`;
@@ -30,9 +30,23 @@ export type SquadPrivacy = "invite_only" | "friends_only" | "code_join";
 
 export interface MatchMutators {
   matchLength: "FiveMinutes" | "TenMinutes" | "TwentyMinutes" | "Unlimited";
-  boostAmount: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge";
+  maxScore: "Unlimited" | "OneGoal" | "ThreeGoals" | "FiveGoals" | "SevenGoals" | "TenGoals" | "TwentyGoals";
+  overtime?: "Unlimited" | "FiveMaxFirstScore" | "FiveMaxRandomTeam";
+  boostAmount: "NormalBoost" | "UnlimitedBoost" | "SlowRecharge" | "RapidRecharge" | "NoBoost";
+  boostStrength?: "One" | "OneAndAHalf" | "Two" | "Five" | "Ten";
   gameSpeed: "Default" | "SloMo" | "TimeWarp";
-  maxScore: "Unlimited" | "ThreeGoals" | "FiveGoals" | "TenGoals";
+  ballMaxSpeed?: "Default" | "Slow" | "Fast" | "SuperFast";
+  ballType?: "Default" | "Cube" | "Puck" | "Basketball" | "Beachball";
+  ballWeight?: "Default" | "Light" | "Heavy" | "SuperLight" | "CurveBall";
+  ballSize?: "Default" | "Small" | "Medium" | "Large" | "Gigantic";
+  ballBounciness?: "Default" | "Low" | "High" | "SuperHigh";
+  gravity?: "Default" | "Low" | "High" | "SuperHigh" | "Reverse";
+  demolish?: "Default" | "Disabled" | "FriendlyFire" | "OnContact" | "OnContactFF";
+  respawnTime?: "ThreeSeconds" | "TwoSeconds" | "OneSecond" | "DisableGoalReset";
+  rumble?: "Off" | "DefaultRumble" | "Slow" | "Civilized" | "DestructionDerby" | "SpringLoaded" | "SpikesOnly" | "SpikeRush";
+  multiBall?: "One" | "Two" | "Four" | "Six";
+  jump?: "Default" | "Two" | "Three" | "Unlimited" | "NoJumps";
+  inputRestriction?: "Default" | "Backwards";
   skipReplays: boolean;
 }
 
