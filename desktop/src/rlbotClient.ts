@@ -122,6 +122,55 @@ export function encodeConsoleCommand(command: string): Buffer {
   return wrapInterfacePacket(b, InterfaceMessageTag.ConsoleCommand, msg);
 }
 
+/**
+ * Encodes console commands inside `DesiredGameState` (InterfaceMessage tag = 5).
+ * CRITICAL FIX FOR RLBotServer v5.0.1:
+ * In RLBot/core v5.0.1, `RunConsoleCommand.cs` (tag 17) adds the command to `MatchCommandQueue`
+ * WITHOUT calling `MatchCommandQueue.Flush()`, leaving `open`/`start` stuck in the queue until
+ * `EndMatch` (`StopCommand`) flushes it! `SetGameState.cs` (`DesiredGameState`, tag 5) calls
+ * `MatchCommandQueue.Flush()` immediately (matching `RLBot/gui/rockethost.go`).
+ *
+ * Verified schema (`RLBot/flatbuffers-schema/schema/gamestatemanip.fbs`):
+ *   table ConsoleCommand { command: string (required); } // field 0
+ *   table DesiredGameState {
+ *     ball_states: [DesiredBallState] (required);        // field 0
+ *     car_states: [DesiredCarState] (required);          // field 1
+ *     match_info: DesiredMatchInfo;                      // field 2 (optional)
+ *     console_commands: [ConsoleCommand] (required);     // field 3
+ *   }
+ */
+export function encodeDesiredGameStateConsoleCommands(commands: string[]): Buffer {
+  const clean = commands.map((c) => c.trim()).filter(Boolean);
+  const b = new flatbuffers.Builder(512);
+
+  const cmdOffsets = clean.map((cmd) => {
+    const cmdStr = b.createString(cmd);
+    b.startObject(1);
+    b.addFieldOffset(0, cmdStr, 0);
+    return b.endObject();
+  });
+
+  b.startVector(4, 0, 4);
+  const ballVec = b.endVector();
+
+  b.startVector(4, 0, 4);
+  const carVec = b.endVector();
+
+  b.startVector(4, cmdOffsets.length, 4);
+  for (let i = cmdOffsets.length - 1; i >= 0; i--) {
+    b.addOffset(cmdOffsets[i]);
+  }
+  const cmdVec = b.endVector();
+
+  b.startObject(4);
+  b.addFieldOffset(0, ballVec, 0);
+  b.addFieldOffset(1, carVec, 0);
+  b.addFieldOffset(3, cmdVec, 0);
+  const msg = b.endObject();
+
+  return wrapInterfacePacket(b, InterfaceMessageTag.DesiredGameState, msg);
+}
+
 export function encodeStopCommand(shutdownServer = false): Buffer {
   const b = new flatbuffers.Builder(64);
   b.startObject(1);
@@ -654,8 +703,10 @@ export class RLBotServerController {
     tomlContent: string;
     getCommands?: () => Promise<string[]>;
     waitForFieldInfoTimeoutMs?: number;
+    waitForSecondFieldInfoMs?: number;
     onFieldInfo?: () => void;
-  }): Promise<{ matchTomlPath: string; sentCommands: string[] }> {
+    onSecondFieldInfo?: () => void;
+  }): Promise<{ matchTomlPath: string; sentCommands: string[]; secondFieldInfoReceived: boolean }> {
     await this.ensureRunning();
 
     const { rlbotRoot } = getRlbotPaths();
@@ -670,11 +721,19 @@ export class RLBotServerController {
       let rxBuf = Buffer.alloc(0);
       let settled = false;
       let fieldInfoReceived = false;
+      let waitingForSecondFieldInfo = false;
+      let secondTimer: ReturnType<typeof setTimeout> | null = null;
+      let deliveredCommands: string[] = [];
 
-      const closeAndFinish = (err?: Error, sentCommands: string[] = []) => {
+      const closeAndFinish = (
+        err?: Error,
+        sentCommands: string[] = [],
+        secondFieldInfoReceived = false
+      ) => {
         if (settled) return;
         settled = true;
         clearTimeout(timer);
+        if (secondTimer) clearTimeout(secondTimer);
         try {
           sock.write(encodeDisconnectSignal());
           sock.end();
@@ -682,7 +741,7 @@ export class RLBotServerController {
           sock.destroy();
         }
         if (err) reject(err);
-        else resolve({ matchTomlPath, sentCommands });
+        else resolve({ matchTomlPath, sentCommands, secondFieldInfoReceived });
       };
 
       const timer = setTimeout(() => {
@@ -708,6 +767,8 @@ export class RLBotServerController {
               }`
             )
           );
+        } else if (!settled && waitingForSecondFieldInfo) {
+          closeAndFinish(undefined, deliveredCommands, false);
         }
       });
 
@@ -731,25 +792,41 @@ export class RLBotServerController {
             continue;
           }
 
+          if (tag === CoreMessageTag.FieldInfo && waitingForSecondFieldInfo) {
+            waitingForSecondFieldInfo = false;
+            opts.onSecondFieldInfo?.();
+            setTimeout(() => closeAndFinish(undefined, deliveredCommands, true), 350);
+            return;
+          }
+
           if (tag === CoreMessageTag.FieldInfo && !fieldInfoReceived) {
             fieldInfoReceived = true;
             clearTimeout(timer);
             opts.onFieldInfo?.();
 
             if (!opts.getCommands) {
-              setTimeout(() => closeAndFinish(undefined, []), 350);
+              setTimeout(() => closeAndFinish(undefined, [], false), 350);
               return;
             }
 
             opts
               .getCommands()
               .then((commands) => {
-                for (const cmd of commands) {
-                  if (cmd.trim()) {
-                    sock.write(encodeConsoleCommand(cmd));
-                  }
+                const clean = commands.map((c) => c.trim()).filter(Boolean);
+                deliveredCommands = clean;
+                if (clean.length > 0) {
+                  // Send via DesiredGameState so RLBotServer v5.0.1 flushes MatchCommandQueue immediately!
+                  sock.write(encodeDesiredGameStateConsoleCommands(clean));
                 }
-                setTimeout(() => closeAndFinish(undefined, commands), 500);
+                if (opts.waitForSecondFieldInfoMs && opts.waitForSecondFieldInfoMs > 0) {
+                  waitingForSecondFieldInfo = true;
+                  secondTimer = setTimeout(() => {
+                    waitingForSecondFieldInfo = false;
+                    closeAndFinish(undefined, clean, false);
+                  }, opts.waitForSecondFieldInfoMs);
+                } else {
+                  setTimeout(() => closeAndFinish(undefined, clean, false), 500);
+                }
               })
               .catch((cmdErr) => {
                 // Match rockethost.go: stop the bootstrap match if cloud allocation failed
@@ -774,9 +851,11 @@ export class RLBotServerController {
   }
 
   async sendConsoleCommands(commands: string[]): Promise<void> {
+    const clean = commands.map((c) => c.trim()).filter(Boolean);
+    if (clean.length === 0) return;
     const packets: Buffer[] = [
       encodeConnectionSettings("", false, false, false),
-      ...commands.map((c) => encodeConsoleCommand(c)),
+      encodeDesiredGameStateConsoleCommands(clean),
     ];
     await this.sendPackets(packets, undefined, 4000);
   }

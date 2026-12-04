@@ -509,6 +509,21 @@ export const useHubStore = create<HubStore>((set, get) => ({
             );
           }
         });
+        sseSource.addEventListener("tunnel-client-ready", (e) => {
+          const data = JSON.parse((e as MessageEvent).data) as {
+            hostUserId: string;
+            endpoint: string;
+          };
+          if (data.hostUserId && data.endpoint && signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+            signalingWs.send(
+              JSON.stringify({
+                type: "P2P_SIGNAL",
+                targetUserId: data.hostUserId,
+                signal: { kind: "client_udp", endpoint: data.endpoint },
+              })
+            );
+          }
+        });
       } catch {
         // SSE optional in static preview
       }

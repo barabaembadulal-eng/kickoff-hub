@@ -319,7 +319,7 @@ export async function startDesktopDaemon() {
       if (pathname === "/api/match/launch" && req.method === "POST") {
         const body = await readJsonBody(req);
         const platform = String(body.platform || "steam").toLowerCase();
-        const transport = (body.transport || "rockethost") as "rockethost" | "p2p";
+        const transport = (body.transport || "p2p") as "rockethost" | "p2p";
         const mapUpk = String(body.mapUpk || "Stadium_P");
         const mode = /^[1-4]v[1-4]$/i.test(String(body.mode || ""))
           ? String(body.mode).toLowerCase()
@@ -434,6 +434,7 @@ export async function startDesktopDaemon() {
           await rlbotController.launchViaRlbotAndRunCommands({
             tomlContent: bootstrapToml,
             waitForFieldInfoTimeoutMs: 95_000,
+            waitForSecondFieldInfoMs: 25_000,
             onFieldInfo: () => {
               broadcastSse("launch-stage", {
                 stage: "joining_match",
@@ -448,15 +449,20 @@ export async function startDesktopDaemon() {
               });
               return [`start ${allocatedAddress}/?Lan?Password=${matchPassword}`];
             },
+            onSecondFieldInfo: () => {
+              broadcastSse("launch-stage", {
+                stage: "joining_match",
+                message: "Arrived in Cloud Match — placing you on your team...",
+              });
+            },
           });
 
-          // Anti-lag CPU boost for RocketLeague.exe + place host into Blue/Orange/Spectator after travel
+          // Anti-lag CPU boost for RocketLeague.exe + place host into Blue/Orange/Spectator immediately
           rlbotController.deprioritizeBotProcesses().catch(() => {});
           const postTeamCmd =
             hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
-          setTimeout(() => {
-            rlbotController.sendConsoleCommands([postTeamCmd]).catch(() => {});
-          }, 3800);
+          await new Promise((r) => setTimeout(r, 500));
+          await rlbotController.sendConsoleCommands([postTeamCmd]).catch(() => {});
 
           broadcastSse("launch-stage", {
             stage: "in_match",
@@ -574,14 +580,21 @@ export async function startDesktopDaemon() {
 
         broadcastSse("launch-stage", {
           stage: "opening_lan",
-          message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & opening Password-Locked LAN...`,
+          message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & opening Private Encrypted LAN...`,
         });
         await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
           waitForFieldInfoTimeoutMs: 95_000,
+          waitForSecondFieldInfoMs: 25_000,
           getCommands: async () => [buildLanHostCommand(mapUpk, extraMutatorTags, matchPassword)],
+          onSecondFieldInfo: () => {
+            broadcastSse("launch-stage", {
+              stage: "spawning_bots",
+              message: "Private LAN ready — spawning your chosen RLBot agents...",
+            });
+          },
         });
-        await new Promise((r) => setTimeout(r, 2500));
+        await new Promise((r) => setTimeout(r, 400));
 
         const matchToml = buildMatchToml({
           mapUpk,
@@ -603,7 +616,8 @@ export async function startDesktopDaemon() {
         await rlbotController.startMatchFromToml(matchToml);
         const p2pHostCmd =
           hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
-        await rlbotController.sendConsoleCommands([p2pHostCmd]);
+        await new Promise((r) => setTimeout(r, 400));
+        await rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
 
         broadcastSse("launch-stage", {
           stage: "in_match",
@@ -662,20 +676,20 @@ export async function startDesktopDaemon() {
         if (body.transport === "rockethost" && body.rocketHostAddress) {
           broadcastSse("launch-stage", {
             stage: "waiting_game",
-            message: `Launching Rocket League via RLBot (${launcher}, No-EAC) to join Private Match...`,
+            message: `Launching Rocket League via RLBot (${launcher}, No-EAC) to join Match...`,
           });
           await rlbotController.launchViaRlbotAndRunCommands({
             tomlContent: bootstrapToml,
             waitForFieldInfoTimeoutMs: 95_000,
+            waitForSecondFieldInfoMs: 25_000,
             getCommands: async () => [`open ${body.rocketHostAddress}?Lan?Password=${matchPassword}`],
           });
           rlbotController.deprioritizeBotProcesses().catch(() => {});
           const postJoinCmd =
             joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
-          setTimeout(() => {
-            rlbotController.sendConsoleCommands([postJoinCmd]).catch(() => {});
-          }, 3800);
-          broadcastSse("launch-stage", { stage: "in_match", message: "Joined Party Leader's Private Match" });
+          await new Promise((r) => setTimeout(r, 500));
+          await rlbotController.sendConsoleCommands([postJoinCmd]).catch(() => {});
+          broadcastSse("launch-stage", { stage: "in_match", message: "Joined Party Leader's Match" });
           sendJson(res, 200, { ok: true, joinedAddress: body.rocketHostAddress });
           return;
         }
@@ -697,6 +711,12 @@ export async function startDesktopDaemon() {
           },
         });
         const clientInfo = await activeClientTunnel.start(7777);
+        if (clientInfo.publicEndpoint && body.hostUserId) {
+          broadcastSse("tunnel-client-ready", {
+            hostUserId: String(body.hostUserId),
+            endpoint: clientInfo.publicEndpoint,
+          });
+        }
         const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, matchPassword);
 
         broadcastSse("launch-stage", {
@@ -706,14 +726,14 @@ export async function startDesktopDaemon() {
         await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
           waitForFieldInfoTimeoutMs: 95_000,
+          waitForSecondFieldInfoMs: 25_000,
           getCommands: async () => [joinCmd],
         });
         rlbotController.deprioritizeBotProcesses().catch(() => {});
         const p2pJoinCmd =
           joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
-        setTimeout(() => {
-          rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
-        }, 3800);
+        await new Promise((r) => setTimeout(r, 500));
+        await rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
 
         broadcastSse("launch-stage", { stage: "in_match", message: "Connected via Encrypted Private Tunnel" });
         sendJson(res, 200, { ok: true, tunnel: clientInfo });

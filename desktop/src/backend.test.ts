@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import dgram from "node:dgram";
+import * as flatbuffers from "flatbuffers";
 import {
   buildOfflineRlbotArgs,
   detectRocketLeagueInstalls,
@@ -13,7 +14,9 @@ import {
   buildMatchToml,
   encodeConnectionSettings,
   encodeConsoleCommand,
+  encodeDesiredGameStateConsoleCommands,
   encodeStartCommand,
+  InterfaceMessageTag,
   mapPlatformToRlbotLauncher,
 } from "./rlbotClient.ts";
 import {
@@ -92,6 +95,40 @@ test("RLBot v5 FlatBuffers encoders frame with 16-bit big-endian length", () => 
 
   const p3 = encodeConsoleCommand("ChangeTeam 0");
   assert.equal(p3.readUInt16BE(0), p3.length - 2);
+
+  // Bit-exact verification of DesiredGameState (tag 5) console_commands flush packet for RLBotServer v5.0.1
+  const cmds = ["open Stadium_P?Lan?Listen", "ChangeTeam 0"];
+  const dgsBuf = encodeDesiredGameStateConsoleCommands(cmds);
+  assert.equal(dgsBuf.readUInt16BE(0), dgsBuf.length - 2);
+  const bb = new flatbuffers.ByteBuffer(dgsBuf.subarray(2));
+  const rootPos = bb.readInt32(bb.position()) + bb.position();
+  const rootVt = rootPos - bb.readInt32(rootPos);
+  const msgTypeOff = bb.readInt16(rootVt + 4);
+  const msgTableOff = bb.readInt16(rootVt + 6);
+  assert.equal(bb.readUint8(rootPos + msgTypeOff), InterfaceMessageTag.DesiredGameState);
+  const dgsPos = rootPos + msgTableOff + bb.readInt32(rootPos + msgTableOff);
+  const dgsVt = dgsPos - bb.readInt32(dgsPos);
+  const ballField = bb.readInt16(dgsVt + 4);
+  const carField = bb.readInt16(dgsVt + 6);
+  const cmdField = bb.readInt16(dgsVt + 10);
+  assert.ok(ballField > 0 && carField > 0 && cmdField > 0);
+  const ballVecPos = dgsPos + ballField + bb.readInt32(dgsPos + ballField);
+  const carVecPos = dgsPos + carField + bb.readInt32(dgsPos + carField);
+  const cmdVecPos = dgsPos + cmdField + bb.readInt32(dgsPos + cmdField);
+  assert.equal(bb.readInt32(ballVecPos), 0);
+  assert.equal(bb.readInt32(carVecPos), 0);
+  assert.equal(bb.readInt32(cmdVecPos), 2);
+  const decodedCmds: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    const elemSlot = cmdVecPos + 4 + i * 4;
+    const elemPos = elemSlot + bb.readInt32(elemSlot);
+    const elemVt = elemPos - bb.readInt32(elemPos);
+    const strField = bb.readInt16(elemVt + 4);
+    const strPos = elemPos + strField + bb.readInt32(elemPos + strField);
+    const strLen = bb.readInt32(strPos);
+    decodedCmds.push(Buffer.from(bb.bytes().subarray(strPos + 4, strPos + 4 + strLen)).toString("utf8"));
+  }
+  assert.deepEqual(decodedCmds, cmds);
 
   const toml = buildMatchToml({
     mapUpk: "Stadium_P",
