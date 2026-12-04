@@ -14,6 +14,7 @@ export function TopBroadcastBar() {
     setActiveTab,
     safety,
     provisioning,
+    latestVersions,
     squad,
     friends,
     setFriendsDrawerOpen,
@@ -24,6 +25,11 @@ export function TopBroadcastBar() {
 
   const onlineFriends = friends.filter((f) => f.status !== "offline").length;
   const needsSetup = !provisioning || !provisioning.fastJoinReady;
+  const updateCount = (provisioning?.components ?? []).filter((c) => {
+    const latest = latestVersions[c.id]?.latestVersion;
+    if (!c.installed || !latest) return false;
+    return !c.version || c.version === "installed" || c.version === "detected" || c.version !== latest;
+  }).length;
 
   return (
     <header className="h-14 px-6 flex items-center justify-between border-b border-[#1E222E] bg-[#0B0C10] shrink-0 z-30">
@@ -92,11 +98,13 @@ export function TopBroadcastBar() {
           className={`h-8 px-3 rounded text-xs font-medium flex items-center gap-1.5 border transition-colors press-scale ${
             needsSetup
               ? "bg-[#D9FF3F] border-[#D9FF3F] text-[#090A0D] font-semibold"
-              : "bg-[#151821] border-[#252A38] text-[#D7DCE7] hover:bg-[#1C202C]"
+              : updateCount > 0
+                ? "bg-[#151821] border-amber-400/50 text-amber-200 hover:bg-[#1C202C]"
+                : "bg-[#151821] border-[#252A38] text-[#D7DCE7] hover:bg-[#1C202C]"
           }`}
         >
           <Download className="w-3.5 h-3.5" />
-          <span>Packages</span>
+          <span>{updateCount > 0 ? `Packages (${updateCount})` : "Packages"}</span>
         </button>
 
         <button

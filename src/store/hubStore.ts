@@ -95,6 +95,11 @@ interface HubStore {
   safety: ProcessSafetyReport;
   provisioning: ProvisioningSnapshot | null;
   provisionProgress: Partial<Record<ComponentStatus["id"], ProvisionProgressEvent>>;
+  latestVersions: Partial<
+    Record<ComponentStatus["id"], { latestVersion: string | null; publishedAt: string | null; error?: string }>
+  >;
+  checkingLatestVersions: boolean;
+  checkLatestPackages: () => Promise<void>;
   hardware: HardwareAdvice | null;
   rlbotServerRunning: boolean;
 
@@ -283,6 +288,19 @@ export const useHubStore = create<HubStore>((set, get) => ({
   safety: DEFAULT_SAFETY,
   provisioning: null,
   provisionProgress: {},
+  latestVersions: {},
+  checkingLatestVersions: false,
+  checkLatestPackages: async () => {
+    set({ checkingLatestVersions: true });
+    try {
+      const res = await desktopApi.checkLatestComponents();
+      set({ latestVersions: res.latest || {} });
+    } catch {
+      // Offline or GitHub API rate-limited
+    } finally {
+      set({ checkingLatestVersions: false });
+    }
+  },
   hardware: null,
   rlbotServerRunning: false,
 
@@ -525,13 +543,16 @@ export const useHubStore = create<HubStore>((set, get) => ({
         get().setLowPowerMode(true);
       }
 
-      if (!st.safety.safeToLaunchOffline) {
-        set({ eacModalOpen: true });
+      if (st.safety.safeToLaunchOffline && get().eacModalOpen) {
+        set({ eacModalOpen: false });
       }
 
       if (st.localBotCount > 0) {
         const botsRes = await desktopApi.getLocalBots();
         set({ localBots: botsRes.bots });
+      }
+      if (Object.keys(get().latestVersions).length === 0) {
+        get().checkLatestPackages().catch(() => {});
       }
     } catch {
       set({ daemonConnected: false });

@@ -2,6 +2,8 @@ import { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
+  Cloud,
+  Cpu,
   Crown,
   Dices,
   Download,
@@ -31,18 +33,69 @@ const QUICK_MODES: GameMode[] = ["1v1", "2v2", "3v3", "1v3", "1v4", "3v2"];
 
 const RANKS: Array<{
   id: "diamond" | "champ" | "gc" | "ssl";
+  ovr: number;
   short: string;
   label: string;
   difficulty: DifficultyTier;
   hardSubTier: HardSubTier;
+  summary: string;
+  stats: { MEC: number; FLK: number; AER: number; DEF: number; SPD: number; TMW: number };
 }> = [
-  { id: "diamond", short: "DIA", label: "Diamond", difficulty: "easy", hardSubTier: "gc" },
-  { id: "champ", short: "CHP", label: "Champ", difficulty: "medium", hardSubTier: "gc" },
-  { id: "gc", short: "GC", label: "Grand Champ", difficulty: "hard", hardSubTier: "gc" },
-  { id: "ssl", short: "SSL", label: "SSL", difficulty: "hard", hardSubTier: "ssl" },
+  {
+    id: "diamond",
+    ovr: 78,
+    short: "DIA",
+    label: "Diamond",
+    difficulty: "easy",
+    hardSubTier: "gc",
+    summary: "Human-like misreads & steady ground pressure for Diamond drills.",
+    stats: { MEC: 74, FLK: 76, AER: 69, DEF: 78, SPD: 79, TMW: 75 },
+  },
+  {
+    id: "champ",
+    ovr: 86,
+    short: "CHP",
+    label: "Champion",
+    difficulty: "medium",
+    hardSubTier: "gc",
+    summary: "Crisp flicks, disciplined saves, and quick challenges.",
+    stats: { MEC: 84, FLK: 89, AER: 81, DEF: 86, SPD: 87, TMW: 85 },
+  },
+  {
+    id: "gc",
+    ovr: 94,
+    short: "GC",
+    label: "Grand Champ",
+    difficulty: "hard",
+    hardSubTier: "gc",
+    summary: "Fast aerials, strong 50/50s, and consistent teamplay.",
+    stats: { MEC: 92, FLK: 94, AER: 91, DEF: 92, SPD: 94, TMW: 91 },
+  },
+  {
+    id: "ssl",
+    ovr: 96,
+    short: "SSL",
+    label: "SSL",
+    difficulty: "hard",
+    hardSubTier: "ssl",
+    summary: "Flip resets, air dribbles, and relentless pro-pace recoveries.",
+    stats: { MEC: 96, FLK: 97, AER: 96, DEF: 95, SPD: 98, TMW: 94 },
+  },
 ];
 
+type SourceFilter = "all" | "rockethost" | "p2p";
 type RankFilter = "all" | "ssl" | "gc" | "champ" | "diamond";
+
+interface UnifiedBotCard {
+  key: string;
+  name: string;
+  displayName: string;
+  developer: string;
+  description: string;
+  subTier: "diamond" | "champ" | "gc" | "ssl";
+  mechanics: string[];
+  source: "rockethost" | "p2p";
+}
 
 export function MatchArenaView() {
   const {
@@ -86,6 +139,7 @@ export function MatchArenaView() {
   } = useHubStore();
 
   const [mutatorsOpen, setMutatorsOpen] = useState(false);
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
   const [rankFilter, setRankFilter] = useState<RankFilter>("all");
   const [botQuery, setBotQuery] = useState("");
   const [targetSlot, setTargetSlot] = useState<{ side: "blue" | "orange"; index: number } | "all_orange">("all_orange");
@@ -95,14 +149,16 @@ export function MatchArenaView() {
   const isLeader = !squad || squad.hostUserId === profile?.userId;
   const myMember = squad?.members.find((m) => m.userId === profile?.userId);
 
-  const activeRankId =
-    selectedDifficulty === "easy"
-      ? "diamond"
-      : selectedDifficulty === "medium"
-        ? "champ"
-        : selectedHardSubTier === "ssl"
-          ? "ssl"
-          : "gc";
+  const activeRank =
+    RANKS.find((r) =>
+      selectedDifficulty === "easy"
+        ? r.id === "diamond"
+        : selectedDifficulty === "medium"
+          ? r.id === "champ"
+          : selectedHardSubTier === "ssl"
+            ? r.id === "ssl"
+            : r.id === "gc"
+    ) || RANKS[3];
 
   const humans = useMemo(
     () =>
@@ -152,65 +208,96 @@ export function MatchArenaView() {
     ]
   );
 
-  const allBots = useMemo(() => {
-    const raw =
-      selectedTransport === "rockethost"
-        ? rocketHostBots.map((b) => ({
-            name: b.name,
-            displayName: b.displayName || b.name,
-            subTier: b.subTier,
-            mechanics: b.mechanics || [],
-            developer: b.developer || "",
-          }))
-        : localBots
-            .filter((b) => !b.excludedFromDefaults)
-            .map((b) => ({
-              name: b.name,
-              displayName: b.name,
-              subTier: b.subTier,
-              mechanics: b.mechanics || [],
-              developer: b.developer || "",
-            }));
-    const order = { ssl: 0, gc: 1, champ: 2, diamond: 3 };
-    return raw.sort((a, b) => (order[a.subTier] ?? 9) - (order[b.subTier] ?? 9));
-  }, [selectedTransport, rocketHostBots, localBots]);
+  const cloudCards = useMemo<UnifiedBotCard[]>(
+    () =>
+      rocketHostBots.map((b) => ({
+        key: `cloud:${b.name}`,
+        name: b.name,
+        displayName: b.displayName || b.name,
+        developer: b.developer || "RLBot Community",
+        description: b.description || "Verified cloud-hosted RLBot agent (0% local CPU).",
+        subTier: b.subTier,
+        mechanics: b.mechanics || [],
+        source: "rockethost",
+      })),
+    [rocketHostBots]
+  );
+
+  const localCards = useMemo<UnifiedBotCard[]>(
+    () =>
+      localBots
+        .filter((b) => !b.excludedFromDefaults)
+        .map((b) => ({
+          key: `local:${b.id}`,
+          name: b.name,
+          displayName: b.name,
+          developer: b.developer || "RLBot Community",
+          description: b.description || "Installed local RLBot v5 botpack agent.",
+          subTier: b.subTier,
+          mechanics: b.mechanics || [],
+          source: "p2p",
+        })),
+    [localBots]
+  );
+
+  const totalBotCount = cloudCards.length + localCards.length;
 
   const filteredBots = useMemo(() => {
+    const pool =
+      sourceFilter === "rockethost"
+        ? cloudCards
+        : sourceFilter === "p2p"
+          ? localCards
+          : [...cloudCards, ...localCards];
+    const order = { ssl: 0, gc: 1, champ: 2, diamond: 3 };
     const q = botQuery.trim().toLowerCase();
-    return allBots.filter((b) => {
-      if (rankFilter !== "all" && b.subTier !== rankFilter) return false;
-      if (!q) return true;
-      return (
-        b.displayName.toLowerCase().includes(q) ||
-        b.name.toLowerCase().includes(q) ||
-        b.subTier.toLowerCase().includes(q) ||
-        b.mechanics.some((m) => m.toLowerCase().includes(q))
-      );
-    });
-  }, [allBots, rankFilter, botQuery]);
+    return pool
+      .filter((b) => {
+        if (rankFilter !== "all" && b.subTier !== rankFilter) return false;
+        if (!q) return true;
+        return (
+          b.displayName.toLowerCase().includes(q) ||
+          b.name.toLowerCase().includes(q) ||
+          b.developer.toLowerCase().includes(q) ||
+          b.description.toLowerCase().includes(q) ||
+          b.subTier.toLowerCase().includes(q)
+        );
+      })
+      .sort((a, b) => {
+        const rd = (order[a.subTier] ?? 9) - (order[b.subTier] ?? 9);
+        return rd !== 0 ? rd : a.displayName.localeCompare(b.displayName);
+      });
+  }, [cloudCards, localCards, sourceFilter, rankFilter, botQuery]);
 
   const updateTeamCounts = (nextBlue: number, nextOrange: number) => {
     setTargetSlot("all_orange");
     setMatchConfig({ mode: formatMode(nextBlue, nextOrange) });
   };
 
-  const assignBot = (botName: string) => {
+  const assignBot = (bot: UnifiedBotCard) => {
+    // Automatically align transport with the chosen bot's source so there's never a mismatch
+    const transportPatch = bot.source !== selectedTransport ? { transport: bot.source } : {};
+
     if (targetSlot === "all_orange") {
-      setMatchConfig({ preferredBot: botName });
+      setMatchConfig({
+        ...transportPatch,
+        preferredBot: bot.name,
+        customOrangeBots: Array.from({ length: orangeSize }, () => bot.name),
+      });
       return;
     }
     if (!isLeader) return;
     if (targetSlot.side === "blue") {
       const next = [...lineup.blueBots];
       if (targetSlot.index < next.length) {
-        next[targetSlot.index] = botName;
-        setMatchConfig({ customBlueBots: next });
+        next[targetSlot.index] = bot.name;
+        setMatchConfig({ ...transportPatch, customBlueBots: next });
       }
     } else {
       const next = [...lineup.orangeBots];
       if (targetSlot.index < next.length) {
-        next[targetSlot.index] = botName;
-        setMatchConfig({ customOrangeBots: next });
+        next[targetSlot.index] = bot.name;
+        setMatchConfig({ ...transportPatch, customOrangeBots: next });
       }
     }
   };
@@ -227,15 +314,14 @@ export function MatchArenaView() {
   };
 
   const activeServer = rocketHostServers.find((s) => s.address === selectedRocketHostServer);
-  const rankTag = activeRankId.toUpperCase();
 
   return (
-    <div className="h-full w-full grid grid-cols-1 lg:grid-cols-[336px_1fr] overflow-hidden bg-[#090A0D]">
-      {/* LEFT CONTROL RAIL — Stark Matte Architecture */}
+    <div className="h-full w-full grid grid-cols-1 lg:grid-cols-[344px_1fr] overflow-hidden bg-[#090A0D]">
+      {/* LEFT CONTROL RAIL */}
       <aside className="h-full border-r border-[#1E222E] bg-[#0E1015] flex flex-col overflow-hidden">
         <div className="flex-1 overflow-y-auto divide-y divide-[#1A1E29]">
-          {/* 1. Teams 1-4 vs 1-4 */}
-          <div className="p-5 space-y-4">
+          {/* 1. Custom 1-4 vs 1-4 Teams */}
+          <div className="p-5 space-y-3.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
                 Match Format
@@ -245,7 +331,7 @@ export function MatchArenaView() {
 
             <div className="grid grid-cols-[1fr_24px_1fr] items-center gap-2">
               <div>
-                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-sky-400 mb-2">
+                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-sky-400 mb-1.5">
                   Blue
                 </div>
                 <div className="flex items-center justify-between bg-[#151821] border border-[#242937] rounded px-1.5 py-1">
@@ -274,7 +360,7 @@ export function MatchArenaView() {
               <div className="text-center font-fc text-xs text-[#586073] pt-5">VS</div>
 
               <div>
-                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-2">
+                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1.5">
                   Orange Bots
                 </div>
                 <div className="flex items-center justify-between bg-[#151821] border border-[#242937] rounded px-1.5 py-1">
@@ -302,31 +388,28 @@ export function MatchArenaView() {
             </div>
 
             <div className="grid grid-cols-6 gap-1">
-              {QUICK_MODES.map((m) => {
-                const active = selectedMode === m;
-                return (
-                  <button
-                    key={m}
-                    type="button"
-                    disabled={!isLeader}
-                    onClick={() => {
-                      setTargetSlot("all_orange");
-                      setMatchConfig({ mode: m });
-                    }}
-                    className={`h-8 rounded text-[11px] font-fc tracking-wide transition-colors press-scale ${
-                      active
-                        ? "bg-[#D9FF3F] text-[#090A0D]"
-                        : "bg-[#151821] text-[#9AA3B5] hover:bg-[#1E222E] hover:text-white"
-                    }`}
-                  >
-                    {m.toUpperCase()}
-                  </button>
-                );
-              })}
+              {QUICK_MODES.map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  disabled={!isLeader}
+                  onClick={() => {
+                    setTargetSlot("all_orange");
+                    setMatchConfig({ mode: m });
+                  }}
+                  className={`h-8 rounded text-[11px] font-fc tracking-wide transition-colors press-scale ${
+                    selectedMode === m
+                      ? "bg-[#D9FF3F] text-[#090A0D]"
+                      : "bg-[#151821] text-[#9AA3B5] hover:bg-[#1E222E] hover:text-white"
+                  }`}
+                >
+                  {m.toUpperCase()}
+                </button>
+              ))}
             </div>
 
             {blueSize > lineup.blueHumans.length && (
-              <label className="flex items-center justify-between text-xs text-[#9AA3B5] cursor-pointer pt-1">
+              <label className="flex items-center justify-between text-xs text-[#9AA3B5] cursor-pointer pt-0.5">
                 <span>Fill open Blue slots with AI</span>
                 <input
                   type="checkbox"
@@ -339,14 +422,20 @@ export function MatchArenaView() {
             )}
           </div>
 
-          {/* 2. Bot Difficulty */}
+          {/* 2. Bot Rank + Clean OVR & 6-Stat FC Telemetry */}
           <div className="p-5 space-y-3">
-            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
-              Difficulty
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
+                Bot Rank & Rating
+              </span>
+              <span className="font-fc text-sm text-[#D9FF3F] tabular-nums">
+                {activeRank.ovr} OVR
+              </span>
             </div>
+
             <div className="grid grid-cols-4 gap-1">
               {RANKS.map((r) => {
-                const active = activeRankId === r.id;
+                const active = activeRank.id === r.id;
                 return (
                   <button
                     key={r.id}
@@ -355,23 +444,45 @@ export function MatchArenaView() {
                       setMatchConfig({ difficulty: r.difficulty, hardSubTier: r.hardSubTier });
                       setRankFilter(r.id);
                     }}
-                    className={`h-9 rounded text-xs font-fc tracking-wide border transition-colors press-scale ${
+                    className={`py-2 rounded border transition-colors press-scale flex flex-col items-center ${
                       active
                         ? "bg-white text-[#090A0D] border-white"
                         : "bg-[#151821] border-[#242937] text-[#9AA3B5] hover:text-white hover:bg-[#1C202C]"
                     }`}
                   >
-                    {r.short}
+                    <span className="font-fc text-xs">{r.short}</span>
+                    <span className={`font-mono-num text-[10px] ${active ? "text-[#090A0D]/70" : "text-[#6D7588]"}`}>
+                      {r.ovr}
+                    </span>
                   </button>
                 );
               })}
             </div>
+
+            {/* Clean Monochrome 6-Stat FC Attribute Bar */}
+            <div className="rounded bg-[#13161F] border border-[#212533] p-3 space-y-2.5">
+              <div className="grid grid-cols-6 gap-1 text-center">
+                {(Object.entries(activeRank.stats) as Array<[string, number]>).map(([k, val]) => (
+                  <div key={k}>
+                    <div className="text-[9px] font-semibold uppercase tracking-wider text-[#6D7588]">
+                      {k}
+                    </div>
+                    <div className="font-mono-num text-xs font-semibold text-white mt-0.5">
+                      {val}
+                    </div>
+                  </div>
+                ))}
+              </div>
+              <p className="text-[11px] text-[#8B94A7] leading-snug border-t border-[#1E222E] pt-2">
+                {activeRank.summary}
+              </p>
+            </div>
           </div>
 
-          {/* 3. Host Mode, Arena & Mutators */}
-          <div className="p-5 space-y-3.5">
+          {/* 3. Server, Arena & Mutators */}
+          <div className="p-5 space-y-3">
             <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
-              Server & Arena
+              Host Engine & Arena
             </div>
 
             <div className="grid grid-cols-2 gap-1 p-1 rounded bg-[#151821] border border-[#222633]">
@@ -385,7 +496,7 @@ export function MatchArenaView() {
                     : "text-[#7D8599] hover:text-white"
                 }`}
               >
-                Cloud ({rocketHostBots.length})
+                Cloud ({cloudCards.length})
               </button>
               <button
                 type="button"
@@ -397,7 +508,7 @@ export function MatchArenaView() {
                     : "text-[#7D8599] hover:text-white"
                 }`}
               >
-                Local ({localBots.length})
+                Local ({localCards.length})
               </button>
             </div>
 
@@ -522,7 +633,7 @@ export function MatchArenaView() {
           </div>
         </div>
 
-        {/* Bottom Primary CTA */}
+        {/* Sticky Primary Launch Footer (Never Cut Off) */}
         <div className="p-5 border-t border-[#1E222E] bg-[#0B0C10] space-y-2.5 shrink-0">
           {isSquad && (
             <div className="grid grid-cols-2 gap-1.5">
@@ -571,7 +682,7 @@ export function MatchArenaView() {
                   ? "LAUNCHING..."
                   : isSquad && !isLeader
                     ? "WAITING FOR LEADER"
-                    : `PLAY ${selectedMode.toUpperCase()} · ${rankTag}`}
+                    : `PLAY ${selectedMode.toUpperCase()} · ${activeRank.short}`}
               </span>
             </button>
           )}
@@ -589,13 +700,13 @@ export function MatchArenaView() {
         </div>
       </aside>
 
-      {/* RIGHT WORKSPACE — Top Lineup + Bottom Full Visible Bot Roster */}
+      {/* RIGHT MAIN STAGE — Top Active Lineup + Full 59-Bot Roster Cards */}
       <section className="h-full flex flex-col overflow-hidden">
-        {/* TOP HALF: Active Matchup Lineup + Party Shuffle */}
-        <div className="px-7 py-5 border-b border-[#1E222E] bg-[#0B0C10] shrink-0 space-y-4">
+        {/* TOP STRIP: Active Blue vs Orange Lineup & Party Shuffle */}
+        <div className="px-6 py-4 border-b border-[#1E222E] bg-[#0B0C10] shrink-0 space-y-3">
           <div className="flex items-center justify-between gap-4">
-            <div className="flex items-baseline gap-4">
-              <h1 className="font-fc text-4xl text-white tracking-[-0.03em]">
+            <div className="flex items-baseline gap-3.5">
+              <h1 className="font-fc text-3xl text-white tracking-[-0.03em]">
                 {selectedMode.toUpperCase()}
               </h1>
               <span className="text-xs font-medium text-[#8B94A7]">{lineup.summaryLabel}</span>
@@ -644,11 +755,10 @@ export function MatchArenaView() {
             </div>
           </div>
 
-          {/* Squad Play / Spec Member Bar */}
           {squad && (
             <div className="flex items-center gap-2 flex-wrap">
               <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6D7588] mr-1">
-                Roster:
+                Party:
               </span>
               {squad.members.map((m) => {
                 const playing = m.team !== "spectator";
@@ -674,38 +784,30 @@ export function MatchArenaView() {
             </div>
           )}
 
-          {/* Clean 2-Column Lineup Grid (Blue vs Orange) */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-            {/* Blue Side */}
-            <div className="space-y-1.5">
+          {/* Compact 2-column Lineup */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            <div className="space-y-1">
               <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-sky-400">
-                Blue Team ({lineup.blueHumans.length + lineup.blueBots.length})
+                Blue ({lineup.blueHumans.length + lineup.blueBots.length})
               </div>
-              <div className="space-y-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {lineup.blueHumans.map((h) => {
                   const isMe = h.userId === (profile?.userId || "local");
                   const isSquadLeader = squad?.hostUserId === h.userId;
                   return (
                     <div
                       key={`bh-${h.userId}`}
-                      className="h-11 px-3.5 rounded bg-[#12151D] border border-[#222736] border-l-2 border-l-sky-400 flex items-center justify-between"
+                      className="h-10 px-3 rounded bg-[#12151D] border border-[#222736] border-l-2 border-l-sky-400 flex items-center justify-between gap-2"
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <span className="text-sm font-semibold text-white truncate">
-                          {h.displayName}
-                        </span>
-                        {isSquadLeader && <Crown className="w-3.5 h-3.5 text-[#D9FF3F] shrink-0" />}
-                        {isMe && carLoadout.titleText && (
-                          <span
-                            className="text-[10px] font-semibold uppercase tracking-wider truncate hidden xl:inline"
-                            style={{ color: carLoadout.titleColor }}
-                          >
-                            {carLoadout.titleText}
-                          </span>
-                        )}
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-semibold text-white truncate">{h.displayName}</span>
+                        {isSquadLeader && <Crown className="w-3 h-3 text-[#D9FF3F] shrink-0" />}
                       </div>
-                      <span className="text-[10px] font-mono-num uppercase text-sky-400">
-                        Player
+                      <span
+                        className="text-[9px] font-semibold uppercase tracking-wider truncate max-w-[110px]"
+                        style={{ color: isMe && carLoadout.titleText ? carLoadout.titleColor : "#38BDF8" }}
+                      >
+                        {isMe && carLoadout.titleText ? carLoadout.titleText : "Player"}
                       </span>
                     </div>
                   );
@@ -720,13 +822,13 @@ export function MatchArenaView() {
                       key={`bb-${idx}`}
                       type="button"
                       onClick={() => setTargetSlot({ side: "blue", index: idx })}
-                      className={`w-full h-11 px-3.5 rounded bg-[#12151D] border border-l-2 border-l-sky-500/70 flex items-center justify-between text-left press-scale ${
-                        selected ? "border-[#D9FF3F] bg-[#181C27]" : "border-[#222736] hover:bg-[#171B25]"
+                      className={`h-10 px-3 rounded bg-[#12151D] border border-l-2 border-l-sky-500/60 flex items-center justify-between text-left press-scale ${
+                        selected ? "border-[#D9FF3F]" : "border-[#222736] hover:bg-[#171B25]"
                       }`}
                     >
-                      <span className="text-sm font-medium text-white truncate">{botName}</span>
-                      <span className="text-[10px] font-mono-num text-[#7D8599]">
-                        {selected ? "PICK BELOW" : "BLUE AI"}
+                      <span className="text-xs font-medium text-white truncate">{botName}</span>
+                      <span className="text-[9px] font-mono-num text-[#7D8599]">
+                        {selected ? "PICK" : "AI"}
                       </span>
                     </button>
                   );
@@ -734,8 +836,7 @@ export function MatchArenaView() {
               </div>
             </div>
 
-            {/* Orange Bots Side */}
-            <div className="space-y-1.5">
+            <div className="space-y-1">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400">
                   Orange Bots ({lineup.orangeBots.length})
@@ -747,10 +848,10 @@ export function MatchArenaView() {
                     targetSlot === "all_orange" ? "text-[#D9FF3F]" : "text-[#6D7588] hover:text-white"
                   }`}
                 >
-                  {targetSlot === "all_orange" ? "Editing: All Slots" : "Edit All Slots"}
+                  {targetSlot === "all_orange" ? "Target: All Orange" : "Target All"}
                 </button>
               </div>
-              <div className="space-y-1.5">
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
                 {lineup.orangeBots.map((botName, idx) => {
                   const selected =
                     typeof targetSlot === "object" &&
@@ -761,13 +862,13 @@ export function MatchArenaView() {
                       key={`ob-${idx}`}
                       type="button"
                       onClick={() => setTargetSlot({ side: "orange", index: idx })}
-                      className={`w-full h-11 px-3.5 rounded bg-[#12151D] border border-l-2 border-l-orange-500 flex items-center justify-between text-left press-scale ${
-                        selected ? "border-[#D9FF3F] bg-[#181C27]" : "border-[#222736] hover:bg-[#171B25]"
+                      className={`h-10 px-3 rounded bg-[#12151D] border border-l-2 border-l-orange-500 flex items-center justify-between text-left press-scale ${
+                        selected ? "border-[#D9FF3F]" : "border-[#222736] hover:bg-[#171B25]"
                       }`}
                     >
-                      <span className="text-sm font-semibold text-white truncate">{botName}</span>
-                      <span className="text-[10px] font-mono-num text-[#8B94A7]">
-                        {selected ? "PICK BELOW" : `SLOT #${idx + 1}`}
+                      <span className="text-xs font-semibold text-white truncate">{botName}</span>
+                      <span className="text-[9px] font-mono-num text-[#8B94A7]">
+                        {selected ? "PICK" : `#${idx + 1}`}
                       </span>
                     </button>
                   );
@@ -777,16 +878,34 @@ export function MatchArenaView() {
           </div>
         </div>
 
-        {/* BOTTOM HALF: FULL BROWSABLE BOT ROSTER (All 28 Cloud / 31 Local Bots Always Visible!) */}
-        <div className="flex-1 min-h-0 flex flex-col overflow-hidden px-7 py-4">
-          <div className="flex flex-wrap items-center justify-between gap-3 mb-3 shrink-0">
-            <div className="flex items-center gap-3">
-              <h2 className="font-fc text-sm text-white tracking-wide">
-                {selectedTransport === "rockethost" ? "CLOUD BOTS" : "LOCAL BOTS"}{" "}
-                <span className="text-[#6D7588] font-mono-num">({filteredBots.length})</span>
-              </h2>
+        {/* BOTTOM MAIN AREA: FULL 59-BOT ROSTER CARDS (All / Cloud / Local + Author + Real Description) */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden px-6 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3 shrink-0">
+            <div className="flex items-center gap-2 flex-wrap">
+              {/* Source Tabs */}
+              <div className="inline-flex p-0.5 rounded bg-[#12151D] border border-[#222736]">
+                {(
+                  [
+                    ["all", `All (${totalBotCount})`],
+                    ["rockethost", `Cloud (${cloudCards.length})`],
+                    ["p2p", `Local (${localCards.length})`],
+                  ] as Array<[SourceFilter, string]>
+                ).map(([id, label]) => (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSourceFilter(id)}
+                    className={`h-7 px-2.5 rounded text-[11px] font-semibold transition-colors ${
+                      sourceFilter === id ? "bg-white text-[#090A0D]" : "text-[#8B94A7] hover:text-white"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
 
-              <div className="flex items-center gap-1">
+              {/* Rank Filter */}
+              <div className="inline-flex items-center gap-1">
                 {(["all", "ssl", "gc", "champ", "diamond"] as RankFilter[]).map((rf) => (
                   <button
                     key={rf}
@@ -794,7 +913,7 @@ export function MatchArenaView() {
                     onClick={() => setRankFilter(rf)}
                     className={`h-7 px-2.5 rounded text-[10px] font-fc tracking-wider transition-colors ${
                       rankFilter === rf
-                        ? "bg-white text-[#090A0D]"
+                        ? "bg-[#D9FF3F] text-[#090A0D]"
                         : "bg-[#151821] text-[#8B94A7] hover:text-white"
                     }`}
                   >
@@ -811,10 +930,20 @@ export function MatchArenaView() {
                   type="text"
                   value={botQuery}
                   onChange={(e) => setBotQuery(e.target.value)}
-                  placeholder="Search bots..."
+                  placeholder="Search Chronos, Nexto, Vortex..."
                   className="h-8 w-44 sm:w-52 pl-8 pr-2.5 rounded bg-[#12151D] border border-[#242937] text-xs text-white placeholder:text-[#586073] focus:outline-none focus:border-[#D9FF3F]"
                 />
               </div>
+
+              <button
+                type="button"
+                onClick={() => setSetupModalOpen(true)}
+                className="h-8 px-2.5 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#242937] text-[11px] font-medium text-[#D7DCE7] flex items-center gap-1.5 press-scale"
+                title="Check for latest RLBot & Botpack updates"
+              >
+                <Download className="w-3.5 h-3.5 text-[#8B94A7]" />
+                <span className="hidden xl:inline">Check Updates</span>
+              </button>
 
               <button
                 type="button"
@@ -823,19 +952,20 @@ export function MatchArenaView() {
                   refreshCloudServers();
                 }}
                 className="h-8 w-8 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#242937] flex items-center justify-center text-[#9AA3B5] hover:text-white press-scale"
-                title="Refresh live bots"
+                title="Refresh bots"
               >
                 <RefreshCw className={`w-3.5 h-3.5 ${loadingCloud ? "animate-spin" : ""}`} />
               </button>
             </div>
           </div>
 
+          {/* Scrollable Bot Card Grid */}
           <div className="flex-1 min-h-0 overflow-y-auto pr-1">
             {!daemonConnected ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-8 rounded bg-[#0E1015] border border-[#1E222E]">
                 <div className="font-fc text-base text-white">LOCAL CONTROLLER NOT CONNECTED</div>
                 <p className="text-xs text-[#8B94A7] max-w-md mt-1.5">
-                  Launch Kickoff Hub directly via the desktop shortcut (signed node.exe) — do not run as Administrator.
+                  Launch Kickoff Hub via Kickoff Hub.lnk (signed node.exe — not as Administrator).
                 </p>
                 <button
                   type="button"
@@ -850,79 +980,110 @@ export function MatchArenaView() {
               </div>
             ) : filteredBots.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-8 rounded bg-[#0E1015] border border-[#1E222E]">
-                <div className="font-fc text-base text-white">
-                  {selectedTransport === "p2p" && localBots.length === 0
-                    ? "LOCAL BOTPACK NOT INSTALLED"
-                    : "NO BOTS MATCH THIS FILTER"}
-                </div>
-                <p className="text-xs text-[#8B94A7] max-w-md mt-1.5">
-                  {selectedTransport === "p2p" && localBots.length === 0
-                    ? "Download the RLBot v5 Official Botpack in Packages, or switch to Cloud Bots above."
-                    : "Clear the search or click Refresh to fetch the latest server roster."}
-                </p>
-                <div className="mt-4 flex items-center gap-2">
-                  {selectedTransport === "p2p" && localBots.length === 0 ? (
-                    <button
-                      type="button"
-                      onClick={() => setSetupModalOpen(true)}
-                      className="h-9 px-4 rounded bg-[#D9FF3F] text-[#090A0D] font-fc text-xs tracking-wide flex items-center gap-1.5 press-scale"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      <span>OPEN PACKAGES</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setRankFilter("all");
-                        setBotQuery("");
-                        refreshCloudServers();
-                      }}
-                      className="h-9 px-4 rounded bg-[#151821] border border-[#252A38] text-xs font-semibold text-white press-scale"
-                    >
-                      Show All Bots
-                    </button>
-                  )}
+                <div className="font-fc text-base text-white">NO BOTS MATCH THIS FILTER</div>
+                <div className="mt-3 flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setSourceFilter("all");
+                      setRankFilter("all");
+                      setBotQuery("");
+                    }}
+                    className="h-8 px-3.5 rounded bg-[#151821] border border-[#252A38] text-xs font-semibold text-white"
+                  >
+                    Reset Filters
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setSetupModalOpen(true)}
+                    className="h-8 px-3.5 rounded bg-[#D9FF3F] text-[#090A0D] font-fc text-xs"
+                  >
+                    Open Packages
+                  </button>
                 </div>
               </div>
             ) : (
-              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2 pb-2">
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 pb-2">
                 {filteredBots.map((bot) => {
                   const inLineup =
-                    lineup.orangeBots.includes(bot.name) || lineup.blueBots.includes(bot.name);
+                    bot.source === selectedTransport &&
+                    (lineup.orangeBots.includes(bot.name) || lineup.blueBots.includes(bot.name));
+                  const actionLabel =
+                    targetSlot === "all_orange"
+                      ? `PLAY ${selectedMode.toUpperCase()} VS ${bot.displayName.toUpperCase()}`
+                      : `SET ${targetSlot.side.toUpperCase()} #${targetSlot.index + 1}`;
+
                   return (
-                    <button
-                      key={bot.name}
-                      type="button"
-                      onClick={() => assignBot(bot.name)}
-                      className={`px-3.5 py-2.5 rounded border text-left transition-colors press-scale ${
+                    <div
+                      key={bot.key}
+                      className={`p-3.5 rounded border flex flex-col justify-between gap-3 transition-colors ${
                         inLineup
-                          ? "bg-[#171B26] border-[#D9FF3F]/60"
-                          : "bg-[#101218] border-[#1E222E] hover:bg-[#151822] hover:border-[#2E3446]"
+                          ? "bg-[#161A25] border-[#D9FF3F]/65"
+                          : "bg-[#101218] border-[#1E222E] hover:border-[#2E3446]"
                       }`}
                     >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="text-xs font-semibold text-white truncate">
-                          {bot.displayName}
-                        </span>
-                        <span
-                          className={`text-[10px] font-fc shrink-0 ${
-                            bot.subTier === "ssl"
-                              ? "text-[#D9FF3F]"
-                              : bot.subTier === "gc"
-                                ? "text-orange-400"
-                                : bot.subTier === "champ"
-                                  ? "text-purple-400"
-                                  : "text-sky-400"
-                          }`}
-                        >
-                          {bot.subTier.toUpperCase()}
-                        </span>
+                      <div className="space-y-1.5">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="font-fc text-sm text-white truncate">
+                              {bot.displayName}
+                            </div>
+                            <div className="text-[11px] text-[#6D7588] truncate">
+                              by {bot.developer}
+                            </div>
+                          </div>
+                          <span
+                            className={`text-[10px] font-fc px-1.5 py-0.5 rounded bg-[#181C27] shrink-0 ${
+                              bot.subTier === "ssl"
+                                ? "text-[#D9FF3F]"
+                                : bot.subTier === "gc"
+                                  ? "text-orange-400"
+                                  : bot.subTier === "champ"
+                                    ? "text-purple-400"
+                                    : "text-sky-400"
+                            }`}
+                          >
+                            {bot.subTier.toUpperCase()}
+                          </span>
+                        </div>
+
+                        <p className="text-[11px] text-[#9AA3B5] leading-relaxed line-clamp-2 min-h-[34px]">
+                          {bot.description}
+                        </p>
+
+                        <div className="flex items-center gap-1.5 text-[10px] text-[#7D8599]">
+                          {bot.source === "rockethost" ? (
+                            <>
+                              <Cloud className="w-3 h-3 text-sky-400" />
+                              <span>Cloud · 0% CPU</span>
+                            </>
+                          ) : (
+                            <>
+                              <Cpu className="w-3 h-3 text-amber-400" />
+                              <span>Local Botpack</span>
+                            </>
+                          )}
+                          {bot.mechanics.length > 0 && (
+                            <>
+                              <span className="text-[#2B3040]">•</span>
+                              <span className="truncate">{bot.mechanics.slice(0, 2).join(", ")}</span>
+                            </>
+                          )}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-[#7D8599] truncate mt-0.5">
-                        {bot.mechanics.slice(0, 2).join(" · ") || "Verified Soccar Bot"}
-                      </div>
-                    </button>
+
+                      <button
+                        type="button"
+                        onClick={() => assignBot(bot)}
+                        className={`w-full h-8 px-2.5 rounded text-[11px] font-fc tracking-wide truncate transition-colors press-scale ${
+                          inLineup
+                            ? "bg-[#D9FF3F] text-[#090A0D]"
+                            : "bg-[#181C27] hover:bg-[#23293A] text-white border border-[#262B3A]"
+                        }`}
+                      >
+                        {actionLabel}
+                      </button>
+                    </div>
                   );
                 })}
               </div>
