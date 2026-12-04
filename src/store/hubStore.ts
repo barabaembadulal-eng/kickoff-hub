@@ -887,6 +887,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
   },
 
   exitApplication: async () => {
+    const nativeBridge = (window as unknown as { kickoffNative?: { exitApp?: () => Promise<void> } }).kickoffNative;
+    if (nativeBridge?.exitApp) {
+      try {
+        await nativeBridge.exitApp();
+        return;
+      } catch {
+        // fallback to HTTP shutdown
+      }
+    }
     try {
       await desktopApi.shutdownApp();
     } catch {

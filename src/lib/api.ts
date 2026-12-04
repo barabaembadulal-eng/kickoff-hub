@@ -123,5 +123,10 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  toggleWindowFullscreen: () =>
+    apiFetch<{ ok: true; fullscreen: boolean }>("/api/window/toggle-fullscreen", {
+      method: "POST",
+      body: "{}",
+    }),
   shutdownApp: () => apiFetch<{ ok: true }>("/api/shutdown", { method: "POST", body: "{}" }),
 };

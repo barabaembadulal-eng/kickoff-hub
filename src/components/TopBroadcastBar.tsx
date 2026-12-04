@@ -1,6 +1,7 @@
 import { motion } from "motion/react";
 import { Download, Maximize2, Power, Settings, ShieldAlert, Users } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
+import { desktopApi } from "../lib/api";
 import { getRankFromMmr } from "../lib/mmrEngine";
 import { RankEmblem } from "./RankEmblem";
 import type { HubTab } from "../types/hub";
@@ -46,7 +47,20 @@ export function TopBroadcastBar() {
   );
   const topRank = getRankFromMmr(peakMmr);
 
-  const toggleFullscreen = () => {
+  const toggleFullscreen = async () => {
+    const nativeBridge = (
+      window as unknown as { kickoffNative?: { toggleFullscreen?: () => Promise<boolean> } }
+    ).kickoffNative;
+    if (nativeBridge?.toggleFullscreen) {
+      await nativeBridge.toggleFullscreen().catch(() => {});
+      return;
+    }
+    try {
+      await desktopApi.toggleWindowFullscreen();
+      return;
+    } catch {
+      // browser fallback
+    }
     if (document.fullscreenElement) {
       document.exitFullscreen().catch(() => {});
     } else {

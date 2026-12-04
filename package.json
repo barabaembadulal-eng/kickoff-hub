@@ -17,6 +17,7 @@
     "server:test": "node --experimental-strip-types --test server/src/server.test.ts",
     "desktop:start": "node --experimental-strip-types desktop/src/daemon.ts",
     "build:exe": "npm run build && node scripts/build-exe.mjs",
+    "build:installer": "npm run build && node scripts/build-native-installer.mjs",
     "build:portable": "npm run build && node scripts/build-portable.mjs",
     "test": "node --experimental-strip-types --test desktop/src/backend.test.ts server/src/server.test.ts"
   },
@@ -39,6 +40,8 @@
     "@types/three": "^0.187.0",
     "@types/ws": "^8.18.1",
     "@vitejs/plugin-react": "^4.5.2",
+    "electron": "^34.5.8",
+    "electron-builder": "^26.0.12",
     "resedit": "^3.1.1",
     "tailwindcss": "^4.1.8",
     "typescript": "^5.8.3",

@@ -36,9 +36,12 @@ import {
 import {
   closeHubWindow,
   minimizeHubAndFocusRocketLeague,
+  registerNativeWindowController,
   restoreHubWindow,
   setTrackedHubWindowPid,
+  toggleHubFullscreen,
 } from "./windowManager.ts";
+export { registerNativeWindowController };
 import { selectMmrMatchedBots, type PlaylistId } from "../../src/lib/mmrEngine.ts";
 import {
   buildRocketHostMutatorTags,
@@ -218,11 +221,20 @@ function pickLocalBotsForTier(
   return { selected, warnings };
 }
 
-export async function startDesktopDaemon() {
+export interface DesktopDaemonOptions {
+  port?: number;
+  distDir?: string;
+  exitOnShutdown?: boolean;
+}
+
+export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
+  const effectivePort = options.port ?? APP_PORT;
+  const effectiveDistDir = options.distDir ?? DIST_DIR;
+  const exitOnShutdown = options.exitOnShutdown ?? true;
   const defaultSignalingUrl = process.env.KICKOFF_SIGNALING_URL || DEFAULT_CLOUDFLARE_WS;
 
   const server = http.createServer(async (req, res) => {
-    const urlObj = new URL(req.url || "/", `http://127.0.0.1:${APP_PORT}`);
+    const urlObj = new URL(req.url || "/", `http://127.0.0.1:${effectivePort}`);
     const pathname = urlObj.pathname;
 
     if (req.method === "OPTIONS") {
@@ -1256,6 +1268,12 @@ export async function startDesktopDaemon() {
         return;
       }
 
+      if (pathname === "/api/window/toggle-fullscreen" && req.method === "POST") {
+        const fullscreen = toggleHubFullscreen();
+        sendJson(res, 200, { ok: true, fullscreen });
+        return;
+      }
+
       if (pathname === "/api/shutdown" && req.method === "POST") {
         sendJson(res, 200, { ok: true });
         setTimeout(() => {
@@ -1266,14 +1284,14 @@ export async function startDesktopDaemon() {
 
       // Serve compiled production SPA from dist/ (never rewrite missing /assets/* to HTML!)
       const cleanRel = pathname.replace(/^\/+/, "");
-      let filePath = path.join(DIST_DIR, cleanRel || "index.html");
+      let filePath = path.join(effectiveDistDir, cleanRel || "index.html");
       const isAssetPath = pathname.startsWith("/assets/");
       if (!fs.existsSync(filePath) || fs.statSync(filePath).isDirectory()) {
         if (isAssetPath) {
           sendJson(res, 404, { error: `Asset not found: ${pathname}` });
           return;
         }
-        filePath = path.join(DIST_DIR, "index.html");
+        filePath = path.join(effectiveDistDir, "index.html");
       }
       if (fs.existsSync(filePath)) {
         const ext = path.extname(filePath).toLowerCase();
@@ -1300,7 +1318,7 @@ export async function startDesktopDaemon() {
   const listenOnce = () =>
     new Promise<void>((resolve, reject) => {
       server.once("error", reject);
-      server.listen(APP_PORT, "127.0.0.1", () => {
+      server.listen(effectivePort, "127.0.0.1", () => {
         server.removeListener("error", reject);
         resolve();
       });
@@ -1311,7 +1329,7 @@ export async function startDesktopDaemon() {
   } catch (err: any) {
     if (err?.code === "EADDRINUSE") {
       // Politely shut down any stale Kickoff Hub daemon holding this port, then bind cleanly
-      await fetch(`http://127.0.0.1:${APP_PORT}/api/shutdown`, {
+      await fetch(`http://127.0.0.1:${effectivePort}/api/shutdown`, {
         method: "POST",
         signal: AbortSignal.timeout(1500),
       }).catch(() => {});
@@ -1322,22 +1340,27 @@ export async function startDesktopDaemon() {
     }
   }
 
-  console.log(`[Kickoff Hub] Native Desktop Controller listening on http://127.0.0.1:${APP_PORT}`);
+  console.log(`[Kickoff Hub] Native Desktop Controller listening on http://127.0.0.1:${effectivePort}`);
 
+  let shutdownRan = false;
   const shutdown = () => {
+    if (shutdownRan) return;
+    shutdownRan = true;
     telemetryObserver.stop();
     rlbotController.shutdown();
     activeHostTunnel?.close();
     activeClientTunnel?.close();
     server.close();
-    process.exit(0);
+    if (exitOnShutdown) {
+      process.exit(0);
+    }
   };
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
-  // Native --open mode: launched directly via signed node.exe in 100% Fullscreen Native Mode!
+  // Legacy CLI --open fallback (only when explicitly invoked from CLI, never inside native Electron app)
   if (process.argv.includes("--open")) {
-    const appUrl = `http://127.0.0.1:${APP_PORT}`;
+    const appUrl = `http://127.0.0.1:${effectivePort}`;
     const edgeCandidates = [
       "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
       "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
@@ -1373,7 +1396,7 @@ export async function startDesktopDaemon() {
     }
   }
 
-  return { server, port: APP_PORT };
+  return { server, port: effectivePort, shutdown };
 }
 
 const isMainModule =
