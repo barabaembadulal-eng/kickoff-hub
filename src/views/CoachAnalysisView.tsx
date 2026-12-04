@@ -161,7 +161,9 @@ export function CoachAnalysisView() {
                       m.won ? "text-emerald-400" : "text-rose-400"
                     }`}
                   >
-                    {m.won ? "WIN" : "LOSS"} {m.blueScore}–{m.orangeScore}
+                    {m.won ? "WIN" : "LOSS"}{" "}
+                    {m.humanTeam === 1 ? m.orangeScore : m.blueScore}–
+                    {m.humanTeam === 1 ? m.blueScore : m.orangeScore}
                     {m.isOvertime ? " OT" : ""}
                     {m.matchFormat === "short" ? " · FT5" : ""}
                   </span>
@@ -204,7 +206,17 @@ export function CoachAnalysisView() {
                   {active.won ? "VICTORY" : "DEFEAT"}
                 </span>
                 <span className="font-fc text-4xl text-white leading-none tabular-nums">
-                  {active.blueScore} – {active.orangeScore}
+                  {active.humanTeam === 1 ? active.orangeScore : active.blueScore} –{" "}
+                  {active.humanTeam === 1 ? active.blueScore : active.orangeScore}
+                </span>
+                <span
+                  className={`px-2 py-0.5 rounded font-fc text-[11px] tracking-wider border ${
+                    active.humanTeam === 1
+                      ? "bg-orange-500/15 border-orange-400/40 text-orange-300"
+                      : "bg-sky-500/15 border-sky-400/40 text-sky-300"
+                  }`}
+                >
+                  {active.humanTeam === 1 ? "ORANGE" : "BLUE"}
                 </span>
                 {active.matchFormat === "short" && (
                   <span className="px-2.5 py-1 rounded-md bg-[#D9FF3F]/15 border border-[#D9FF3F]/40 text-[#D9FF3F] font-fc text-xs">

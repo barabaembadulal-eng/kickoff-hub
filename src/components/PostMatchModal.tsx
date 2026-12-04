@@ -144,12 +144,19 @@ export function PostMatchModal({
             {/* Score Pill */}
             <div className="px-4 py-2 rounded-lg bg-[#121622] border border-[#232A3C] text-center shrink-0">
               <div className="text-[10px] font-semibold uppercase tracking-widest text-[#7D8599]">
-                FINAL SCORE
+                FINAL SCORE ·{" "}
+                <span className={summary.humanTeam === 1 ? "text-orange-400" : "text-sky-400"}>
+                  YOU: {summary.humanTeam === 1 ? "ORANGE" : "BLUE"}
+                </span>
               </div>
               <div className="font-mono-num text-2xl font-bold text-white leading-tight">
-                <span className="text-sky-400">{summary.blueScore}</span>
+                <span className={summary.humanTeam === 1 ? "text-orange-400" : "text-sky-400"}>
+                  {summary.humanTeam === 1 ? summary.orangeScore : summary.blueScore}
+                </span>
                 <span className="text-[#566077] mx-1.5">–</span>
-                <span className="text-orange-400">{summary.orangeScore}</span>
+                <span className={summary.humanTeam === 1 ? "text-sky-400" : "text-orange-400"}>
+                  {summary.humanTeam === 1 ? summary.blueScore : summary.orangeScore}
+                </span>
               </div>
             </div>
           </div>

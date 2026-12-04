@@ -1,6 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import dgram from "node:dgram";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
 import * as flatbuffers from "flatbuffers";
 import {
   buildOfflineRlbotArgs,
@@ -65,6 +68,10 @@ import {
   evaluateForfeitOutcome,
   evaluateMatchEndCondition,
   generateWeakPointDiagnostics,
+  normalizePlaylistId,
+  recordSquadClientMatchResult,
+  resolveLocalHumanTarget,
+  type DecodedPlayerFrame,
 } from "./telemetryAnalyzer.ts";
 import {
   detectLocalPlatformAccounts,
@@ -1387,4 +1394,135 @@ test("v1.9.2 P2P tunnel delivers first packet cleanly over WebSocket relay fallb
   clientTunnel.close();
   hostTunnel.close();
   mockRlServer.close();
+});
+
+test("v1.9.3 resolveLocalHumanTarget locks Blue vs Orange human cars deterministically (zero PvP win/loss inversion)", () => {
+  const mkPlayer = (name: string, team: number, isBot: boolean, goals = 0): DecodedPlayerFrame => ({
+    name,
+    team,
+    isBot,
+    boost: 50,
+    isSupersonic: false,
+    airState: 0,
+    locX: 0,
+    locY: 0,
+    locZ: 17,
+    speed: 1200,
+    score: goals * 100,
+    goals,
+    ownGoals: 0,
+    assists: 0,
+    saves: 0,
+    shots: goals,
+    demolitions: 0,
+  });
+
+  // Blue Host is at index 0, Orange Client is at index 2 (exact 2v2 Quick Queue PvP layout)
+  const players = [
+    mkPlayer("BlueHost", 0, false, 1),
+    mkPlayer("NordicOctane", 0, true, 1),
+    mkPlayer("OrangeClient", 1, false, 3),
+    mkPlayer("RotateBackpost", 1, true, 1),
+  ];
+
+  // Orange Client PC MUST resolve OrangeClient (team 1), NEVER BlueHost (team 0)!
+  const orangeRes = resolveLocalHumanTarget(players, 1, "OrangeClient");
+  assert.equal(orangeRes.humanTeam, 1);
+  assert.equal(orangeRes.human?.name, "OrangeClient");
+  assert.equal(orangeRes.human?.goals, 3);
+
+  // Even if UE3 name hasn't replicated yet ("Player"), expectedHumanTeam=1 still locks OrangeClient!
+  const orangeNoName = resolveLocalHumanTarget(players, 1, "UnreplicatedName");
+  assert.equal(orangeNoName.humanTeam, 1);
+  assert.equal(orangeNoName.human?.name, "OrangeClient");
+
+  // Even while OrangeClient is temporarily demolished (absent), NEVER fall back to BlueHost!
+  const whileDemoed = resolveLocalHumanTarget(
+    players.filter((p) => p.name !== "OrangeClient"),
+    1,
+    "OrangeClient"
+  );
+  assert.equal(whileDemoed.humanTeam, 1);
+  assert.equal(whileDemoed.human, null);
+
+  // Reversed array order (Orange at index 0): Blue Host PC MUST still resolve BlueHost (team 0)!
+  const reversed = [...players].reverse();
+  const blueRes = resolveLocalHumanTarget(reversed, 0, "BlueHost");
+  assert.equal(blueRes.humanTeam, 0);
+  assert.equal(blueRes.human?.name, "BlueHost");
+
+  // Multi-human same team (2v2 squad on Blue): picks exact local player by normalized name!
+  const squadPlayers = [
+    mkPlayer("SquadMate_A", 0, false, 0),
+    mkPlayer("Thanks_for_the_Win", 0, false, 4),
+    mkPlayer("BotOpp1", 1, true, 1),
+  ];
+  const squadRes = resolveLocalHumanTarget(squadPlayers, 0, "Thanks for the Win");
+  assert.equal(squadRes.humanTeam, 0);
+  assert.equal(squadRes.human?.name, "Thanks_for_the_Win");
+  assert.equal(squadRes.human?.goals, 4);
+});
+
+test("v1.9.3 normalizePlaylistId maps quick_* to ranked_* and squad client recording deduplicates cleanly", () => {
+  assert.equal(normalizePlaylistId("quick_1v1"), "ranked_1v1");
+  assert.equal(normalizePlaylistId("quick_2v2"), "ranked_2v2");
+  assert.equal(normalizePlaylistId("quick_3v3"), "ranked_3v3");
+  assert.equal(normalizePlaylistId("casual_2v2"), "casual_2v2");
+  assert.equal(normalizePlaylistId("tournament"), "tournament");
+
+  // Isolate career.json in a temporary LOCALAPPDATA directory so user career is untouched
+  const prevLocalAppData = process.env.LOCALAPPDATA;
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kickoff-193-test-"));
+  process.env.LOCALAPPDATA = tmpRoot;
+  try {
+    // Blue 2 - Orange 4: Orange player MUST win (+MMR), Blue player MUST lose (-MMR)
+    const orangeWin = recordSquadClientMatchResult({
+      playlist: normalizePlaylistId("quick_2v2"),
+      mode: "2v2",
+      matchFormat: "short",
+      arena: "EuroStadium_Night_P",
+      blueScore: 2,
+      orangeScore: 4,
+      humanTeam: 1,
+      isOvertime: false,
+      endReason: "normal",
+      opponentAvgMmr: 615,
+      opponents: ["BlueHost"],
+      teammates: ["RotateBackpost"],
+    });
+    assert.equal(orangeWin.summary.playlist, "ranked_2v2");
+    assert.equal(orangeWin.summary.won, true);
+    assert.ok(orangeWin.summary.mmrDelta > 0);
+    assert.equal(orangeWin.career.matchHistory.length, 1);
+
+    // Duplicate SQUAD_MATCH_COMPLETED 50ms later MUST NOT double-record or double-apply MMR!
+    const dup = recordSquadClientMatchResult({
+      playlist: "ranked_2v2",
+      mode: "2v2",
+      matchFormat: "long",
+      arena: "EuroStadium_Night_P",
+      blueScore: 2,
+      orangeScore: 4,
+      humanTeam: 1,
+      isOvertime: false,
+      endReason: "normal",
+      opponentAvgMmr: 615,
+      opponents: ["BlueHost"],
+      teammates: ["RotateBackpost"],
+    });
+    assert.equal(dup.deduplicated, true);
+    assert.equal(dup.career.matchHistory.length, 1);
+    assert.equal(dup.career.playlists.ranked_2v2.mmr, orangeWin.career.playlists.ranked_2v2.mmr);
+  } finally {
+    if (prevLocalAppData === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = prevLocalAppData;
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+});
+
+test("v1.9.3 telemetryAnalyzer contains ZERO mid-air bot downward velocity flinging overrides", () => {
+  const src = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "telemetryAnalyzer.ts"), "utf8");
+  assert.ok(!src.includes("velZ:"), "Bot physics MUST NOT inject downward velZ overrides!");
+  assert.ok(!src.includes("aerialCeilingZ"), "Bot physics MUST NOT enforce artificial aerial ceiling!");
+  assert.ok(!src.includes("encodeDesiredBotConsistencyNudge"), "Observer MUST NOT tamper with live bot car physics!");
 });

@@ -941,10 +941,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
       },
     });
 
-    // Enter live Cloudflare real-player matchmaking queue first!
+    // Enter live Cloudflare real-player matchmaking queue using the EXACT Ranked/Casual playlist!
     sendSignalingReliable({
       type: "QUICK_QUEUE_JOIN",
-      playlist: quickMode ? `quick_${mode}` : playlist,
+      playlist,
       mode,
       mmr: targetMmr,
       arena: s.selectedArena,
@@ -1389,11 +1389,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
           // Broadcast exact match result to all squadmates so their MMR, Stats Cards & Post-Match Modal update too!
           const curSq = get().squad;
           if (curSq && curSq.hostUserId === get().profile?.userId && curSq.members.length > 1) {
+            const teamAssignments = get().activeMatchInfo?.teamAssignments || {};
             sendSignalingReliable({
               type: "SQUAD_MATCH_COMPLETED",
               result: {
                 playlist: data.summary.playlist,
                 mode: data.summary.mode,
+                matchFormat: data.summary.matchFormat || get().matchFormat,
                 arena: data.summary.arena,
                 blueScore: data.summary.blueScore,
                 orangeScore: data.summary.orangeScore,
@@ -1403,6 +1405,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
                 opponents: data.summary.opponents,
                 teammates: data.summary.teammates,
                 durationSeconds: data.summary.durationSeconds,
+                teamAssignments,
               },
             });
           }
@@ -1691,7 +1694,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
             const matchId = String(msg.matchId || "");
             const role = msg.role === "host" ? "host" : "client";
             const qMode = (msg.mode || "2v2") as "1v1" | "2v2" | "3v3";
-            const qPlaylist = (msg.playlist || `ranked_${qMode}`) as PlaylistId;
+            const rawPlaylist = String(msg.playlist || `ranked_${qMode}`);
+            const qPlaylist = (
+              rawPlaylist.startsWith("quick_") ? rawPlaylist.replace("quick_", "ranked_") : rawPlaylist
+            ) as PlaylistId;
             set((s) => ({
               queueState: {
                 ...s.queueState,
@@ -1914,7 +1920,11 @@ export const useHubStore = create<HubStore>((set, get) => ({
           case "SQUAD_MATCH_COMPLETED": {
             const res = msg.result || {};
             const meId = get().profile?.userId || "";
-            const myTeam = get().squad?.members.find((m) => m.userId === meId)?.team;
+            const myTeam =
+              res.teamAssignments?.[meId] ||
+              get().activeMatchInfo?.teamAssignments?.[meId] ||
+              get().squad?.members.find((m) => m.userId === meId)?.team ||
+              "blue";
             try {
               const recorded = await desktopApi.recordSquadMatchResult({
                 ...res,
@@ -2429,6 +2439,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
     autoJoinedMatchKeys.add(matchKey);
 
     const myTeam = match.teamAssignments?.[meId] || "blue";
+    const isOrangeJoin = myTeam === "orange";
+    const myOpponents = isOrangeJoin ? match.blueBots || [] : match.orangeBots || [];
+    const myTeammates = isOrangeJoin ? match.orangeBots || [] : match.blueBots || [];
+    const rawMatchPlaylist = String(match.playlist || "ranked_2v2");
+    const normalizedMatchPlaylist = rawMatchPlaylist.startsWith("quick_")
+      ? rawMatchPlaylist.replace("quick_", "ranked_")
+      : rawMatchPlaylist;
     set({
       launching: true,
       launchStage: "joining_match",
@@ -2451,12 +2468,12 @@ export const useHubStore = create<HubStore>((set, get) => ({
         peerId: meId,
         hostUserId: hostId,
         team: myTeam,
-        playlist: match.playlist || "ranked_2v2",
+        playlist: normalizedMatchPlaylist,
         mode: match.mode || "2v2",
         matchFormat: match.matchFormat || st.matchFormat,
         opponentAvgMmr: match.opponentAvgMmr || 600,
-        opponents: match.orangeBots || [],
-        teammates: match.blueBots || [],
+        opponents: myOpponents,
+        teammates: myTeammates,
       });
 
       if ((match.transport || "p2p") === "p2p" && hostId && (joinRes?.tunnel?.publicEndpoint || joinRes?.tunnel?.localLanEndpoint)) {
@@ -2502,11 +2519,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
       const curSq = get().squad;
       if (curSq && curSq.hostUserId === get().profile?.userId) {
         if (stopRes?.summary && curSq.members.length > 1) {
+          const teamAssignments = get().activeMatchInfo?.teamAssignments || {};
           sendSignalingReliable({
             type: "SQUAD_MATCH_COMPLETED",
             result: {
               playlist: stopRes.summary.playlist,
               mode: stopRes.summary.mode,
+              matchFormat: stopRes.summary.matchFormat || get().matchFormat,
               arena: stopRes.summary.arena,
               blueScore: stopRes.summary.blueScore,
               orangeScore: stopRes.summary.orangeScore,
@@ -2516,6 +2535,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
               opponents: stopRes.summary.opponents,
               teammates: stopRes.summary.teammates,
               durationSeconds: stopRes.summary.durationSeconds,
+              teamAssignments,
             },
           });
         } else {

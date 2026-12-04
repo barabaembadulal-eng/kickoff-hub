@@ -33,6 +33,7 @@ import {
   createDefaultCareerProfile,
   LiveMatchTelemetryObserver,
   loadCareerProfile,
+  normalizePlaylistId,
   recordSquadClientMatchResult,
   replaceCareerProfile,
   saveCareerProfile,
@@ -366,7 +367,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.9.2",
+          appVersion: "1.9.3",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -496,7 +497,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/match/queue-launch" && req.method === "POST") {
         const body = await readJsonBody(req);
         const platform = String(body.platform || "steam").toLowerCase();
-        const playlist = String(body.playlist || "ranked_2v2") as PlaylistId;
+        const playlist = normalizePlaylistId(String(body.playlist || "ranked_2v2"));
         const mode = /^[1-3]v[1-3]$/i.test(String(body.mode || ""))
           ? (String(body.mode).toLowerCase() as "1v1" | "2v2" | "3v3")
           : "2v2";
@@ -686,6 +687,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         ];
 
         const startObserver = () => {
+          const expectedTeam: 0 | 1 | undefined =
+            hostTeam === "spectator" ? undefined : hostTeam === "orange" ? 1 : 0;
           telemetryObserver.start(
             {
               playlist,
@@ -696,6 +699,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               opponentAvgMmr,
               opponents: orangeAssigned.map((b) => b.gamertag),
               teammates: blueAssigned.map((b) => b.gamertag),
+              expectedHumanTeam: expectedTeam,
+              localPlayerName: playerName || undefined,
               botParticipants,
               tournamentId,
               tournamentMatchId,
@@ -1167,8 +1172,10 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               arena: mapUpk,
               playerMmr: cloudPlayerMmr,
               opponentAvgMmr: cloudOppMmr,
-              opponents: orangeResolved.resolved,
-              teammates: blueResolved.resolved,
+              opponents: hostTeam === "orange" ? blueResolved.resolved : orangeResolved.resolved,
+              teammates: hostTeam === "orange" ? orangeResolved.resolved : blueResolved.resolved,
+              expectedHumanTeam: hostTeam === "spectator" ? undefined : hostTeam === "orange" ? 1 : 0,
+              localPlayerName: playerName || undefined,
               botParticipants: [],
             },
             (summary, updatedCareer) => {
@@ -1307,6 +1314,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             : customPlayerMmr;
 
         const startCustomObserver = () => {
+          const expectedCustomTeam: 0 | 1 | undefined =
+            hostTeam === "spectator" ? undefined : hostTeam === "orange" ? 1 : 0;
           telemetryObserver.start(
             {
               playlist: customPlaylist,
@@ -1314,8 +1323,16 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               arena: mapUpk,
               playerMmr: customPlayerMmr,
               opponentAvgMmr: customOppAvgMmr,
-              opponents: orangeIdentities.map((id) => id.gamertag),
-              teammates: blueIdentities.map((id) => id.gamertag),
+              opponents:
+                hostTeam === "orange"
+                  ? blueIdentities.map((id) => id.gamertag)
+                  : orangeIdentities.map((id) => id.gamertag),
+              teammates:
+                hostTeam === "orange"
+                  ? orangeIdentities.map((id) => id.gamertag)
+                  : blueIdentities.map((id) => id.gamertag),
+              expectedHumanTeam: expectedCustomTeam,
+              localPlayerName: playerName || undefined,
               botParticipants: customBotParticipants,
             },
             (summary, updatedCareer) => {
@@ -1834,10 +1851,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           rlbotController.sendConsoleCommands(p2pJoinCmds).catch(() => {});
         }, 1600);
 
-        // Also observe match end / mercy rule on squadmate clients so their RL auto-closes too!
-        const joinPlaylist = (String(body.playlist || "ranked_2v2") as PlaylistId);
+        // Also observe match end / mercy rule on squadmate & PvP clients with their EXACT assigned team!
+        const joinPlaylist = normalizePlaylistId(String(body.playlist || "ranked_2v2"));
         const joinCareer = loadCareerProfile();
         const joinPlayerMmr = joinCareer.playlists[joinPlaylist]?.mmr ?? 600;
+        const expectedJoinTeam: 0 | 1 | undefined =
+          joinTeam === "spectator" ? undefined : joinTeam === "orange" ? 1 : 0;
         telemetryObserver.start(
           {
             playlist: joinPlaylist,
@@ -1848,6 +1867,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             opponentAvgMmr: Number(body.opponentAvgMmr) || joinPlayerMmr,
             opponents: Array.isArray(body.opponents) ? (body.opponents as string[]) : [],
             teammates: Array.isArray(body.teammates) ? (body.teammates as string[]) : [],
+            expectedHumanTeam: expectedJoinTeam,
+            localPlayerName: playerName || undefined,
           },
           (summary, updatedCareer) => {
             hideInGameHud();
@@ -1939,7 +1960,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         hideMercyWarningPopup();
         broadcastSse("mercy-cleared", { ok: true });
         const recorded = recordSquadClientMatchResult({
-          playlist: (String(body.playlist || "ranked_2v2") as PlaylistId),
+          playlist: normalizePlaylistId(String(body.playlist || "ranked_2v2")),
           mode: String(body.mode || "2v2"),
           matchFormat: body.matchFormat === "short" ? "short" : "long",
           arena: String(body.arena || "Stadium_P"),

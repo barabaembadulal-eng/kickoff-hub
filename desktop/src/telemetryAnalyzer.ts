@@ -6,10 +6,8 @@ import * as flatbuffers from "flatbuffers";
 import {
   CoreMessageTag,
   encodeConnectionSettings,
-  encodeDesiredBotConsistencyNudge,
   encodeDisconnectSignal,
   encodeInitComplete,
-  type BotCarNudge,
 } from "./rlbotClient.ts";
 import {
   calculateMmrDelta,
@@ -668,6 +666,93 @@ export function createDefaultCareerProfile(startingMmr = 600): CareerProfile {
   };
 }
 
+const VALID_PLAYLISTS: ReadonlySet<PlaylistId> = new Set<PlaylistId>([
+  "ranked_1v1",
+  "ranked_2v2",
+  "ranked_3v3",
+  "casual_1v1",
+  "casual_2v2",
+  "casual_3v3",
+  "tournament",
+]);
+
+/**
+ * Normalizes legacy/quick playlist identifiers (e.g. "quick_2v2" -> "ranked_2v2")
+ * so Quick Queue PvP ALWAYS updates the player's real Ranked/Casual playlist MMR.
+ */
+export function normalizePlaylistId(raw?: string): PlaylistId {
+  const s = String(raw || "").trim().toLowerCase();
+  if (VALID_PLAYLISTS.has(s as PlaylistId)) return s as PlaylistId;
+  if (s === "quick_1v1") return "ranked_1v1";
+  if (s === "quick_2v2") return "ranked_2v2";
+  if (s === "quick_3v3") return "ranked_3v3";
+  if (s.includes("1v1")) return s.includes("casual") ? "casual_1v1" : "ranked_1v1";
+  if (s.includes("3v3")) return s.includes("casual") ? "casual_3v3" : "ranked_3v3";
+  if (s.includes("tournament")) return "tournament";
+  return s.includes("casual") ? "casual_2v2" : "ranked_2v2";
+}
+
+function normalizePlayerNameKey(name?: string): string {
+  return String(name || "")
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "");
+}
+
+/**
+ * Deterministically identifies THIS PC's local human car & team inside a GamePacket —
+ * even in Human-vs-Human matches where BOTH Blue (team 0) and Orange (team 1) have human cars!
+ *
+ * Guarantees:
+ * - When `expectedHumanTeam` (0 or 1) is known, `humanTeam` is strictly locked to it and
+ *   NEVER falls back to an opponent's human car (even during demolitions or join order swaps).
+ * - When multiple humans share the same team (e.g. 2v2/3v3 squad), prefers the car matching `localPlayerName`.
+ */
+export function resolveLocalHumanTarget(
+  players: DecodedPlayerFrame[],
+  expectedHumanTeam?: 0 | 1,
+  localPlayerName?: string,
+  fallbackTeam: 0 | 1 = 0
+): { human: DecodedPlayerFrame | null; humanTeam: 0 | 1 } {
+  const humans = players.filter((p) => !p.isBot);
+  const nameKey = normalizePlayerNameKey(localPlayerName);
+
+  if (expectedHumanTeam === 0 || expectedHumanTeam === 1) {
+    const teamHumans = humans.filter((p) => p.team === expectedHumanTeam);
+    if (nameKey && teamHumans.length > 0) {
+      const exact = teamHumans.find((p) => normalizePlayerNameKey(p.name) === nameKey);
+      if (exact) return { human: exact, humanTeam: expectedHumanTeam };
+    }
+    if (teamHumans.length > 0) {
+      return { human: teamHumans[0], humanTeam: expectedHumanTeam };
+    }
+    // NEVER grab an opponent human car on the other team!
+    return { human: null, humanTeam: expectedHumanTeam };
+  }
+
+  if (nameKey && humans.length > 0) {
+    const exact = humans.find((p) => normalizePlayerNameKey(p.name) === nameKey);
+    if (exact) return { human: exact, humanTeam: exact.team === 1 ? 1 : 0 };
+  }
+
+  const first = humans[0] || null;
+  const resolvedTeam: 0 | 1 = first ? (first.team === 1 ? 1 : 0) : fallbackTeam;
+  return { human: first, humanTeam: resolvedTeam };
+}
+
+function sanitizeCareerPlaylists(
+  rawPlaylists: Record<string, PlaylistCareerRecord> | undefined
+): Record<PlaylistId, PlaylistCareerRecord> {
+  const def = createDefaultCareerProfile(600).playlists;
+  if (!rawPlaylists || typeof rawPlaylists !== "object") return def;
+  const out: Record<PlaylistId, PlaylistCareerRecord> = { ...def };
+  for (const key of VALID_PLAYLISTS) {
+    if (rawPlaylists[key]) {
+      out[key] = { ...def[key], ...rawPlaylists[key] };
+    }
+  }
+  return out;
+}
+
 export function loadCareerProfile(): CareerProfile {
   const file = getCareerFilePath();
   if (!fs.existsSync(file)) return createDefaultCareerProfile(600);
@@ -679,8 +764,7 @@ export function loadCareerProfile(): CareerProfile {
       saveCareerProfile(fresh);
       return fresh;
     }
-    const def = createDefaultCareerProfile(600);
-    const playlists = { ...def.playlists, ...(parsed.playlists || {}) };
+    const playlists = sanitizeCareerPlaylists(parsed.playlists as Record<string, PlaylistCareerRecord> | undefined);
     const matchHistory = Array.isArray(parsed.matchHistory) ? parsed.matchHistory.slice(0, 250) : [];
     return {
       seasonEpoch: CURRENT_SEASON_EPOCH,
@@ -697,8 +781,7 @@ export function loadCareerProfile(): CareerProfile {
 }
 
 export function replaceCareerProfile(incoming: Partial<CareerProfile>): CareerProfile {
-  const def = createDefaultCareerProfile(600);
-  const playlists = { ...def.playlists, ...(incoming.playlists || {}) };
+  const playlists = sanitizeCareerPlaylists(incoming.playlists as Record<string, PlaylistCareerRecord> | undefined);
   const matchHistory = Array.isArray(incoming.matchHistory) ? incoming.matchHistory.slice(0, 250) : [];
   const next: CareerProfile = {
     seasonEpoch: CURRENT_SEASON_EPOCH,
@@ -732,17 +815,19 @@ const FAMILY_TO_REWARD_INDEX: Record<RankTierFamily, number> = {
 
 export function recordCompletedMatchInCareer(summary: MatchTelemetrySummary): CareerProfile {
   const career = loadCareerProfile();
-  const pl = career.playlists[summary.playlist] || createDefaultPlaylistRecord(600);
-  pl.mmr = summary.mmrAfter;
-  pl.peakMmr = Math.max(pl.peakMmr, summary.mmrAfter);
+  const normalizedPlaylist = normalizePlaylistId(summary.playlist);
+  const normalizedSummary: MatchTelemetrySummary = { ...summary, playlist: normalizedPlaylist };
+  const pl = career.playlists[normalizedPlaylist] || createDefaultPlaylistRecord(600);
+  pl.mmr = normalizedSummary.mmrAfter;
+  pl.peakMmr = Math.max(pl.peakMmr, normalizedSummary.mmrAfter);
   pl.matchesPlayed += 1;
-  if (summary.won) {
+  if (normalizedSummary.won) {
     pl.wins += 1;
     pl.winStreak += 1;
     // Authentic Rocket League Season Reward progression (10 wins per tier if current rank > reward tier)
     const currentRank = getRankFromMmr(pl.mmr);
     const rankRewardIdx = FAMILY_TO_REWARD_INDEX[currentRank.family] ?? 0;
-    if (!summary.playlist.startsWith("casual") && rankRewardIdx > career.seasonRewardTierIndex) {
+    if (!normalizedPlaylist.startsWith("casual") && rankRewardIdx > career.seasonRewardTierIndex) {
       career.seasonRewardWins += 1;
       if (career.seasonRewardWins >= 10) {
         career.seasonRewardTierIndex = Math.min(8, career.seasonRewardTierIndex + 1);
@@ -753,21 +838,21 @@ export function recordCompletedMatchInCareer(summary: MatchTelemetrySummary): Ca
     pl.losses += 1;
     pl.winStreak = 0;
   }
-  career.playlists[summary.playlist] = pl;
+  career.playlists[normalizedPlaylist] = pl;
   const life = career.lifetimeStats || backfillLifetimeStats(career.playlists, career.matchHistory);
   life.totalMatches += 1;
-  if (summary.won) life.totalWins += 1;
+  if (normalizedSummary.won) life.totalWins += 1;
   else life.totalLosses += 1;
-  life.totalGoals += summary.scoreboard?.goals || 0;
-  life.totalAssists += summary.scoreboard?.assists || 0;
-  life.totalSaves += summary.scoreboard?.saves || 0;
-  life.totalShots += summary.scoreboard?.shots || 0;
-  life.totalDemos += summary.scoreboard?.demos || 0;
-  if (summary.arena) {
-    life.arenasPlayed[summary.arena] = (life.arenasPlayed[summary.arena] || 0) + 1;
+  life.totalGoals += normalizedSummary.scoreboard?.goals || 0;
+  life.totalAssists += normalizedSummary.scoreboard?.assists || 0;
+  life.totalSaves += normalizedSummary.scoreboard?.saves || 0;
+  life.totalShots += normalizedSummary.scoreboard?.shots || 0;
+  life.totalDemos += normalizedSummary.scoreboard?.demos || 0;
+  if (normalizedSummary.arena) {
+    life.arenasPlayed[normalizedSummary.arena] = (life.arenasPlayed[normalizedSummary.arena] || 0) + 1;
   }
   career.lifetimeStats = life;
-  career.matchHistory = [summary, ...career.matchHistory].slice(0, 250);
+  career.matchHistory = [normalizedSummary, ...career.matchHistory].slice(0, 250);
   saveCareerProfile(career);
   return career;
 }
@@ -781,6 +866,10 @@ export interface TelemetrySessionMeta {
   opponentAvgMmr: number;
   opponents: string[];
   teammates: string[];
+  /** Authoritative local player team (0 = Blue, 1 = Orange). Prevents PvP team inversion! */
+  expectedHumanTeam?: 0 | 1;
+  /** Local player's display name for deterministic car matching in multi-human matches. */
+  localPlayerName?: string;
   botParticipants?: BotParticipantSpec[];
   tournamentId?: string;
   tournamentMatchId?: string;
@@ -1220,82 +1309,13 @@ export class LiveMatchTelemetryObserver {
   }
 
   /**
-   * Subtle human-like bot consistency modulator (ONLY touches bot cars, NEVER human cars).
-   * - Bronze..Diamond (<=80% consistency): prevents robotic SSL high-altitude flip-reset/air-dribble chains
-   *   and introduces realistic human-like boost/speed variance.
-   * - Champ..GC (82..94%): gentle realistic imperfection rate.
-   * - Top SSL (97..98%): virtually untouched (98% pure RLCS pace).
+   * Pure authentic Rocket League physics (v1.9.3):
+   * NEVER inject `DesiredGameState` velocity/position/boost overrides onto bot cars during matches!
+   * Skill pacing is handled naturally by matching real MMR-tiered bot engines (Bronze..SSL),
+   * so bots jump, fast-aerial, and hit the ball cleanly without ever being flung downwards.
    */
-  private applyHumanConsistencyModulation(gp: DecodedGamePacket) {
-    if (!this.sock || !this.connected || gp.matchPhase !== 3) return;
-    if (gp.secondsElapsed - this.lastKickoffSec < 2.2) return; // Never disturb kickoffs
-    if (gp.secondsElapsed - this.lastHumanizerTs < 0.55) return; // ~1.8Hz lightweight check
-    this.lastHumanizerTs = gp.secondsElapsed;
-
-    const participants = this.meta?.botParticipants || [];
-    if (participants.length === 0 || gp.players.length === 0) return;
-
-    const byName = new Map<string, BotParticipantSpec>();
-    for (const bp of participants) {
-      byName.set(bp.gamertag.toLowerCase(), bp);
-    }
-
-    const nudges: BotCarNudge[] = [];
-    gp.players.forEach((p, carIndex) => {
-      if (!p.isBot) return; // STRICT: NEVER touch human players!
-      const spec = byName.get(p.name.toLowerCase());
-      const consistency = spec?.consistency ?? getHumanConsistencyForMmr(this.meta?.opponentAvgMmr ?? 600);
-      const playstyle = (spec?.playstyle || "Balanced").toLowerCase();
-      if (consistency >= 97 && playstyle === "balanced") return; // Top SSL: 98% pure consistency
-
-      const imperfection = Math.max(0.02, (100 - consistency) / 100);
-
-      // Rank Ceiling Gate for Bronze..Diamond (<=80% consistency):
-      // Prevent robotic high-altitude flip-reset / air-dribble chains in Diamond or lower lobbies
-      const aerialCeilingZ =
-        playstyle.includes("defensive")
-          ? 380
-          : playstyle.includes("mechanical")
-            ? consistency <= 80
-              ? 640
-              : 1800
-            : consistency <= 64
-              ? 300
-              : consistency <= 80
-                ? 540
-                : 1800;
-      if (p.locZ > aerialCeilingZ && p.speed > 1150) {
-        nudges.push({
-          carIndex,
-          boostAmount: Math.max(0, p.boost - (consistency <= 64 ? 22 : 16)),
-          velZ: -135,
-        });
-        return;
-      }
-
-      // Playstyle pacing modulation (grounded, realistic per-style boost & tempo feel)
-      const styleTriggerScale = playstyle.includes("aggressive") || playstyle.includes("demo")
-        ? 0.08
-        : playstyle.includes("defensive")
-          ? 0.16
-          : 0.14;
-      const triggerChance = imperfection * styleTriggerScale;
-      if (Math.random() < triggerChance && p.boost >= 16) {
-        const boostDrop = 6 + Math.round(imperfection * (consistency <= 64 ? 26 : 18));
-        nudges.push({
-          carIndex,
-          boostAmount: Math.max(0, p.boost - boostDrop),
-        });
-      }
-    });
-
-    if (nudges.length > 0) {
-      try {
-        this.sock.write(encodeDesiredBotConsistencyNudge(gp.players.length, nudges));
-      } catch {
-        // ignore write failure
-      }
-    }
+  private applyHumanConsistencyModulation(_gp: DecodedGamePacket) {
+    return;
   }
 
   private ingestPacket(gp: DecodedGamePacket) {
@@ -1309,8 +1329,12 @@ export class LiveMatchTelemetryObserver {
         this.inactiveSinceMs = Date.now();
       }
     }
-    const human = gp.players.find((p) => !p.isBot) || null;
-    const humanTeam: 0 | 1 = human && human.team === 1 ? 1 : this.lastHumanState?.team ?? 0;
+    const { human, humanTeam } = resolveLocalHumanTarget(
+      gp.players,
+      this.meta?.expectedHumanTeam,
+      this.meta?.localPlayerName,
+      this.lastHumanState?.team ?? 0
+    );
 
     // Track real spawned bots & opponent cars so empty/no-bot matches are detected reliably
     const botCountNow = gp.players.filter((p) => p.isBot).length;
@@ -1577,8 +1601,12 @@ export class LiveMatchTelemetryObserver {
       this.onMercyCleared?.();
     }
 
-    const human = gp.players.find((p) => !p.isBot) || null;
-    const humanTeam: 0 | 1 = human && human.team === 1 ? 1 : this.lastHumanState?.team ?? 0;
+    const { human, humanTeam } = resolveLocalHumanTarget(
+      gp.players,
+      this.meta.expectedHumanTeam,
+      this.meta.localPlayerName,
+      this.lastHumanState?.team ?? 0
+    );
     const myScore = humanTeam === 0 ? gp.blueScore : gp.orangeScore;
     const oppScore = humanTeam === 0 ? gp.orangeScore : gp.blueScore;
 
@@ -1605,9 +1633,10 @@ export class LiveMatchTelemetryObserver {
     }
 
     const careerBefore = loadCareerProfile();
-    const plBefore = careerBefore.playlists[this.meta.playlist];
+    const effectivePlaylist = normalizePlaylistId(this.meta.playlist);
+    const plBefore = careerBefore.playlists[effectivePlaylist];
     const mmrBefore = plBefore?.mmr ?? this.meta.playerMmr;
-    const isCasual = this.meta.playlist.startsWith("casual");
+    const isCasual = effectivePlaylist.startsWith("casual");
 
     const matchFormat = this.meta.matchFormat === "short" ? "short" : "long";
     const mmrRes = calculateMmrDelta({
@@ -1628,7 +1657,7 @@ export class LiveMatchTelemetryObserver {
       orangeScore: gp.orangeScore,
       humanTeam,
       humanMmr: mmrBefore,
-      playlist: this.meta.playlist,
+      playlist: effectivePlaylist,
       isOvertime: gp.isOvertime || endReason === "overtime",
       matchFormat,
     });
@@ -1724,7 +1753,7 @@ export class LiveMatchTelemetryObserver {
     const summary: MatchTelemetrySummary = {
       matchId: `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
       timestamp: Date.now(),
-      playlist: this.meta.playlist,
+      playlist: effectivePlaylist,
       mode: this.meta.mode,
       matchFormat,
       arena: this.meta.arena,
@@ -1760,8 +1789,12 @@ export class LiveMatchTelemetryObserver {
   getForfeitEligibility(): { unlocked: boolean; unlockInSec: number; active: boolean } {
     if (!this.active || !this.meta) return { unlocked: false, unlockInSec: 150, active: false };
     const gp = this.latestPacket;
-    const human = gp?.players.find((p) => !p.isBot) || null;
-    const humanTeam: 0 | 1 = human && human.team === 1 ? 1 : this.lastHumanState?.team ?? 0;
+    const { humanTeam } = resolveLocalHumanTarget(
+      gp?.players || [],
+      this.meta.expectedHumanTeam,
+      this.meta.localPlayerName,
+      this.lastHumanState?.team ?? 0
+    );
     const oppScore = gp ? (humanTeam === 0 ? gp.orangeScore : gp.blueScore) : 0;
     const res = evaluateForfeitEligibility({
       matchFormat: this.meta.matchFormat === "short" ? "short" : "long",
@@ -1840,11 +1873,28 @@ export function recordSquadClientMatchResult(params: {
   teammates: string[];
   durationSeconds?: number;
   scoreboard?: Partial<MatchTelemetrySummary["scoreboard"]>;
-}): { summary: MatchTelemetrySummary; career: CareerProfile } {
+}): { summary: MatchTelemetrySummary; career: CareerProfile; deduplicated?: boolean } {
   const careerBefore = loadCareerProfile();
-  const plBefore = careerBefore.playlists[params.playlist];
+  const effectivePlaylist = normalizePlaylistId(params.playlist);
+
+  // Deduplication guard: if THIS PC's local LiveMatchTelemetryObserver already recorded this exact match
+  // within the last 30 seconds, return the existing real telemetry summary without double-recording!
+  const now = Date.now();
+  const recentExisting = careerBefore.matchHistory.find(
+    (m) =>
+      Math.abs(now - m.timestamp) <= 30_000 &&
+      m.arena === params.arena &&
+      m.blueScore === params.blueScore &&
+      m.orangeScore === params.orangeScore &&
+      m.mode === params.mode
+  );
+  if (recentExisting) {
+    return { summary: recentExisting, career: careerBefore, deduplicated: true };
+  }
+
+  const plBefore = careerBefore.playlists[effectivePlaylist];
   const mmrBefore = plBefore?.mmr ?? 600;
-  const isCasual = params.playlist.startsWith("casual");
+  const isCasual = effectivePlaylist.startsWith("casual");
   const myScore = params.humanTeam === 0 ? params.blueScore : params.orangeScore;
   const oppScore = params.humanTeam === 0 ? params.orangeScore : params.blueScore;
   const won = params.endReason === "forfeit" ? myScore - oppScore >= 21 : myScore > oppScore;
@@ -1874,7 +1924,7 @@ export function recordSquadClientMatchResult(params: {
   const summary: MatchTelemetrySummary = {
     matchId: `m-sq-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
     timestamp: Date.now(),
-    playlist: params.playlist,
+    playlist: effectivePlaylist,
     mode: params.mode,
     matchFormat: params.matchFormat === "short" ? "short" : "long",
     arena: params.arena,
