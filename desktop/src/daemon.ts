@@ -24,6 +24,7 @@ import {
   mapPlatformToRlbotLauncher,
   prepareBotConfigPath,
   RLBotServerController,
+  sanitizeUe3PlayerName,
   scanInstalledBots,
   type DiscoveredBot,
   type TomlCarSpec,
@@ -365,7 +366,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.9.1",
+          appVersion: "1.9.2",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -509,6 +510,10 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const allowedPeerIds = Array.isArray(body.allowedPeerIds)
           ? (body.allowedPeerIds as string[]).filter(Boolean)
           : [];
+        const playerName =
+          typeof body.playerName === "string" && body.playerName.trim()
+            ? sanitizeUe3PlayerName(body.playerName)
+            : "";
         const launchBakkesMod = Boolean(body.launchBakkesMod);
         const tournamentId = typeof body.tournamentId === "string" ? body.tournamentId : undefined;
         const tournamentMatchId = typeof body.tournamentMatchId === "string" ? body.tournamentMatchId : undefined;
@@ -775,6 +780,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             orangeBotConfigPaths: [],
             customCars,
             includeLocalHumanBlue: true,
+            humanName: playerName || undefined,
             matchLength: "FiveMinutes",
             boostAmount: "NormalBoost",
             gameSpeed: "Default",
@@ -800,6 +806,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               });
             },
           });
+          if (playerName) {
+            await rlbotController.sendConsoleCommands([`SetName ${playerName}`]).catch(() => {});
+          }
           rlbotController.deprioritizeBotProcesses().catch(() => {});
           startObserver();
           // Bot-spawn self-heal watchdog: if Rocket League loaded the arena without spawning bots, re-inject them!
@@ -811,6 +820,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               orangeBotConfigPaths: [],
               customCars,
               includeLocalHumanBlue: true,
+              humanName: playerName || undefined,
               matchLength: "FiveMinutes",
               boostAmount: "NormalBoost",
               gameSpeed: "Default",
@@ -882,7 +892,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
           waitForFieldInfoTimeoutMs: 95_000,
-          waitForSecondFieldInfoMs: 25_000,
+          waitForSecondFieldInfoMs: 35_000,
           onFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "opening_lan",
@@ -891,7 +901,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             });
           },
           getCommands: async () => [
-            buildLanHostCommand(mapUpk, matchFormat === "short" ? ["Max5"] : [], matchPassword),
+            buildLanHostCommand(mapUpk, matchFormat === "short" ? ["Max5"] : [], matchPassword, playerName),
           ],
           onSecondFieldInfo: () => {
             broadcastSse("launch-stage", {
@@ -911,6 +921,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             orangeBotConfigPaths: [],
             customCars,
             includeLocalHumanBlue: hostTeam === "blue",
+            humanName: playerName || undefined,
             matchLength: "FiveMinutes",
             boostAmount: "NormalBoost",
             gameSpeed: "Default",
@@ -923,13 +934,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
         const p2pHostCmd =
           hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+        const p2pHostCmds = [...(playerName ? [`SetName ${playerName}`] : []), p2pHostCmd];
         await new Promise((r) => setTimeout(r, 500));
-        await rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
-        if (hostTeam !== "blue") {
-          setTimeout(() => {
-            rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
-          }, 1600);
-        }
+        await rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
+        setTimeout(() => {
+          rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
+        }, 1600);
 
         startObserver();
         minimizeHubAndFocusRocketLeague().catch(() => {});
@@ -948,7 +958,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           mapUpk,
           mode,
           opponentAvgMmr,
-          hostPublicUdp: tunnelInfo.publicEndpoint || `127.0.0.1:${tunnelInfo.localPort}`,
+          hostPublicUdp: tunnelInfo.publicEndpoint || "",
           hostLanUdp: tunnelInfo.localLanEndpoint,
           sessionKeyB64: sessionKey.toString("base64"),
           relayFallback: true,
@@ -980,6 +990,10 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const allowedPeerIds = Array.isArray(body.allowedPeerIds)
           ? (body.allowedPeerIds as string[]).filter(Boolean)
           : [];
+        const playerName =
+          typeof body.playerName === "string" && body.playerName.trim()
+            ? sanitizeUe3PlayerName(body.playerName)
+            : "";
         const rocketHostServer = String(body.rocketHostServer || "");
         const mutators: MatchMutatorOptions =
           body.mutators && typeof body.mutators === "object"
@@ -1101,7 +1115,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           await rlbotController.launchViaRlbotAndRunCommands({
             tomlContent: bootstrapToml,
             waitForFieldInfoTimeoutMs: 95_000,
-            waitForSecondFieldInfoMs: 25_000,
+            waitForSecondFieldInfoMs: 35_000,
             onFieldInfo: () => {
               broadcastSse("launch-stage", {
                 stage: "joining_match",
@@ -1116,7 +1130,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                 percent: 74,
                 message: `Sending you into Public Cloud Match (${allocatedAddress})...`,
               });
-              return [`start ${allocatedAddress}/?Lan?Password=${matchPassword}`];
+              const nameParam = playerName ? `?Name=${playerName}` : "";
+              return [`start ${allocatedAddress}/?Lan?Password=${matchPassword}${nameParam}`];
             },
             onSecondFieldInfo: () => {
               broadcastSse("launch-stage", {
@@ -1131,8 +1146,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           rlbotController.deprioritizeBotProcesses().catch(() => {});
           const postTeamCmd =
             hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+          const cloudPostCmds = [...(playerName ? [`SetName ${playerName}`] : []), postTeamCmd];
           await new Promise((r) => setTimeout(r, 500));
-          await rlbotController.sendConsoleCommands([postTeamCmd]).catch(() => {});
+          await rlbotController.sendConsoleCommands(cloudPostCmds).catch(() => {});
+          setTimeout(() => {
+            rlbotController.sendConsoleCommands(cloudPostCmds).catch(() => {});
+          }, 1600);
 
           // Also track Public Cloud matches (1v3, 2v4, etc.) so match counts, Stats Cards & Coach stay 100% up to date!
           const cloudPlaylist: PlaylistId =
@@ -1390,6 +1409,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             orangeBotConfigPaths: [],
             customCars: customPitchCars,
             includeLocalHumanBlue: hostTeam !== "spectator",
+            humanName: playerName || undefined,
             matchLength: mutators.matchLength ?? "FiveMinutes",
             maxScore: mutators.maxScore ?? "Unlimited",
             overtime: mutators.overtime,
@@ -1429,8 +1449,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               });
             },
           });
-          if (hostTeam === "orange") {
-            await rlbotController.sendConsoleCommands(["ChangeTeam 1"]).catch(() => {});
+          const soloPostCmds = [
+            ...(playerName ? [`SetName ${playerName}`] : []),
+            ...(hostTeam === "orange" ? ["ChangeTeam 1"] : []),
+          ];
+          if (soloPostCmds.length > 0) {
+            await rlbotController.sendConsoleCommands(soloPostCmds).catch(() => {});
           }
           rlbotController.deprioritizeBotProcesses().catch(() => {});
           startCustomObserver();
@@ -1442,6 +1466,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               orangeBotConfigPaths: [],
               customCars: customPitchCars,
               includeLocalHumanBlue: hostTeam !== "spectator",
+              humanName: playerName || undefined,
               matchLength: mutators.matchLength ?? "FiveMinutes",
               maxScore: mutators.maxScore ?? "Unlimited",
               overtime: mutators.overtime,
@@ -1531,7 +1556,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
           waitForFieldInfoTimeoutMs: 95_000,
-          waitForSecondFieldInfoMs: 25_000,
+          waitForSecondFieldInfoMs: 35_000,
           onFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "opening_lan",
@@ -1539,7 +1564,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               message: "Rocket League ready — opening Private LAN Listen Server...",
             });
           },
-          getCommands: async () => [buildLanHostCommand(mapUpk, extraMutatorTags, matchPassword)],
+          getCommands: async () => [buildLanHostCommand(mapUpk, extraMutatorTags, matchPassword, playerName)],
           onSecondFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "spawning_bots",
@@ -1561,6 +1586,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             orangeBotConfigPaths: [],
             customCars: customPitchCars,
             includeLocalHumanBlue: hostTeam === "blue",
+            humanName: playerName || undefined,
             matchLength: mutators.matchLength ?? "FiveMinutes",
             maxScore: mutators.maxScore ?? "Unlimited",
             overtime: mutators.overtime,
@@ -1593,13 +1619,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
         const p2pHostCmd =
           hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+        const p2pHostCmds = [...(playerName ? [`SetName ${playerName}`] : []), p2pHostCmd];
         await new Promise((r) => setTimeout(r, 500));
-        await rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
-        if (hostTeam !== "blue") {
-          setTimeout(() => {
-            rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
-          }, 1600);
-        }
+        await rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
+        setTimeout(() => {
+          rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
+        }, 1600);
         startCustomObserver();
         minimizeHubAndFocusRocketLeague().catch(() => {});
 
@@ -1618,7 +1643,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           difficulty,
           hardSubTier,
           mutators,
-          hostPublicUdp: tunnelInfo.publicEndpoint || `127.0.0.1:${tunnelInfo.localPort}`,
+          hostPublicUdp: tunnelInfo.publicEndpoint || "",
           hostLanUdp: tunnelInfo.localLanEndpoint,
           sessionKeyB64: sessionKey.toString("base64"),
           relayFallback: true,
@@ -1635,6 +1660,10 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const mapUpk = String(body.mapUpk || "Stadium_P");
         const joinTeam = String(body.team || "blue");
         const matchPassword = String(body.matchPassword || "").replace(/[^a-zA-Z0-9]/g, "");
+        const playerName =
+          typeof body.playerName === "string" && body.playerName.trim()
+            ? sanitizeUe3PlayerName(body.playerName)
+            : "";
 
         if (activeHostTunnel) {
           activeHostTunnel.close();
@@ -1685,7 +1714,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           await rlbotController.launchViaRlbotAndRunCommands({
             tomlContent: bootstrapToml,
             waitForFieldInfoTimeoutMs: 95_000,
-            waitForSecondFieldInfoMs: 25_000,
+            waitForSecondFieldInfoMs: 35_000,
             onFieldInfo: () => {
               broadcastSse("launch-stage", {
                 stage: "joining_match",
@@ -1693,7 +1722,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                 message: `Connecting to ${body.rocketHostAddress}...`,
               });
             },
-            getCommands: async () => [`open ${body.rocketHostAddress}?Lan?Password=${matchPassword}`],
+            getCommands: async () => [
+              `open ${body.rocketHostAddress}?Lan?Password=${matchPassword}${playerName ? `?Name=${playerName}` : ""}`,
+            ],
             onSecondFieldInfo: () => {
               broadcastSse("launch-stage", {
                 stage: "joining_match",
@@ -1703,11 +1734,18 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             },
           });
           rlbotController.deprioritizeBotProcesses().catch(() => {});
-          if (body.team) {
-            const postJoinCmd =
-              joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+          const postJoinCmds = [
+            ...(playerName ? [`SetName ${playerName}`] : []),
+            ...(body.team
+              ? [joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0"]
+              : []),
+          ];
+          if (postJoinCmds.length > 0) {
             await new Promise((r) => setTimeout(r, 500));
-            await rlbotController.sendConsoleCommands([postJoinCmd]).catch(() => {});
+            await rlbotController.sendConsoleCommands(postJoinCmds).catch(() => {});
+            setTimeout(() => {
+              rlbotController.sendConsoleCommands(postJoinCmds).catch(() => {});
+            }, 1600);
           }
           broadcastSse("launch-stage", {
             stage: "in_match",
@@ -1725,7 +1763,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           message: "Connecting Encrypted Private Squad Tunnel...",
         });
         const sessionKey = Buffer.from(String(body.sessionKeyB64 || ""), "base64");
-        const [hostIp, hostPortStr] = String(body.hostPublicUdp || "").split(":");
+        if (sessionKey.length !== 32) {
+          throw new Error("Invalid match session key — ask Party Leader to re-launch.");
+        }
+        const rawHostPublic = String(body.hostPublicUdp || "").trim();
+        const safeHostPublic = rawHostPublic.startsWith("127.") ? "" : rawHostPublic;
+        const [hostIp, hostPortStr] = safeHostPublic.split(":");
         const [hostLanIp, hostLanPortStr] = String(body.hostLanUdp || "").split(":");
         activeClientTunnel = new ClientUdpTunnel({
           peerId: String(body.peerId || "friend"),
@@ -1750,7 +1793,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             lanEndpoint: clientInfo.localLanEndpoint,
           });
         }
-        const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, matchPassword);
+        const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, matchPassword, playerName);
 
         broadcastSse("launch-stage", {
           stage: "waiting_game",
@@ -1760,7 +1803,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
           waitForFieldInfoTimeoutMs: 95_000,
-          waitForSecondFieldInfoMs: 25_000,
+          waitForSecondFieldInfoMs: 35_000,
           onFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "joining_match",
@@ -1784,10 +1827,11 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         rlbotController.deprioritizeBotProcesses().catch(() => {});
         const p2pJoinCmd =
           joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+        const p2pJoinCmds = [...(playerName ? [`SetName ${playerName}`] : []), p2pJoinCmd];
         await new Promise((r) => setTimeout(r, 500));
-        await rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
+        await rlbotController.sendConsoleCommands(p2pJoinCmds).catch(() => {});
         setTimeout(() => {
-          rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
+          rlbotController.sendConsoleCommands(p2pJoinCmds).catch(() => {});
         }, 1600);
 
         // Also observe match end / mercy rule on squadmate clients so their RL auto-closes too!
@@ -1854,10 +1898,16 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/tunnel/relay-in" && req.method === "POST") {
         const body = await readJsonBody(req);
-        const payloadB64 = String(body.payloadB64 || "");
-        if (activeHostTunnel) activeHostTunnel.ingestRelayFrame(payloadB64);
-        if (activeClientTunnel) activeClientTunnel.ingestRelayFrame(payloadB64);
-        sendJson(res, 200, { ok: true });
+        const frames: string[] = Array.isArray(body.frames)
+          ? (body.frames as unknown[]).map((f) => String(f || "")).filter(Boolean)
+          : body.payloadB64
+            ? [String(body.payloadB64)]
+            : [];
+        for (const frameB64 of frames) {
+          if (activeHostTunnel) activeHostTunnel.ingestRelayFrame(frameB64);
+          if (activeClientTunnel) activeClientTunnel.ingestRelayFrame(frameB64);
+        }
+        sendJson(res, 200, { ok: true, count: frames.length });
         return;
       }
 

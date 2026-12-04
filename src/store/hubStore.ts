@@ -100,6 +100,30 @@ function sendSignalingReliable(payload: Record<string, unknown>) {
   }
 }
 
+let inboundRelayBatch: string[] = [];
+let inboundRelayFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+function flushInboundRelayBatch() {
+  if (inboundRelayFlushTimer) {
+    clearTimeout(inboundRelayFlushTimer);
+    inboundRelayFlushTimer = null;
+  }
+  if (inboundRelayBatch.length === 0) return;
+  const batch = inboundRelayBatch;
+  inboundRelayBatch = [];
+  desktopApi.sendRelayInBatch(batch).catch(() => {});
+}
+
+function enqueueInboundRelayFrame(payloadB64: string) {
+  if (!payloadB64) return;
+  inboundRelayBatch.push(payloadB64);
+  if (inboundRelayBatch.length >= 10) {
+    flushInboundRelayBatch();
+  } else if (!inboundRelayFlushTimer) {
+    inboundRelayFlushTimer = setTimeout(flushInboundRelayBatch, 8);
+  }
+}
+
 interface HubStore {
   activeTab: HubTab;
   setActiveTab: (tab: HubTab) => void;
@@ -1024,6 +1048,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
           });
           const result = await desktopApi.launchQueuedMatch({
             platform: st.selectedPlatform,
+            playerName: st.profile?.displayName || st.displayName || "Player",
             playlist,
             mode,
             matchFormat: st.matchFormat,
@@ -1056,7 +1081,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             });
             sendSignalingReliable({
               type: "PUBLISH_HOST_MATCH",
-              match: { ...result, teamAssignments },
+              match: { ...result, hostUserId: st.profile?.userId || "", teamAssignments },
             });
           }
 
@@ -1141,6 +1166,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
       set({ recentArenas: resolvedArena.nextRecent });
       const result = await desktopApi.launchQueuedMatch({
         platform: s.selectedPlatform,
+        playerName: s.profile?.displayName || s.displayName || "Player",
         playlist: "tournament",
         mode: tournament.mode,
         mapUpk: resolvedArena.upk,
@@ -1164,12 +1190,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
       });
 
       if (allHumanPeers.length > 0 && signalingWs?.readyState === WebSocket.OPEN) {
+        const teamAssignments: Record<string, TeamSlot> = {};
+        for (const uid of match.teamA?.memberIds || []) teamAssignments[uid] = "blue";
+        for (const uid of match.teamB?.memberIds || []) teamAssignments[uid] = "orange";
         signalingWs.send(
           JSON.stringify({
             type: "PUBLISH_TOURNAMENT_MATCH",
             tournamentId: tournament.tournamentId,
             matchId: match.matchId,
-            match: result,
+            match: { ...result, hostUserId: meId, teamAssignments },
           })
         );
       }
@@ -1277,7 +1306,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             targetUserId: string;
             payloadB64: string;
           };
-          if (signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+          if (data.targetUserId && data.payloadB64 && signalingWs && signalingWs.readyState === WebSocket.OPEN) {
             signalingWs.send(
               JSON.stringify({
                 type: "RELAY_PACKET",
@@ -1698,8 +1727,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
               set({ recentArenas: resolvedArena.nextRecent });
               const peerUserIds = Array.isArray(msg.peerUserIds) ? (msg.peerUserIds as string[]) : [];
               try {
+                const hostUserId = st.profile?.userId || "";
                 const result = await desktopApi.launchQueuedMatch({
                   platform: st.selectedPlatform,
+                  playerName: st.profile?.displayName || st.displayName || "Player",
                   playlist: qPlaylist,
                   mode: qMode,
                   matchFormat: st.matchFormat,
@@ -1722,10 +1753,18 @@ export const useHubStore = create<HubStore>((set, get) => ({
                   activeMatchInfo: result,
                   queueState: { ...get().queueState, active: false, phase: "idle", matchedHumanOpponent: null },
                 });
+                const teamAssignments: Record<string, TeamSlot> = {};
+                if (hostUserId) teamAssignments[hostUserId] = "blue";
+                for (const pid of peerUserIds) teamAssignments[pid] = "orange";
                 sendSignalingReliable({
                   type: "PUBLISH_QUICK_MATCH",
                   matchId,
-                  match: result,
+                  match: {
+                    ...result,
+                    hostUserId,
+                    teamAssignments,
+                    matchFormat: st.matchFormat,
+                  },
                 });
               } catch (err) {
                 const em = err instanceof Error ? err.message : "Failed to host live player match";
@@ -1911,7 +1950,9 @@ export const useHubStore = create<HubStore>((set, get) => ({
             break;
           }
           case "RELAY_PACKET":
-            desktopApi.sendRelayIn(msg.payloadB64).catch(() => {});
+            if (typeof msg.payloadB64 === "string" && msg.payloadB64) {
+              enqueueInboundRelayFrame(msg.payloadB64);
+            }
             break;
           case "ERROR":
             toast.error(msg.message || "Signaling error");
@@ -2196,6 +2237,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
       const result = await desktopApi.launchMatch({
         platform: s.selectedPlatform,
+        playerName: s.profile?.displayName || s.displayName || "Player",
         transport: "p2p",
         mapUpk: resolvedArena.upk,
         mode: s.selectedMode,
@@ -2235,6 +2277,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
           type: "PUBLISH_HOST_MATCH",
           match: {
             ...result,
+            hostUserId: s.profile?.userId || "",
             teamAssignments,
           },
         });
@@ -2281,6 +2324,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
       set({ recentArenas: resolvedArena.nextRecent });
       const result = await desktopApi.launchMatch({
         platform: s.selectedPlatform,
+        playerName: s.profile?.displayName || s.displayName || "Player",
         transport: "rockethost",
         mapUpk: resolvedArena.upk,
         mode: opts.mode,
@@ -2340,6 +2384,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
     try {
       const res = await desktopApi.joinMatch({
         platform: s.selectedPlatform,
+        playerName: s.profile?.displayName || s.displayName || "Player",
         mapUpk: lobby.map || "Stadium_P",
         transport: "rockethost",
         rocketHostAddress: address,
@@ -2376,7 +2421,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
     if (isManualClick && (st.launching || st.inOfflineMatch)) return;
 
     const meId = st.profile?.userId || "";
-    const hostId = st.squad?.hostUserId || "";
+    const hostId = String(match.hostUserId || st.squad?.hostUserId || "");
     if (hostId && meId && hostId === meId) return; // Leader already hosts it
 
     joinInFlightKey = matchKey;
@@ -2395,6 +2440,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
     try {
       const joinRes = await desktopApi.joinMatch({
         platform: get().selectedPlatform,
+        playerName: st.profile?.displayName || st.displayName || "Player",
         mapUpk: match.mapUpk || "Stadium_P",
         transport: match.transport || "p2p",
         rocketHostAddress: match.rocketHostAddress,
@@ -2407,6 +2453,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         team: myTeam,
         playlist: match.playlist || "ranked_2v2",
         mode: match.mode || "2v2",
+        matchFormat: match.matchFormat || st.matchFormat,
         opponentAvgMmr: match.opponentAvgMmr || 600,
         opponents: match.orangeBots || [],
         teammates: match.blueBots || [],

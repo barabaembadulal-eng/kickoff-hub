@@ -20,6 +20,7 @@ import {
   encodeStartCommand,
   InterfaceMessageTag,
   mapPlatformToRlbotLauncher,
+  sanitizeUe3PlayerName,
 } from "./rlbotClient.ts";
 import {
   buildRocketHostMutatorTags,
@@ -178,7 +179,7 @@ test("RLBot v5 FlatBuffers encoders frame with 16-bit big-endian length", () => 
   assert.equal((toml.match(/team = 1/g) || []).length, 3);
 });
 
-test("ChaCha20-Poly1305 tunnel frame round-trips and rejects tampered bytes", () => {
+test("AES-256-GCM tunnel frame round-trips and rejects tampered bytes", () => {
   const key = generateSessionKey();
   const frame = encryptTunnelFrame(key, 0x4b, "friend-1", Buffer.from("UE3-PACKET-DATA"));
   const decoded = decryptTunnelFrame(key, frame);
@@ -1306,4 +1307,84 @@ test("formatRankDisplay omits redundant 'I' on Supersonic Legend and formats tie
   assert.equal(formatRankDisplay(getRankFromMmr(1900)), "Supersonic Legend");
   assert.equal(formatRankDisplay(getRankFromMmr(1840)), "Grand Champ III · Div IV");
   assert.equal(formatRankDisplay(getRankFromMmr(629)), "Gold III · Div III");
+});
+
+test("v1.9.2 player names are sanitized and embedded into LAN Host, LAN Join, and Match TOML", () => {
+  assert.equal(sanitizeUe3PlayerName("Dreccan"), "Dreccan");
+  assert.equal(sanitizeUe3PlayerName("Thanks for the Win!?&="), "Thanks_for_the_Win");
+  assert.equal(sanitizeUe3PlayerName("   "), "Player");
+  assert.equal(sanitizeUe3PlayerName("A".repeat(40)).length, 24);
+
+  const hostCmd = buildLanHostCommand("Stadium_P", ["Max5"], "Secret99", "Dreccan RL!");
+  assert.ok(hostCmd.includes("?Port=7777?Lan?Listen"));
+  assert.ok(hostCmd.includes("?Password=Secret99"));
+  assert.ok(hostCmd.includes("?Name=Dreccan_RL"));
+
+  const joinCmd = buildLanJoinCommand("127.0.0.1", 51234, "Secret99", "EpicFriend#1");
+  assert.equal(joinCmd, "open 127.0.0.1:51234?Lan?Password=Secret99?Name=EpicFriend1");
+
+  const toml = buildMatchToml({
+    mapUpk: "Stadium_P",
+    existingMatchBehavior: "Restart",
+    blueBotConfigPaths: [],
+    orangeBotConfigPaths: [],
+    includeLocalHumanBlue: true,
+    humanName: "Dreccan RL!",
+    launcher: "Steam",
+  });
+  assert.ok(toml.includes('type = "human"'));
+  assert.ok(toml.includes('name = "Dreccan RL!"'));
+});
+
+test("v1.9.2 P2P tunnel delivers first packet cleanly over WebSocket relay fallback even with zero direct UDP", async () => {
+  const mockRlServer = dgram.createSocket("udp4");
+  await new Promise<void>((r) => mockRlServer.bind(0, "127.0.0.1", r));
+  const mockRlPort = mockRlServer.address().port;
+  mockRlServer.on("message", (msg, rinfo) => {
+    mockRlServer.send(Buffer.from(`RELAY-ACK:${msg.toString("utf8")}`), rinfo.port, rinfo.address);
+  });
+
+  const sessionKey = generateSessionKey();
+  let clientTunnel!: ClientUdpTunnel;
+  const hostTunnel = new HostUdpTunnel({
+    sessionKey,
+    rlTargetPort: mockRlPort,
+    allowedPeerIds: ["epic-friend-1"],
+    onRelayOut: (_peerId, frameB64) => {
+      clientTunnel.ingestRelayFrame(frameB64);
+    },
+  });
+  await hostTunnel.start(0);
+
+  // Strict symmetric NAT simulation: NO direct hostIp/hostPort at all — 100% relayed!
+  clientTunnel = new ClientUdpTunnel({
+    peerId: "epic-friend-1",
+    sessionKey,
+    hostIp: null,
+    hostPort: null,
+    onRelayOut: (frameB64) => {
+      hostTunnel.ingestRelayFrame(frameB64);
+    },
+  });
+  const clientInfo = await clientTunnel.start(0);
+
+  // Immediately fire first UE3 packet before host peer localSock has even been created!
+  const simGame = dgram.createSocket("udp4");
+  const replyPromise = new Promise<string>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("Timed out waiting for first relayed UE3 packet")), 3000);
+    simGame.once("message", (m) => {
+      clearTimeout(t);
+      resolve(m.toString("utf8"));
+    });
+  });
+  simGame.send(Buffer.from("FIRST-UE3-HANDSHAKE"), clientInfo.localPort, "127.0.0.1");
+
+  const reply = await replyPromise;
+  assert.equal(reply, "RELAY-ACK:FIRST-UE3-HANDSHAKE");
+  assert.equal(clientTunnel.getStatus().mode, "relayed");
+
+  simGame.close();
+  clientTunnel.close();
+  hostTunnel.close();
+  mockRlServer.close();
 });

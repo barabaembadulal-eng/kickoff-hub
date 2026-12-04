@@ -124,6 +124,11 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify({ payloadB64 }),
     }),
+  sendRelayInBatch: (frames: string[]) =>
+    apiFetch<{ ok: true; count: number }>("/api/tunnel/relay-in", {
+      method: "POST",
+      body: JSON.stringify({ frames }),
+    }),
   punchTunnelPeer: (peerId: string, endpoint: string) =>
     apiFetch<{ ok: true; punched: boolean }>("/api/tunnel/punch", {
       method: "POST",

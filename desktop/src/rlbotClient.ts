@@ -310,25 +310,46 @@ export function decodeCoreMessageType(flatbufBytes: Uint8Array): number {
 }
 
 /**
+ * Sanitizes a player display name for Unreal Engine 3 `open ...?Name=` URLs and `SetName` commands.
+ * Strips `?`, `&`, quotes, spaces, and control characters so UE3 URL parsing can NEVER break.
+ */
+export function sanitizeUe3PlayerName(raw?: string): string {
+  const cleaned = String(raw || "")
+    .trim()
+    .replace(/\s+/g, "_")
+    .replace(/[^a-zA-Z0-9_.-]/g, "")
+    .slice(0, 24);
+  return cleaned || "Player";
+}
+
+/**
  * Verified Unreal Engine 3 LAN listen-server command matching RocketPlugin.cpp & RLBot Wiki.
  * ALWAYS sets PlayerCount8 & NumPublicConnections=10 so bots NEVER despawn after demolitions,
- * AND supports ?Password=<secret> so nobody outside your squad can ever join!
+ * embeds ?Password=<secret> for private security, and ?Name=<hostName> so player names show in-game!
  */
 export function buildLanHostCommand(
   mapUpk: string,
   extraMutators: string[] = [],
-  password = ""
+  password = "",
+  hostPlayerName = ""
 ): string {
   const safeMap = mapUpk.replace(/[^a-zA-Z0-9_]/g, "") || "Stadium_P";
   const safePassword = password.replace(/[^a-zA-Z0-9]/g, "");
   const tags = ["BotsNone", "PlayerCount8", ...extraMutators.filter(Boolean)].join(",");
   const pwPart = safePassword ? `?Password=${safePassword}` : "";
-  return `open ${safeMap}?Playtest?game=TAGame.GameInfo_Soccar_TA?GameTags=${tags}?NumPublicConnections=10?NumOpenPublicConnections=10?Port=7777?Lan?Listen${pwPart}`;
+  const namePart = hostPlayerName.trim() ? `?Name=${sanitizeUe3PlayerName(hostPlayerName)}` : "";
+  return `open ${safeMap}?Playtest?game=TAGame.GameInfo_Soccar_TA?GameTags=${tags}?NumPublicConnections=10?NumOpenPublicConnections=10?Port=7777?Lan?Listen${pwPart}${namePart}`;
 }
 
-export function buildLanJoinCommand(hostIp: string, port = 7777, password = ""): string {
+export function buildLanJoinCommand(
+  hostIp: string,
+  port = 7777,
+  password = "",
+  playerName = ""
+): string {
   const safePassword = password.replace(/[^a-zA-Z0-9]/g, "");
-  return `open ${hostIp}:${port}?Lan?Password=${safePassword}`;
+  const namePart = playerName.trim() ? `?Name=${sanitizeUe3PlayerName(playerName)}` : "";
+  return `open ${hostIp}:${port}?Lan?Password=${safePassword}${namePart}`;
 }
 
 export interface DiscoveredBot {
@@ -747,6 +768,7 @@ export interface GeneratedMatchTomlInput {
   /** Optional rich car specs (supports native RLBot v5 custom player gamertags & Psyonix Beginner..AllStar bots!) */
   customCars?: TomlCarSpec[];
   includeLocalHumanBlue?: boolean;
+  humanName?: string;
   matchLength?: "FiveMinutes" | "TenMinutes" | "TwentyMinutes" | "Unlimited";
   maxScore?: "Unlimited" | "OneGoal" | "ThreeGoals" | "FiveGoals" | "SevenGoals" | "TenGoals" | "TwentyGoals";
   overtime?: "Unlimited" | "FiveMaxFirstScore" | "FiveMaxRandomTeam";
@@ -844,7 +866,11 @@ export function buildMatchToml(input: GeneratedMatchTomlInput): string {
 
   // Per ConfigValidator.cs, Human should be placed last
   if (input.includeLocalHumanBlue) {
-    lines.push("[[cars]]", "team = 0", 'type = "human"', "");
+    lines.push("[[cars]]", "team = 0", 'type = "human"');
+    if (input.humanName && input.humanName.trim()) {
+      lines.push(`name = "${escStr(input.humanName.trim().slice(0, 24))}"`);
+    }
+    lines.push("");
   }
 
   return lines.join("\n");

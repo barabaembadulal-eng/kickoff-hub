@@ -250,10 +250,12 @@ export interface SquadQueueState {
 export interface SquadActiveMatch {
   transport: TransportMode;
   mode: GameMode;
+  matchFormat?: MatchLengthFormat;
   difficulty?: DifficultyTier;
   arena?: string;
   mapUpk?: string;
   playlist?: string;
+  hostUserId?: string;
   rocketHostAddress?: string;
   matchPassword?: string;
   hostPublicUdp?: string;

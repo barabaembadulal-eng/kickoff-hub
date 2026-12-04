@@ -168,6 +168,8 @@ export class HostUdpTunnel {
     {
       localSock: dgram.Socket;
       localPort: number;
+      listening: boolean;
+      pendingOutbound: Buffer[];
       remoteIp: string | null;
       remotePort: number | null;
       mode: "direct_p2p" | "relayed";
@@ -177,6 +179,7 @@ export class HostUdpTunnel {
   >();
   private externalPort = 0;
   private publicEndpoint: string | null = null;
+  private closed = false;
 
   constructor(options: {
     sessionKey: Buffer;
@@ -208,11 +211,14 @@ export class HostUdpTunnel {
         resolve();
       });
     });
+    // Permanent error handler prevents Windows WSAECONNRESET (ICMP Port Unreachable) from crashing daemon!
+    this.externalSock.on("error", () => {});
 
     this.externalPort = this.externalSock.address().port;
     const stun =
       (await discoverStunPublicEndpoint(this.externalSock, "stun.cloudflare.com", 3478).catch(() => null)) ||
-      (await discoverStunPublicEndpoint(this.externalSock, "stun.l.google.com", 19302).catch(() => null));
+      (await discoverStunPublicEndpoint(this.externalSock, "stun.l.google.com", 19302).catch(() => null)) ||
+      (await discoverStunPublicEndpoint(this.externalSock, "stun.stunprotocol.org", 3478).catch(() => null));
     this.publicEndpoint = stun ? `${stun.ip}:${stun.port}` : null;
     const lanIp = getLocalLanIpv4();
     const localLanEndpoint = lanIp ? `${lanIp}:${this.externalPort}` : null;
@@ -248,6 +254,7 @@ export class HostUdpTunnel {
     const frame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_PUNCH, peerId, Buffer.from("PUNCH"));
     for (let i = 0; i < 10; i++) {
       setTimeout(() => {
+        if (this.closed) return;
         try {
           this.externalSock.send(frame, remotePort, remoteIp);
         } catch {
@@ -263,11 +270,13 @@ export class HostUdpTunnel {
     if (peer) return peer;
 
     const localSock = dgram.createSocket("udp4");
-    localSock.bind(0, "127.0.0.1");
+    localSock.on("error", () => {});
 
     const record = {
       localSock,
       localPort: 0,
+      listening: false,
+      pendingOutbound: [] as Buffer[],
       remoteIp: null as string | null,
       remotePort: null as number | null,
       mode: "relayed" as "direct_p2p" | "relayed",
@@ -276,16 +285,38 @@ export class HostUdpTunnel {
     };
 
     localSock.once("listening", () => {
-      record.localPort = localSock.address().port;
+      record.listening = true;
+      try {
+        record.localPort = localSock.address().port;
+      } catch {
+        // ignore
+      }
+      // Flush any UE3 handshake packets that arrived while bind() was completing
+      const queued = record.pendingOutbound.splice(0, record.pendingOutbound.length);
+      for (const pkt of queued) {
+        if (this.closed) break;
+        try {
+          localSock.send(pkt, this.rlTargetPort, "127.0.0.1");
+        } catch {
+          // ignore
+        }
+      }
     });
+    localSock.bind(0, "127.0.0.1");
 
     // Replies from local RocketLeague.exe (UDP 7777) -> back to THIS specific friend only
     localSock.on("message", (rlPayload) => {
+      if (this.closed) return;
       record.packetsForwarded += 1;
       record.lastSeenMs = Date.now();
       const outFrame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_DATA, peerId, rlPayload);
       if (record.mode === "direct_p2p" && record.remoteIp && record.remotePort) {
-        this.externalSock.send(outFrame, record.remotePort, record.remoteIp);
+        try {
+          this.externalSock.send(outFrame, record.remotePort, record.remoteIp);
+        } catch {
+          // fall back to relay on send error
+          this.onRelayOut?.(peerId, outFrame.toString("base64"));
+        }
       } else if (this.onRelayOut) {
         this.onRelayOut(peerId, outFrame.toString("base64"));
       }
@@ -319,7 +350,11 @@ export class HostUdpTunnel {
 
     if (magic === PACKET_MAGIC_PUNCH && srcIp && srcPort) {
       const pong = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_PONG, peerId, payload);
-      this.externalSock.send(pong, srcPort, srcIp);
+      try {
+        this.externalSock.send(pong, srcPort, srcIp);
+      } catch {
+        // ignore
+      }
       return;
     }
 
@@ -329,7 +364,17 @@ export class HostUdpTunnel {
 
     if (magic === PACKET_MAGIC_DATA) {
       peer.packetsForwarded += 1;
-      peer.localSock.send(payload, this.rlTargetPort, "127.0.0.1");
+      if (!peer.listening) {
+        if (peer.pendingOutbound.length < 32) {
+          peer.pendingOutbound.push(Buffer.from(payload));
+        }
+        return;
+      }
+      try {
+        peer.localSock.send(payload, this.rlTargetPort, "127.0.0.1");
+      } catch {
+        // ignore
+      }
     }
   }
 
@@ -349,6 +394,7 @@ export class HostUdpTunnel {
   }
 
   close() {
+    this.closed = true;
     for (const p of this.peers.values()) {
       try {
         p.localSock.close();
@@ -386,6 +432,7 @@ export class ClientUdpTunnel {
   private mode: "direct_p2p" | "relayed" = "relayed";
   private rttMs: number | null = null;
   private localPort = 0;
+  private lastDirectRxMs = 0;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
 
@@ -426,6 +473,7 @@ export class ClientUdpTunnel {
       };
       tryBind(preferredLocalPort);
     });
+    this.localProxySock.on("error", () => {});
     this.localPort = this.localProxySock.address().port;
 
     // Bind external UDP socket for direct hole-punching
@@ -436,23 +484,35 @@ export class ClientUdpTunnel {
         resolve();
       });
     });
+    this.externalSock.on("error", () => {});
 
     const extPort = this.externalSock.address().port;
     const stun =
       (await discoverStunPublicEndpoint(this.externalSock, "stun.cloudflare.com", 3478).catch(() => null)) ||
-      (await discoverStunPublicEndpoint(this.externalSock, "stun.l.google.com", 19302).catch(() => null));
+      (await discoverStunPublicEndpoint(this.externalSock, "stun.l.google.com", 19302).catch(() => null)) ||
+      (await discoverStunPublicEndpoint(this.externalSock, "stun.stunprotocol.org", 3478).catch(() => null));
     const publicEndpoint = stun ? `${stun.ip}:${stun.port}` : null;
     const lanIp = getLocalLanIpv4();
     const localLanEndpoint = lanIp ? `${lanIp}:${extPort}` : null;
 
     // Packets from local RocketLeague.exe -> Host
     this.localProxySock.on("message", (rlPayload, rinfo) => {
+      if (this.closed) return;
       this.rlClientPort = rinfo.port;
+      // Direct-P2P stall watchdog: if direct UDP hasn't delivered any reply for >6s, fall back to relay automatically!
+      if (this.mode === "direct_p2p" && this.lastDirectRxMs > 0 && Date.now() - this.lastDirectRxMs > 6000) {
+        this.mode = "relayed";
+      }
       const frame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_DATA, this.peerId, rlPayload);
       const targetIp = this.activeHostIp || this.hostIp;
       const targetPort = this.activeHostPort || this.hostPort;
       if (this.mode === "direct_p2p" && targetIp && targetPort) {
-        this.externalSock.send(frame, targetPort, targetIp);
+        try {
+          this.externalSock.send(frame, targetPort, targetIp);
+        } catch {
+          this.mode = "relayed";
+          this.onRelayOut?.(frame.toString("base64"));
+        }
       } else if (this.onRelayOut) {
         this.onRelayOut(frame.toString("base64"));
       }
@@ -460,8 +520,10 @@ export class ClientUdpTunnel {
 
     // Direct UDP replies from Host -> local RocketLeague.exe
     this.externalSock.on("message", (msg, rinfo) => {
+      if (this.closed) return;
       const decoded = decryptTunnelFrame(this.sessionKey, msg);
       if (!decoded) return;
+      this.lastDirectRxMs = Date.now();
       if (decoded.magic === PACKET_MAGIC_PUNCH) {
         // Host's NAT hole-punch reached us directly! Upgrade to direct P2P and reply PONG immediately.
         this.mode = "direct_p2p";
@@ -489,7 +551,11 @@ export class ClientUdpTunnel {
         this.mode = "direct_p2p";
         this.activeHostIp = rinfo.address;
         this.activeHostPort = rinfo.port;
-        this.localProxySock.send(decoded.payload, this.rlClientPort, "127.0.0.1");
+        try {
+          this.localProxySock.send(decoded.payload, this.rlClientPort, "127.0.0.1");
+        } catch {
+          // ignore
+        }
       }
     });
 
@@ -500,7 +566,7 @@ export class ClientUdpTunnel {
       this.keepaliveTimer = setInterval(() => {
         if (this.closed) return;
         tickCount += 1;
-        if (this.mode === "direct_p2p" && tickCount % 4 !== 0) return; // every 8s once direct
+        if (this.mode === "direct_p2p" && tickCount % 2 !== 0) return; // every 4s once direct
         this.sendSingleKeepalive();
       }, 2000);
       this.keepaliveTimer.unref?.();
@@ -547,6 +613,7 @@ export class ClientUdpTunnel {
     const frame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_PUNCH, this.peerId, stamp);
     for (let i = 0; i < 10; i++) {
       setTimeout(() => {
+        if (this.closed) return;
         for (const t of targets) {
           try {
             this.externalSock.send(frame, t.port, t.ip);
@@ -559,11 +626,16 @@ export class ClientUdpTunnel {
   }
 
   ingestRelayFrame(frameB64: string) {
+    if (this.closed) return;
     const raw = Buffer.from(frameB64, "base64");
     const decoded = decryptTunnelFrame(this.sessionKey, raw);
     if (!decoded || decoded.magic !== PACKET_MAGIC_DATA) return;
     if (this.rlClientPort !== null) {
-      this.localProxySock.send(decoded.payload, this.rlClientPort, "127.0.0.1");
+      try {
+        this.localProxySock.send(decoded.payload, this.rlClientPort, "127.0.0.1");
+      } catch {
+        // ignore
+      }
     }
   }
 
