@@ -92,4 +92,16 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify({ payloadB64 }),
     }),
+  applyGarageLoadout: (loadout: unknown) =>
+    apiFetch<{
+      ok: boolean;
+      code: string;
+      configPath: string;
+      wroteConfig: boolean;
+      rconLiveApplied: boolean;
+      note: string;
+    }>("/api/garage/apply", {
+      method: "POST",
+      body: JSON.stringify({ loadout }),
+    }),
 };

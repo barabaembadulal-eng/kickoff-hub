@@ -290,7 +290,7 @@ export function resolveBotsAgainstLiveList(params: {
   count: number;
   difficulty: "easy" | "medium" | "hard";
   hardSubTier: "gc" | "ssl";
-  mode?: "1v1" | "2v2" | "3v3";
+  mode?: string;
 }): { resolved: string[]; substitutions: string[] } {
   if (params.count <= 0) {
     return { resolved: [], substitutions: [] };
@@ -299,7 +299,13 @@ export function resolveBotsAgainstLiveList(params: {
     throw new Error("Selected RocketHost server currently reports 0 ready bots.");
   }
 
-  const mode = params.mode || "3v3";
+  // Map any custom team size (1v4, 3v2, 2v3, 4v4) onto the closest bot capability tag
+  const modeTag: "1v1" | "2v2" | "3v3" =
+    params.count === 1 && params.mode === "1v1"
+      ? "1v1"
+      : params.count <= 2
+        ? "2v2"
+        : "3v3";
   const byExact = new Map<string, RocketHostBot>();
   const byLower = new Map<string, RocketHostBot>();
   for (const b of params.liveBots) {
@@ -309,7 +315,7 @@ export function resolveBotsAgainstLiveList(params: {
   }
 
   const filterByMode = (list: RocketHostBot[]) => {
-    const m = list.filter((b) => b.supportedModes.includes(mode));
+    const m = list.filter((b) => b.supportedModes.includes(modeTag));
     return m.length > 0 ? m : list;
   };
 

@@ -4,7 +4,16 @@ import type {
   GameMode,
   HardSubTier,
   RocketHostBot,
+  TeamCount,
 } from "../types/hub";
+
+function parseModeSizesLocal(mode: string): { blueSize: TeamCount; orangeSize: TeamCount } {
+  const m = /^([1-4])v([1-4])$/i.exec((mode || "3v3").trim());
+  return {
+    blueSize: (m ? Number(m[1]) : 3) as TeamCount,
+    orangeSize: (m ? Number(m[2]) : 3) as TeamCount,
+  };
+}
 
 export interface ArenaPreset {
   upk: string;
@@ -90,11 +99,13 @@ export function getPresetBotsForMatch(
   liveLocalBots?: DiscoveredBot[]
 ): string[] {
   if (count <= 0) return [];
+  const modeTag: "1v1" | "2v2" | "3v3" =
+    count === 1 && mode === "1v1" ? "1v1" : count <= 2 ? "2v2" : "3v3";
   let pool: string[] = [];
 
   if (transport === "rockethost" && liveCloudBots && liveCloudBots.length > 0) {
     const byMode = (list: RocketHostBot[]) => {
-      const m = list.filter((b) => !b.supportedModes || b.supportedModes.includes(mode));
+      const m = list.filter((b) => !b.supportedModes || b.supportedModes.includes(modeTag));
       return m.length > 0 ? m : list;
     };
     const exact =
@@ -125,7 +136,7 @@ export function getPresetBotsForMatch(
   } else if (transport === "p2p" && liveLocalBots && liveLocalBots.length > 0) {
     const clean = liveLocalBots.filter((b) => !b.excludedFromDefaults);
     const byMode = (list: DiscoveredBot[]) => {
-      const m = list.filter((b) => !b.supportedModes || b.supportedModes.includes(mode));
+      const m = list.filter((b) => !b.supportedModes || b.supportedModes.includes(modeTag));
       return m.length > 0 ? m : list;
     };
     const exact =
@@ -157,11 +168,13 @@ export function getPresetBotsForMatch(
 }
 
 export function getTeamSizeForMode(mode: GameMode): number {
-  return mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+  return parseModeSizesLocal(mode).blueSize;
 }
 
 export interface ResolvedLineup {
   teamSize: number;
+  blueSize: number;
+  orangeSize: number;
   blueHumans: Array<{ userId: string; displayName: string; avatarColor: string }>;
   orangeHumans: Array<{ userId: string; displayName: string; avatarColor: string }>;
   spectators: Array<{ userId: string; displayName: string; avatarColor: string }>;
@@ -182,14 +195,14 @@ export function computeMatchLineup(params: {
   liveCloudBots?: RocketHostBot[];
   liveLocalBots?: DiscoveredBot[];
 }): ResolvedLineup {
-  const teamSize = getTeamSizeForMode(params.mode);
-  const blueHumans = params.humans.filter((h) => h.team === "blue").slice(0, teamSize);
-  const orangeHumans = params.humans.filter((h) => h.team === "orange").slice(0, teamSize);
+  const { blueSize, orangeSize } = parseModeSizesLocal(params.mode);
+  const blueHumans = params.humans.filter((h) => h.team === "blue").slice(0, blueSize);
+  const orangeHumans = params.humans.filter((h) => h.team === "orange").slice(0, orangeSize);
   const usedIds = new Set([...blueHumans, ...orangeHumans].map((h) => h.userId));
   const spectators = params.humans.filter((h) => !usedIds.has(h.userId));
 
-  const neededBlueBots = params.fillTeammateBots ? Math.max(0, teamSize - blueHumans.length) : 0;
-  const neededOrangeBots = Math.max(0, teamSize - orangeHumans.length);
+  const neededBlueBots = params.fillTeammateBots ? Math.max(0, blueSize - blueHumans.length) : 0;
+  const neededOrangeBots = Math.max(0, orangeSize - orangeHumans.length);
 
   const defaultBlue = getPresetBotsForMatch(
     params.difficulty,
@@ -220,15 +233,19 @@ export function computeMatchLineup(params: {
       : defaultOrange;
 
   const totalHumansBlue = blueHumans.length;
+  const totalBlue = totalHumansBlue + blueBots.length;
+  const totalOrange = orangeHumans.length + orangeBots.length;
   const summaryLabel =
-    orangeHumans.length === 0 && totalHumansBlue === teamSize
-      ? `${teamSize} Humans vs ${orangeBots.length} ${DIFFICULTY_PROFILES[params.difficulty].rankLabel.replace(" TIER", "")} Bots`
+    orangeHumans.length === 0 && totalHumansBlue === blueSize
+      ? `${totalHumansBlue} Human${totalHumansBlue > 1 ? "s" : ""} vs ${orangeBots.length} ${DIFFICULTY_PROFILES[params.difficulty].rankLabel.replace(" TIER", "")} Bot${orangeBots.length > 1 ? "s" : ""}`
       : orangeHumans.length === 0
-        ? `${totalHumansBlue} Human${totalHumansBlue > 1 ? "s" : ""}${blueBots.length > 0 ? ` + ${blueBots.length} AI` : ""} vs ${orangeBots.length} Bots`
-        : `${blueHumans.length + blueBots.length}v${orangeHumans.length + orangeBots.length} Mixed Squad`;
+        ? `${totalHumansBlue} Human${totalHumansBlue > 1 ? "s" : ""}${blueBots.length > 0 ? ` + ${blueBots.length} AI` : ""} vs ${orangeBots.length} Bot${orangeBots.length > 1 ? "s" : ""}`
+        : `${totalBlue}v${totalOrange} Custom Squad`;
 
   return {
-    teamSize,
+    teamSize: Math.max(blueSize, orangeSize),
+    blueSize,
+    orangeSize,
     blueHumans,
     orangeHumans,
     spectators,

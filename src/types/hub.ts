@@ -1,5 +1,18 @@
-export type HubTab = "home" | "play" | "pitch" | "vault" | "settings";
-export type GameMode = "1v1" | "2v2" | "3v3";
+export type HubTab = "match" | "garage";
+export type TeamCount = 1 | 2 | 3 | 4;
+export type GameMode = `${TeamCount}v${TeamCount}`;
+
+export function parseModeSizes(mode: string): { blueSize: TeamCount; orangeSize: TeamCount } {
+  const m = /^([1-4])v([1-4])$/i.exec((mode || "3v3").trim());
+  const b = (m ? Number(m[1]) : 3) as TeamCount;
+  const o = (m ? Number(m[2]) : 3) as TeamCount;
+  return { blueSize: b, orangeSize: o };
+}
+
+export function formatMode(blueSize: number, orangeSize: number): GameMode {
+  const clamp = (n: number) => Math.max(1, Math.min(4, Math.round(n))) as TeamCount;
+  return `${clamp(blueSize)}v${clamp(orangeSize)}`;
+}
 export type DifficultyTier = "easy" | "medium" | "hard";
 export type HardSubTier = "gc" | "ssl";
 export type TransportMode = "rockethost" | "p2p";
@@ -80,7 +93,7 @@ export interface DiscoveredBot {
   funFact: string;
   language: string;
   tags: string[];
-  supportedModes?: GameMode[];
+  supportedModes?: Array<"1v1" | "2v2" | "3v3">;
   mechanics?: string[];
   excludedFromDefaults?: boolean;
   hivemind: boolean;
@@ -108,7 +121,7 @@ export interface RocketHostBot {
   description: string;
   developer: string;
   tags: string[];
-  supportedModes?: GameMode[];
+  supportedModes?: Array<"1v1" | "2v2" | "3v3">;
   mechanics?: string[];
   tier: DifficultyTier;
   subTier: "diamond" | "champ" | "gc" | "ssl";
@@ -183,7 +196,7 @@ export interface SquadState {
     transport: TransportMode;
     preferredBot?: string;
     wasTieBreak: boolean;
-    modeCounts: Record<GameMode, number>;
+    modeCounts: Record<string, number>;
     difficultyCounts: Record<DifficultyTier, number>;
   };
   lockedResult: {

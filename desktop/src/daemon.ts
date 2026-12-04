@@ -36,6 +36,8 @@ import {
   type MatchMutatorOptions,
 } from "./rockethost.ts";
 import { ClientUdpTunnel, generateSessionKey, HostUdpTunnel } from "./p2pTunnel.ts";
+import { applyCarLoadoutToBakkesMod } from "./bakkesApply.ts";
+import type { FullCarLoadout } from "../../src/lib/bakkesLoadout.ts";
 
 const APP_PORT = Number(process.env.KICKOFF_APP_PORT || 43120);
 const DEFAULT_CLOUDFLARE_WS = "wss://kickoff-hub.dreccandevelopment.workers.dev/ws";
@@ -140,8 +142,10 @@ function pickLocalBotsForTier(
   hardSubTier: "gc" | "ssl",
   count: number,
   explicitNames?: string[],
-  mode: "1v1" | "2v2" | "3v3" = "3v3"
+  mode = "3v3"
 ): { selected: DiscoveredBot[]; warnings: string[] } {
+  const modeTag: "1v1" | "2v2" | "3v3" =
+    count === 1 && mode === "1v1" ? "1v1" : count <= 2 ? "2v2" : "3v3";
   const warnings: string[] = [];
   if (installed.length === 0 || count <= 0) {
     return { selected: [], warnings: count > 0 ? ["RLBot v5 Botpack is not installed locally yet."] : [] };
@@ -170,7 +174,7 @@ function pickLocalBotsForTier(
   // Curated rank-accurate priority order (2v2/3v3 prefers multi-mode bots; SSL showcases aerial/flip-reset bots!)
   const preferredOrder =
     difficulty === "easy"
-      ? mode === "1v1"
+      ? modeTag === "1v1"
         ? ["element", "phoenix", "beast", "tensor", "kira"]
         : ["phoenix", "kilobyte", "ducky", "element"]
       : difficulty === "medium"
@@ -188,7 +192,7 @@ function pickLocalBotsForTier(
       matched.push(candidate);
     }
   }
-  const modeFiltered = matched.filter((b) => b.supportedModes.includes(mode));
+  const modeFiltered = matched.filter((b) => b.supportedModes.includes(modeTag));
   const pool = modeFiltered.length > 0 ? modeFiltered : matched.length > 0 ? matched : safePool;
   const selected: DiscoveredBot[] = [];
   for (let i = 0; i < count; i++) {
@@ -300,12 +304,26 @@ export async function startDesktopDaemon() {
         return;
       }
 
+      if (pathname === "/api/garage/apply" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const loadout = body.loadout as FullCarLoadout;
+        if (!loadout || !loadout.blue) {
+          sendJson(res, 400, { ok: false, error: "Invalid car loadout payload." });
+          return;
+        }
+        const result = await applyCarLoadoutToBakkesMod(loadout);
+        sendJson(res, 200, result);
+        return;
+      }
+
       if (pathname === "/api/match/launch" && req.method === "POST") {
         const body = await readJsonBody(req);
         const platform = String(body.platform || "steam").toLowerCase();
         const transport = (body.transport || "rockethost") as "rockethost" | "p2p";
         const mapUpk = String(body.mapUpk || "Stadium_P");
-        const mode = (body.mode || "3v3") as "1v1" | "2v2" | "3v3";
+        const mode = /^[1-4]v[1-4]$/i.test(String(body.mode || ""))
+          ? String(body.mode).toLowerCase()
+          : "3v3";
         const difficulty = (body.difficulty || "medium") as "easy" | "medium" | "hard";
         const hardSubTier = (body.hardSubTier || "gc") as "gc" | "ssl";
         const blueBotNames = Array.isArray(body.blueBots) ? (body.blueBots as string[]) : [];

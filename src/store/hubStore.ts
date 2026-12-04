@@ -2,8 +2,14 @@ import { create } from "zustand";
 import { toast } from "sonner";
 import { desktopApi, getDaemonBaseUrl, type DaemonStatusResponse } from "../lib/api";
 import { computeMatchLineup } from "../lib/catalog";
-import type {
-  ComponentStatus,
+import {
+  DEFAULT_CAR_LOADOUT,
+  encodeBakkesLoadoutCode,
+  type FullCarLoadout,
+} from "../lib/bakkesLoadout";
+import {
+  parseModeSizes,
+  type ComponentStatus,
   DetectedInstall,
   DifficultyTier,
   DiscoveredBot,
@@ -54,8 +60,17 @@ interface HubStore {
   setFriendsDrawerOpen: (open: boolean) => void;
   setupModalOpen: boolean;
   setSetupModalOpen: (open: boolean) => void;
+  settingsModalOpen: boolean;
+  setSettingsModalOpen: (open: boolean) => void;
   eacModalOpen: boolean;
   setEacModalOpen: (open: boolean) => void;
+
+  // 1:1 Car Customizer (BakkesMod v4 synced)
+  carLoadout: FullCarLoadout;
+  setCarLoadout: (next: FullCarLoadout) => void;
+  applyingLoadout: boolean;
+  lastBakkesCode: string;
+  applyCarLoadout: () => Promise<void>;
 
   // Performance & Game Mode
   lowPowerMode: boolean;
@@ -178,14 +193,43 @@ function getOrCreateUserId(): string {
 }
 
 export const useHubStore = create<HubStore>((set, get) => ({
-  activeTab: "home",
+  activeTab: "match",
   setActiveTab: (activeTab) => set({ activeTab }),
   friendsDrawerOpen: false,
   setFriendsDrawerOpen: (friendsDrawerOpen) => set({ friendsDrawerOpen }),
   setupModalOpen: false,
   setSetupModalOpen: (setupModalOpen) => set({ setupModalOpen }),
+  settingsModalOpen: false,
+  setSettingsModalOpen: (settingsModalOpen) => set({ settingsModalOpen }),
   eacModalOpen: false,
   setEacModalOpen: (eacModalOpen) => set({ eacModalOpen }),
+
+  carLoadout: loadLocalPref<FullCarLoadout>("carLoadout", DEFAULT_CAR_LOADOUT),
+  setCarLoadout: (carLoadout) => {
+    saveLocalPref("carLoadout", carLoadout);
+    set({ carLoadout, lastBakkesCode: encodeBakkesLoadoutCode(carLoadout) });
+  },
+  applyingLoadout: false,
+  lastBakkesCode: encodeBakkesLoadoutCode(
+    loadLocalPref<FullCarLoadout>("carLoadout", DEFAULT_CAR_LOADOUT)
+  ),
+  applyCarLoadout: async () => {
+    const s = get();
+    set({ applyingLoadout: true });
+    try {
+      const res = await desktopApi.applyGarageLoadout(s.carLoadout);
+      saveLocalPref("useBakkesModOffline", true);
+      set({
+        applyingLoadout: false,
+        lastBakkesCode: res.code,
+        useBakkesModOffline: true,
+      });
+      toast.success(res.note);
+    } catch (err) {
+      set({ applyingLoadout: false });
+      toast.error(err instanceof Error ? err.message : "Failed to apply BakkesMod loadout");
+    }
+  },
 
   lowPowerMode: false,
   autoLowPowerInMatch: loadLocalPref("autoLowPower", true),
@@ -297,7 +341,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
   setMatchConfig: (patch) => {
     set((s) => {
       const nextMode = patch.mode ?? s.selectedMode;
-      const nextTeamSize = nextMode === "1v1" ? 1 : nextMode === "2v2" ? 2 : 3;
+      const { orangeSize: nextOrangeSize } = parseModeSizes(nextMode);
       const nextPreferredBot =
         patch.preferredBot !== undefined
           ? patch.preferredBot
@@ -311,10 +355,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
       if (patch.preferredBot !== undefined) {
         nextCustomOrange = patch.preferredBot
-          ? Array.from({ length: nextTeamSize }, () => patch.preferredBot!)
+          ? Array.from({ length: nextOrangeSize }, () => patch.preferredBot!)
           : [];
       } else if (patch.mode && nextPreferredBot && !patch.customOrangeBots) {
-        nextCustomOrange = Array.from({ length: nextTeamSize }, () => nextPreferredBot);
+        nextCustomOrange = Array.from({ length: nextOrangeSize }, () => nextPreferredBot);
       }
 
       return {
@@ -589,7 +633,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
               }));
             } else if (nextSquad?.tally && nextSquad.status === "voting") {
               const t = nextSquad.tally;
-              const teamSize = t.mode === "1v1" ? 1 : t.mode === "2v2" ? 2 : 3;
+              const { orangeSize } = parseModeSizes(t.mode);
               set({
                 selectedMode: t.mode,
                 selectedDifficulty: t.difficulty,
@@ -598,7 +642,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
                 selectedTransport: t.transport,
                 selectedPreferredBot: t.preferredBot || "",
                 customOrangeBots: t.preferredBot
-                  ? Array.from({ length: teamSize }, () => t.preferredBot!)
+                  ? Array.from({ length: orangeSize }, () => t.preferredBot!)
                   : [],
               });
             }

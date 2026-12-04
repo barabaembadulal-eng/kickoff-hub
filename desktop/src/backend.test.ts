@@ -29,6 +29,12 @@ import {
   generateSessionKey,
   HostUdpTunnel,
 } from "./p2pTunnel.ts";
+import {
+  decodeBakkesLoadoutCode,
+  DEFAULT_CAR_LOADOUT,
+  encodeBakkesLoadoutCode,
+} from "../../src/lib/bakkesLoadout.ts";
+import { computeMatchLineup } from "../../src/lib/catalog.ts";
 
 test("No-EAC Guard strictly rejects RocketLeague_EAC.exe and wrapper launchers", () => {
   const eacRes = validateNoEacExecutable(
@@ -264,4 +270,71 @@ test("Private match password & mutator flags apply to LAN host & RocketHost", ()
   assert.ok(tags.includes("10Minutes"));
   assert.ok(tags.includes("UnlimitedBooster"));
   assert.ok(tags.includes("Max5"));
+});
+
+test("BakkesMod v4 loadout encoder decodes official C++ vector and round-trips custom Fennec + Alpha Boost", () => {
+  const official = decodeBakkesLoadoutCode("hAMwB1wABMItCGEWAAA=");
+  assert.equal(official.version, 4);
+  assert.equal(official.crcValid, true);
+  assert.equal(official.blueItems[0]?.productId, 23); // Octane
+  assert.equal(official.blueItems[2]?.productId, 358); // Goldstone
+
+  const code = encodeBakkesLoadoutCode(DEFAULT_CAR_LOADOUT);
+  const decoded = decodeBakkesLoadoutCode(code);
+  assert.equal(decoded.version, 4);
+  assert.equal(decoded.crcValid, true);
+  assert.equal(decoded.blueItems.find((i) => i.slot === 0)?.productId, 4284); // Fennec
+  assert.equal(decoded.blueItems.find((i) => i.slot === 0)?.paintId, 12); // Titanium White
+  assert.equal(decoded.blueItems.find((i) => i.slot === 3)?.productId, 32); // Gold Rush Alpha Boost
+  assert.equal(decoded.bluePrimaryHex, "#1D4ED8");
+  assert.equal(decoded.orangePrimaryHex, "#EA580C");
+});
+
+test("Custom asymmetric matchups (1v4, 3v2, 2v4) compute exact human, bot, and spectator lineups", () => {
+  const threeFriends = [
+    { userId: "u1", displayName: "Leader", avatarColor: "#38BDF8", team: "blue" as const },
+    { userId: "u2", displayName: "Mate2", avatarColor: "#A855F7", team: "blue" as const },
+    { userId: "u3", displayName: "Mate3", avatarColor: "#22C55E", team: "blue" as const },
+  ];
+
+  // 1v4: 1 human plays, 2 auto-spectate, 0 blue bots, 4 orange SSL bots
+  const oneVFour = computeMatchLineup({
+    mode: "1v4",
+    difficulty: "hard",
+    hardSubTier: "ssl",
+    transport: "rockethost",
+    humans: threeFriends,
+    fillTeammateBots: true,
+  });
+  assert.equal(oneVFour.blueHumans.length, 1);
+  assert.equal(oneVFour.spectators.length, 2);
+  assert.equal(oneVFour.blueBots.length, 0);
+  assert.equal(oneVFour.orangeBots.length, 4);
+
+  // 3v2: all 3 friends play vs 2 orange bots
+  const threeVTwo = computeMatchLineup({
+    mode: "3v2",
+    difficulty: "hard",
+    hardSubTier: "ssl",
+    transport: "rockethost",
+    humans: threeFriends,
+    fillTeammateBots: true,
+  });
+  assert.equal(threeVTwo.blueHumans.length, 3);
+  assert.equal(threeVTwo.spectators.length, 0);
+  assert.equal(threeVTwo.blueBots.length, 0);
+  assert.equal(threeVTwo.orangeBots.length, 2);
+
+  // 2v4: 2 friends play, 1 spectates vs 4 orange bots
+  const twoVFour = computeMatchLineup({
+    mode: "2v4",
+    difficulty: "hard",
+    hardSubTier: "gc",
+    transport: "rockethost",
+    humans: threeFriends,
+    fillTeammateBots: true,
+  });
+  assert.equal(twoVFour.blueHumans.length, 2);
+  assert.equal(twoVFour.spectators.length, 1);
+  assert.equal(twoVFour.orangeBots.length, 4);
 });

@@ -44,6 +44,16 @@ function generateInviteCode(existing) {
   return `KICK-${randomInt(1000, 9999)}-${randomInt(1000, 9999)}`;
 }
 
+function normalizeMode(raw, fallback = "3v3") {
+  const s = String(raw || "").trim().toLowerCase();
+  return /^[1-4]v[1-4]$/.test(s) ? s : fallback;
+}
+
+function parseBlueSlots(mode) {
+  const m = /^([1-4])v([1-4])$/.exec(normalizeMode(mode, "3v3"));
+  return m ? Number(m[1]) : 3;
+}
+
 function tallyVotes(members, hostUserId, tieBreakMode) {
   const votes = members
     .map((m) => ({ userId: m.userId, vote: m.vote }))
@@ -108,6 +118,7 @@ function tallyVotes(members, hostUserId, tieBreakMode) {
       "1v1": modeRes.counts["1v1"] || 0,
       "2v2": modeRes.counts["2v2"] || 0,
       "3v3": modeRes.counts["3v3"] || 0,
+      ...modeRes.counts,
     },
     difficultyCounts: {
       easy: diffRes.counts["easy"] || 0,
@@ -744,10 +755,11 @@ export class KickoffHubDO extends DurableObject {
           return;
         }
         const tally = tallyVotes(room.members, room.hostUserId, room.tieBreakMode);
-        const mode = ["1v1", "2v2", "3v3"].includes(msg.mode)
-          ? msg.mode
-          : room.matchConfig?.mode || tally.mode || "3v3";
-        const slots = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+        const mode = normalizeMode(
+          msg.mode,
+          normalizeMode(room.matchConfig?.mode || tally.mode, "3v3")
+        );
+        const slots = parseBlueSlots(mode);
 
         // Cryptographically fair Fisher-Yates shuffle across all squad members
         const ids = room.members.map((m) => m.userId);
@@ -810,7 +822,7 @@ export class KickoffHubDO extends DurableObject {
         const member = room.members.find((m) => m.userId === me.userId);
         if (!member) return;
         member.vote = {
-          mode: ["1v1", "2v2", "3v3"].includes(msg.mode) ? msg.mode : "3v3",
+          mode: normalizeMode(msg.mode, "3v3"),
           difficulty: ["easy", "medium", "hard"].includes(msg.difficulty) ? msg.difficulty : "medium",
           hardSubTier: msg.hardSubTier === "ssl" ? "ssl" : "gc",
           arena: typeof msg.arena === "string" && msg.arena ? msg.arena : "Stadium_P",

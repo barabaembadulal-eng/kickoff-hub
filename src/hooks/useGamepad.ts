@@ -2,12 +2,11 @@ import { useEffect, useRef } from "react";
 import { useHubStore } from "../store/hubStore";
 import type { HubTab } from "../types/hub";
 
-const TAB_ORDER: HubTab[] = ["home", "play", "pitch", "vault", "settings"];
+const TAB_ORDER: HubTab[] = ["match", "garage"];
 
 /**
  * Lightweight Web Gamepad API & Keyboard shortcut manager.
- * Zero background polling unless a controller is physically connected,
- * and completely suspends in Low-Power Game Mode so Rocket League owns 100% of CPU.
+ * Suspends completely in Low-Power Eco Mode so Rocket League owns 100% CPU.
  */
 export function useGamepadAndShortcuts() {
   const lowPowerMode = useHubStore((s) => s.lowPowerMode);
@@ -28,18 +27,12 @@ export function useGamepadAndShortcuts() {
         store.setFriendsDrawerOpen(!store.friendsDrawerOpen);
       } else if (e.key === "Escape") {
         if (store.friendsDrawerOpen) store.setFriendsDrawerOpen(false);
+        else if (store.settingsModalOpen) store.setSettingsModalOpen(false);
         else if (store.setupModalOpen) store.setSetupModalOpen(false);
-        else if (store.activeTab !== "home") store.setActiveTab("home");
       } else if (e.key === "1") {
-        store.setActiveTab("home");
+        store.setActiveTab("match");
       } else if (e.key === "2") {
-        store.setActiveTab("play");
-      } else if (e.key === "3") {
-        store.setActiveTab("pitch");
-      } else if (e.key === "4") {
-        store.setActiveTab("vault");
-      } else if (e.key.toLowerCase() === "v") {
-        store.setActiveTab("play");
+        store.setActiveTab("garage");
       }
     };
 
@@ -71,21 +64,15 @@ export function useGamepadAndShortcuts() {
         store.setInputMode(detected);
       }
 
-      // LB (4) / RB (5) switch top broadcast tabs
-      if (justPressed(4)) {
-        const i = TAB_ORDER.indexOf(store.activeTab);
-        store.setActiveTab(TAB_ORDER[(i - 1 + TAB_ORDER.length) % TAB_ORDER.length]);
-      } else if (justPressed(5)) {
+      if (justPressed(4) || justPressed(5)) {
         const i = TAB_ORDER.indexOf(store.activeTab);
         store.setActiveTab(TAB_ORDER[(i + 1) % TAB_ORDER.length]);
       } else if (justPressed(3)) {
-        // Y / Triangle toggles Friends Drawer
         store.setFriendsDrawerOpen(!store.friendsDrawerOpen);
       } else if (justPressed(1)) {
-        // B / Circle closes drawer or goes Home
         if (store.friendsDrawerOpen) store.setFriendsDrawerOpen(false);
+        else if (store.settingsModalOpen) store.setSettingsModalOpen(false);
         else if (store.setupModalOpen) store.setSetupModalOpen(false);
-        else if (store.activeTab !== "home") store.setActiveTab("home");
       }
 
       prevButtons.current = pad.buttons.map((b) => b.pressed);

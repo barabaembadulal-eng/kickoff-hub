@@ -1,17 +1,19 @@
-import { useEffect } from "react";
+import { lazy, Suspense, useEffect } from "react";
+import { AnimatePresence, motion } from "motion/react";
 import { Toaster } from "sonner";
 import { TopBroadcastBar } from "./components/TopBroadcastBar";
 import { BottomControlBar } from "./components/BottomControlBar";
 import { FriendsDrawer } from "./components/FriendsDrawer";
 import { SetupModal } from "./components/SetupModal";
+import { SettingsModal } from "./components/SettingsModal";
 import { EacBlockModal } from "./components/EacBlockModal";
-import { HomeHubView } from "./views/HomeHubView";
-import { PlayVoteView } from "./views/PlayVoteView";
-import { TacticalPitchView } from "./views/TacticalPitchView";
-import { BotVaultView } from "./views/BotVaultView";
-import { SettingsView } from "./views/SettingsView";
+import { MatchArenaView } from "./views/MatchArenaView";
 import { useHubStore } from "./store/hubStore";
 import { useGamepadAndShortcuts } from "./hooks/useGamepad";
+
+const GarageView = lazy(() =>
+  import("./views/GarageView").then((m) => ({ default: m.GarageView }))
+);
 
 export function App() {
   const activeTab = useHubStore((s) => s.activeTab);
@@ -22,7 +24,6 @@ export function App() {
   useEffect(() => {
     bootstrap();
 
-    // Auto Low-Power Eco Mode when window loses focus during gameplay
     const onVisibility = () => {
       const st = useHubStore.getState();
       if (!st.autoLowPowerInMatch) return;
@@ -36,23 +37,42 @@ export function App() {
 
   return (
     <div className="h-screen w-screen flex flex-col overflow-hidden relative stadium-backdrop">
-      {/* Subtle static floor reflection lines */}
       <div className="pointer-events-none fixed inset-0 stadium-floor-lines" aria-hidden="true" />
 
       <TopBroadcastBar />
 
       <main className="flex-1 min-h-0 relative z-10 overflow-hidden">
-        {activeTab === "home" && <HomeHubView />}
-        {activeTab === "play" && <PlayVoteView />}
-        {activeTab === "pitch" && <TacticalPitchView />}
-        {activeTab === "vault" && <BotVaultView />}
-        {activeTab === "settings" && <SettingsView />}
+        <AnimatePresence mode="wait" initial={false}>
+          <motion.div
+            key={activeTab}
+            initial={{ opacity: 0, y: 6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            transition={{ duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
+            className="h-full w-full"
+          >
+            {activeTab === "match" ? (
+              <MatchArenaView />
+            ) : (
+              <Suspense
+                fallback={
+                  <div className="h-full w-full flex items-center justify-center text-xs font-fc tracking-widest text-slate-500">
+                    LOADING 3D STUDIO...
+                  </div>
+                }
+              >
+                <GarageView />
+              </Suspense>
+            )}
+          </motion.div>
+        </AnimatePresence>
       </main>
 
       <BottomControlBar />
 
       <FriendsDrawer />
       <SetupModal />
+      <SettingsModal />
       <EacBlockModal />
 
       <Toaster
@@ -60,8 +80,8 @@ export function App() {
         theme="dark"
         toastOptions={{
           style: {
-            background: "#0F172A",
-            border: "1px solid rgba(255,255,255,0.14)",
+            background: "#0D121D",
+            border: "1px solid rgba(255,255,255,0.12)",
             color: "#F8FAFC",
           },
         }}
