@@ -206,7 +206,9 @@ export class HostUdpTunnel {
     });
 
     this.externalPort = this.externalSock.address().port;
-    const stun = await discoverStunPublicEndpoint(this.externalSock).catch(() => null);
+    const stun =
+      (await discoverStunPublicEndpoint(this.externalSock, "stun.cloudflare.com", 3478).catch(() => null)) ||
+      (await discoverStunPublicEndpoint(this.externalSock, "stun.l.google.com", 19302).catch(() => null));
     this.publicEndpoint = stun ? `${stun.ip}:${stun.port}` : null;
     const lanIp = getLocalLanIpv4();
     const localLanEndpoint = lanIp ? `${lanIp}:${this.externalPort}` : null;
@@ -397,7 +399,9 @@ export class ClientUdpTunnel {
     this.externalSock = dgram.createSocket("udp4");
   }
 
-  async start(preferredLocalPort = 7777): Promise<{ localPort: number; publicEndpoint: string | null }> {
+  async start(
+    preferredLocalPort = 7777
+  ): Promise<{ localPort: number; publicEndpoint: string | null; localLanEndpoint: string | null }> {
     // Bind loopback proxy for local RocketLeague.exe
     await new Promise<void>((resolve, reject) => {
       const tryBind = (port: number) => {
@@ -423,8 +427,13 @@ export class ClientUdpTunnel {
       });
     });
 
-    const stun = await discoverStunPublicEndpoint(this.externalSock).catch(() => null);
+    const extPort = this.externalSock.address().port;
+    const stun =
+      (await discoverStunPublicEndpoint(this.externalSock, "stun.cloudflare.com", 3478).catch(() => null)) ||
+      (await discoverStunPublicEndpoint(this.externalSock, "stun.l.google.com", 19302).catch(() => null));
     const publicEndpoint = stun ? `${stun.ip}:${stun.port}` : null;
+    const lanIp = getLocalLanIpv4();
+    const localLanEndpoint = lanIp ? `${lanIp}:${extPort}` : null;
 
     // Packets from local RocketLeague.exe -> Host
     this.localProxySock.on("message", (rlPayload, rinfo) => {
@@ -487,7 +496,7 @@ export class ClientUdpTunnel {
       this.keepaliveTimer.unref?.();
     }
 
-    return { localPort: this.localPort, publicEndpoint };
+    return { localPort: this.localPort, publicEndpoint, localLanEndpoint };
   }
 
   private sendSingleKeepalive() {

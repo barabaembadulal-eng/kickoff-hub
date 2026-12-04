@@ -178,6 +178,14 @@ export function calculateMmrDelta(params: {
   return { delta, newMmr, reason };
 }
 
+export type BotRole =
+  | "Striker"
+  | "Playmaker"
+  | "3rd Man Anchor"
+  | "Disruptor"
+  | "Mechanical Carry"
+  | "All-Rounder";
+
 export interface PersistentBotPersona {
   botId: string;
   gamertag: string;
@@ -186,6 +194,8 @@ export interface PersistentBotPersona {
   matchKeywords: string[];
   psyonixSkill?: "Beginner" | "Rookie" | "Pro" | "AllStar";
   baseMmr: number;
+  consistency: number; // Human-like consistency % (38% Bronze -> 98% Top SSL #1 only)
+  role: BotRole;
   avatarColor: string;
 }
 
@@ -197,61 +207,122 @@ export interface RealisticBotAssignment {
   configPath?: string;
   psyonixSkill?: "Beginner" | "Rookie" | "Pro" | "AllStar";
   estimatedMmr: number;
+  consistency: number;
+  role: BotRole;
 }
 
 /**
- * Canonical 1-to-1 Persistent Bot Roster.
- * EVERY bot has ONE permanent Rocket League gamertag and ONE permanent botId across
- * all matches and the live global leaderboard — the same bot NEVER changes its name.
+ * Returns realistic human-like consistency % for any MMR tier.
+ * Only the #1 Top SSL reaches 98% consistency; Diamonds play ~74-79% consistent (realistic misses,
+ * no robotic flip-resets/perfect flicks every play).
+ */
+export function getHumanConsistencyForMmr(mmr: number): number {
+  if (mmr < 295) return Math.round(38 + ((mmr - 100) / 195) * 6); // 38..44%
+  if (mmr < 475) return Math.round(46 + ((mmr - 295) / 180) * 8); // 46..54%
+  if (mmr < 655) return Math.round(56 + ((mmr - 475) / 180) * 8); // 56..64%
+  if (mmr < 835) return Math.round(66 + ((mmr - 655) / 180) * 7); // 66..73%
+  if (mmr < 1075) return Math.round(74 + ((mmr - 835) / 240) * 6); // 74..80%
+  if (mmr < 1435) return Math.round(82 + ((mmr - 1075) / 360) * 6); // 82..88%
+  if (mmr < 1860) return Math.round(89 + ((mmr - 1435) / 425) * 5); // 89..94%
+  return Math.min(98, Math.round(95 + ((mmr - 1860) / 360) * 3)); // 95..98%
+}
+
+/**
+ * Computes HLTV-style Rating 2.0 (0.50 .. 2.00) from real per-match averages.
+ */
+export function computeCompetitorRating(params: {
+  wins: number;
+  losses: number;
+  goalsPerGame?: number;
+  assistsPerGame?: number;
+  savesPerGame?: number;
+  shotsPerGame?: number;
+  consistency?: number;
+  mmr: number;
+}): number {
+  const total = params.wins + params.losses;
+  const winRate = total > 0 ? params.wins / total : 0.5;
+  const gpg = params.goalsPerGame ?? (0.8 + (params.mmr / 2200) * 1.4);
+  const apg = params.assistsPerGame ?? (0.35 + (params.mmr / 2200) * 0.75);
+  const svpg = params.savesPerGame ?? (0.7 + (params.mmr / 2200) * 1.5);
+  const cons = (params.consistency ?? getHumanConsistencyForMmr(params.mmr)) / 100;
+  const raw = 0.52 + winRate * 0.36 + Math.min(0.45, gpg * 0.14) + Math.min(0.22, apg * 0.11) + Math.min(0.26, svpg * 0.1) + cons * 0.12;
+  return Math.round(Math.max(0.5, Math.min(2.0, raw)) * 100) / 100;
+}
+
+/**
+ * Canonical 52-Bot Persistent Roster (1-to-1 Permanent Identities).
+ * - Same bot NEVER gets a different name.
+ * - Strict rank ceilings: Diamond bots NEVER hit robotic SSL flip resets or 100% perfect flicks.
+ * - Human-like consistency scaling (38% Bronze -> 98% Top SSL #1 only).
  */
 export const PERSISTENT_BOT_ROSTER: PersistentBotPersona[] = [
-  // Bronze / Low Silver — Psyonix Beginner & Rookie
-  { botId: "bot:psyonix_beg_1", gamertag: "whiff_king", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 185, avatarColor: "#B45309" },
-  { botId: "bot:psyonix_beg_2", gamertag: "OpenNetMiss", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 215, avatarColor: "#B45309" },
-  { botId: "bot:psyonix_beg_3", gamertag: "kickoff_loser", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 245, avatarColor: "#B45309" },
-  { botId: "bot:psyonix_rookie_1", gamertag: "NoBoostNoProb", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 305, avatarColor: "#94A3B8" },
-  { botId: "bot:psyonix_rookie_2", gamertag: "BallChaserPro", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 335, avatarColor: "#94A3B8" },
-  { botId: "bot:psyonix_rookie_3", gamertag: "CrossbarHero", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 365, avatarColor: "#94A3B8" },
+  // Bronze (100–294 MMR | 38–44% consistency)
+  { botId: "bot:psyonix_beg_1", gamertag: "whiff_king", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 170, consistency: 38, role: "All-Rounder", avatarColor: "#B45309" },
+  { botId: "bot:psyonix_beg_2", gamertag: "OpenNetMiss", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 195, consistency: 40, role: "Striker", avatarColor: "#B45309" },
+  { botId: "bot:psyonix_beg_3", gamertag: "kickoff_loser", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 225, consistency: 41, role: "3rd Man Anchor", avatarColor: "#B45309" },
+  { botId: "bot:psyonix_beg_4", gamertag: "PostMagnet", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 255, consistency: 43, role: "Playmaker", avatarColor: "#B45309" },
+  { botId: "bot:noobblack", gamertag: "boost_starved", botEngine: "NoobBlack", kind: "rlbot", matchKeywords: ["noobblack"], baseMmr: 280, consistency: 44, role: "Disruptor", avatarColor: "#B45309" },
 
-  // High Silver / Gold — Psyonix Pro & AllStar
-  { botId: "bot:psyonix_pro_1", gamertag: "MustyFlick99", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 445, avatarColor: "#EAB308" },
-  { botId: "bot:psyonix_pro_2", gamertag: "BackpostOnly", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 490, avatarColor: "#EAB308" },
-  { botId: "bot:psyonix_pro_3", gamertag: "HalfFlipHero", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 530, avatarColor: "#EAB308" },
-  { botId: "bot:psyonix_allstar_1", gamertag: "NordicOctane", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 575, avatarColor: "#EAB308" },
-  { botId: "bot:psyonix_allstar_2", gamertag: "RotateBackpost", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 615, avatarColor: "#EAB308" },
-  { botId: "bot:psyonix_allstar_3", gamertag: "ShadowDefend", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 650, avatarColor: "#EAB308" },
+  // Silver (295–474 MMR | 46–54% consistency)
+  { botId: "bot:psyonix_rookie_1", gamertag: "NoBoostNoProb", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 310, consistency: 46, role: "All-Rounder", avatarColor: "#94A3B8" },
+  { botId: "bot:psyonix_rookie_2", gamertag: "BallChaserPro", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 340, consistency: 48, role: "Striker", avatarColor: "#94A3B8" },
+  { botId: "bot:psyonix_rookie_3", gamertag: "CrossbarHero", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 375, consistency: 50, role: "Playmaker", avatarColor: "#94A3B8" },
+  { botId: "bot:psyonix_rookie_4", gamertag: "RuleOneAlways", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 405, consistency: 52, role: "Disruptor", avatarColor: "#94A3B8" },
+  { botId: "bot:psyonix_rookie_5", gamertag: "WhatASave_xD", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 440, consistency: 53, role: "3rd Man Anchor", avatarColor: "#94A3B8" },
+  { botId: "bot:psyonix_rookie_6", gamertag: "CloseOne99", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 465, consistency: 54, role: "All-Rounder", avatarColor: "#94A3B8" },
 
-  // Platinum — Entry RLBot v5
-  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "TensorBot", kind: "rlbot", matchKeywords: ["tensor"], baseMmr: 720, avatarColor: "#06B6D4" },
-  { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", kind: "rlbot", matchKeywords: ["beast"], baseMmr: 760, avatarColor: "#06B6D4" },
-  { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", kind: "rlbot", matchKeywords: ["kira"], baseMmr: 805, avatarColor: "#06B6D4" },
+  // Gold (475–654 MMR | 56–64% consistency)
+  { botId: "bot:psyonix_pro_1", gamertag: "MustyFlick99", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 490, consistency: 56, role: "Striker", avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_pro_2", gamertag: "BackpostOnly", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 515, consistency: 58, role: "3rd Man Anchor", avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_pro_3", gamertag: "HalfFlipHero", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 540, consistency: 59, role: "Playmaker", avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_pro_4", gamertag: "DemoChaser42", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 565, consistency: 60, role: "Disruptor", avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_allstar_1", gamertag: "NordicOctane", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 590, consistency: 61, role: "All-Rounder", avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_allstar_2", gamertag: "RotateBackpost", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 615, consistency: 62, role: "3rd Man Anchor", avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_allstar_3", gamertag: "ShadowDefend", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 635, consistency: 63, role: "Playmaker", avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_allstar_4", gamertag: "Calculated07", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 650, consistency: 64, role: "Striker", avatarColor: "#EAB308" },
 
-  // Diamond — Solid RLBot v5
-  { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", kind: "rlbot", matchKeywords: ["element"], baseMmr: 885, avatarColor: "#3B82F6" },
-  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Phoenix CS", kind: "rlbot", matchKeywords: ["phoenix"], baseMmr: 955, avatarColor: "#3B82F6" },
-  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "ReliefBot", kind: "rlbot", matchKeywords: ["relief"], baseMmr: 1020, avatarColor: "#3B82F6" },
+  // Platinum (655–834 MMR | 66–73% consistency)
+  { botId: "bot:psyonix_plat_1", gamertag: "OctaneMain_EU", botEngine: "Psyonix AllStar+", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 675, consistency: 66, role: "All-Rounder", avatarColor: "#06B6D4" },
+  { botId: "bot:psyonix_plat_2", gamertag: "PassPlayPlease", botEngine: "Psyonix AllStar+", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 700, consistency: 68, role: "Playmaker", avatarColor: "#06B6D4" },
+  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "TensorBot", kind: "rlbot", matchKeywords: ["tensor"], baseMmr: 725, consistency: 69, role: "Striker", avatarColor: "#06B6D4" },
+  { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", kind: "rlbot", matchKeywords: ["beast"], baseMmr: 760, consistency: 71, role: "Disruptor", avatarColor: "#06B6D4" },
+  { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", kind: "rlbot", matchKeywords: ["kira"], baseMmr: 795, consistency: 72, role: "Striker", avatarColor: "#06B6D4" },
+  { botId: "bot:psyonix_plat_3", gamertag: "3rdManLife", botEngine: "Psyonix AllStar+", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 820, consistency: 73, role: "3rd Man Anchor", avatarColor: "#06B6D4" },
 
-  // Champion — Neural-Network RLBot v5
-  { botId: "bot:kilobyte", gamertag: "champtears", botEngine: "Kilobyte", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1135, avatarColor: "#A855F7" },
-  { botId: "bot:necto", gamertag: "KuxirPinch", botEngine: "Necto", kind: "rlbot", matchKeywords: ["necto"], baseMmr: 1215, avatarColor: "#A855F7" },
-  { botId: "bot:ducky", gamertag: "FlipResetAndy", botEngine: "Ducky", kind: "rlbot", matchKeywords: ["ducky"], baseMmr: 1295, avatarColor: "#A855F7" },
-  { botId: "bot:willo", gamertag: "AirDribbleGod", botEngine: "Willo 24k", kind: "rlbot", matchKeywords: ["willo"], baseMmr: 1365, avatarColor: "#A855F7" },
+  // Diamond (835–1074 MMR | 74–80% consistency — Grounded rotations, NO robotic flip-resets!)
+  { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", kind: "rlbot", matchKeywords: ["element"], baseMmr: 865, consistency: 74, role: "All-Rounder", avatarColor: "#3B82F6" },
+  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Phoenix CS", kind: "rlbot", matchKeywords: ["phoenix"], baseMmr: 910, consistency: 76, role: "Playmaker", avatarColor: "#3B82F6" },
+  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "ReliefBot", kind: "rlbot", matchKeywords: ["relief"], baseMmr: 950, consistency: 77, role: "Striker", avatarColor: "#3B82F6" },
+  { botId: "bot:diamond_anchor", gamertag: "SquishySave", botEngine: "Element Anchor", kind: "rlbot", matchKeywords: ["element_anchor"], baseMmr: 985, consistency: 78, role: "3rd Man Anchor", avatarColor: "#3B82F6" },
+  { botId: "bot:diamond_striker", gamertag: "PinchMaster_SE", botEngine: "Kira Striker", kind: "rlbot", matchKeywords: ["kira_striker"], baseMmr: 1020, consistency: 79, role: "Striker", avatarColor: "#3B82F6" },
+  { botId: "bot:diamond_playmaker", gamertag: "ScandinaviaRL", botEngine: "Phoenix Play", kind: "rlbot", matchKeywords: ["phoenix_play"], baseMmr: 1055, consistency: 80, role: "Playmaker", avatarColor: "#3B82F6" },
 
-  // Grand Champion
-  { botId: "bot:wisp", gamertag: "gc_peaker", botEngine: "Wisp", kind: "rlbot", matchKeywords: ["wisp"], baseMmr: 1475, avatarColor: "#EF4444" },
-  { botId: "bot:nexto", gamertag: "zenlover123", botEngine: "Nexto", kind: "rlbot", matchKeywords: ["nexto"], baseMmr: 1555, avatarColor: "#EF4444" },
-  { botId: "bot:megabyte", gamertag: "FennecDiff", botEngine: "Megabyte", kind: "rlbot", matchKeywords: ["megabyte"], baseMmr: 1625, avatarColor: "#EF4444" },
-  { botId: "bot:rain", gamertag: "CeilingShotz", botEngine: "Rain", kind: "rlbot", matchKeywords: ["rain"], baseMmr: 1695, avatarColor: "#EF4444" },
-  { botId: "bot:chadgpt", gamertag: "OvertimeKing", botEngine: "ChadGPT", kind: "rlbot", matchKeywords: ["chadgpt"], baseMmr: 1765, avatarColor: "#EF4444" },
-  { botId: "bot:dice", gamertag: "ZeroSecondGoal", botEngine: "Dice", kind: "rlbot", matchKeywords: ["dice"], baseMmr: 1815, avatarColor: "#EF4444" },
+  // Champion (1075–1434 MMR | 82–88% consistency)
+  { botId: "bot:kilobyte", gamertag: "champtears", botEngine: "Kilobyte", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1120, consistency: 82, role: "3rd Man Anchor", avatarColor: "#A855F7" },
+  { botId: "bot:necto", gamertag: "KuxirPinch", botEngine: "Necto", kind: "rlbot", matchKeywords: ["necto"], baseMmr: 1190, consistency: 84, role: "All-Rounder", avatarColor: "#A855F7" },
+  { botId: "bot:ducky", gamertag: "FlipResetAndy", botEngine: "Ducky", kind: "rlbot", matchKeywords: ["ducky"], baseMmr: 1255, consistency: 85, role: "Striker", avatarColor: "#A855F7" },
+  { botId: "bot:willo", gamertag: "AirDribbleGod", botEngine: "Willo 24k", kind: "rlbot", matchKeywords: ["willo"], baseMmr: 1315, consistency: 86, role: "Playmaker", avatarColor: "#A855F7" },
+  { botId: "bot:champ_disruptor", gamertag: "TTV_WaveDash", botEngine: "Necto Press", kind: "rlbot", matchKeywords: ["necto_press"], baseMmr: 1365, consistency: 87, role: "Disruptor", avatarColor: "#A855F7" },
+  { botId: "bot:champ_anchor", gamertag: "BreeziBoy", botEngine: "Kilobyte Guard", kind: "rlbot", matchKeywords: ["kilobyte_guard"], baseMmr: 1410, consistency: 88, role: "3rd Man Anchor", avatarColor: "#A855F7" },
 
-  // Supersonic Legend
-  { botId: "bot:chronos", gamertag: "vatira_jr", botEngine: "Chronos", kind: "rlbot", matchKeywords: ["chronos"], baseMmr: 1895, avatarColor: "#F8FAFC" },
-  { botId: "bot:galactus", gamertag: "m0nkey_m00n_fan", botEngine: "Galactus", kind: "rlbot", matchKeywords: ["galactus"], baseMmr: 1955, avatarColor: "#F8FAFC" },
-  { botId: "bot:ripple", gamertag: "ssl_dreamer", botEngine: "Ripple", kind: "rlbot", matchKeywords: ["ripple"], baseMmr: 2020, avatarColor: "#F8FAFC" },
-  { botId: "bot:fury", gamertag: "firstkiller_1s", botEngine: "Fury", kind: "rlbot", matchKeywords: ["fury"], baseMmr: 2085, avatarColor: "#F8FAFC" },
-  { botId: "bot:seer", gamertag: "dralii_flick", botEngine: "Seer", kind: "rlbot", matchKeywords: ["seer"], baseMmr: 2145, avatarColor: "#F8FAFC" },
-  { botId: "bot:lebot", gamertag: "rw9_defense", botEngine: "LeBot", kind: "rlbot", matchKeywords: ["lebot"], baseMmr: 2205, avatarColor: "#F8FAFC" },
+  // Grand Champion (1435–1859 MMR | 89–94% consistency)
+  { botId: "bot:wisp", gamertag: "gc_peaker", botEngine: "Wisp", kind: "rlbot", matchKeywords: ["wisp"], baseMmr: 1475, consistency: 89, role: "Playmaker", avatarColor: "#EF4444" },
+  { botId: "bot:nexto", gamertag: "zenlover123", botEngine: "Nexto", kind: "rlbot", matchKeywords: ["nexto"], baseMmr: 1545, consistency: 90, role: "Mechanical Carry", avatarColor: "#EF4444" },
+  { botId: "bot:megabyte", gamertag: "FennecDiff", botEngine: "Megabyte", kind: "rlbot", matchKeywords: ["megabyte"], baseMmr: 1610, consistency: 91, role: "Striker", avatarColor: "#EF4444" },
+  { botId: "bot:rain", gamertag: "CeilingShotz", botEngine: "Rain", kind: "rlbot", matchKeywords: ["rain"], baseMmr: 1675, consistency: 92, role: "All-Rounder", avatarColor: "#EF4444" },
+  { botId: "bot:chadgpt", gamertag: "OvertimeKing", botEngine: "ChadGPT", kind: "rlbot", matchKeywords: ["chadgpt"], baseMmr: 1740, consistency: 93, role: "Playmaker", avatarColor: "#EF4444" },
+  { botId: "bot:dice", gamertag: "ZeroSecondGoal", botEngine: "Dice", kind: "rlbot", matchKeywords: ["dice"], baseMmr: 1805, consistency: 94, role: "3rd Man Anchor", avatarColor: "#EF4444" },
+  { botId: "bot:gc_striker", gamertag: "vortex_rl", botEngine: "Nexto Rush", kind: "rlbot", matchKeywords: ["nexto_rush"], baseMmr: 1840, consistency: 94, role: "Disruptor", avatarColor: "#EF4444" },
+
+  // Supersonic Legend (1860+ MMR | 95–98% consistency — ONLY #1 Top SSL hits 98%!)
+  { botId: "bot:chronos", gamertag: "vatira_jr", botEngine: "Chronos", kind: "rlbot", matchKeywords: ["chronos"], baseMmr: 1895, consistency: 95, role: "Mechanical Carry", avatarColor: "#F8FAFC" },
+  { botId: "bot:galactus", gamertag: "m0nkey_m00n_fan", botEngine: "Galactus", kind: "rlbot", matchKeywords: ["galactus"], baseMmr: 1950, consistency: 95, role: "All-Rounder", avatarColor: "#F8FAFC" },
+  { botId: "bot:questionmark", gamertag: "nx_kairo", botEngine: "QuestionMark", kind: "rlbot", matchKeywords: ["questionmark", "?"], baseMmr: 2005, consistency: 96, role: "Disruptor", avatarColor: "#F8FAFC" },
+  { botId: "bot:ripple", gamertag: "ssl_dreamer", botEngine: "Ripple", kind: "rlbot", matchKeywords: ["ripple"], baseMmr: 2060, consistency: 96, role: "Playmaker", avatarColor: "#F8FAFC" },
+  { botId: "bot:fury", gamertag: "firstkiller_1s", botEngine: "Fury", kind: "rlbot", matchKeywords: ["fury"], baseMmr: 2115, consistency: 97, role: "Striker", avatarColor: "#F8FAFC" },
+  { botId: "bot:seer", gamertag: "dralii_flick", botEngine: "Seer", kind: "rlbot", matchKeywords: ["seer"], baseMmr: 2165, consistency: 97, role: "Mechanical Carry", avatarColor: "#F8FAFC" },
+  { botId: "bot:lebot", gamertag: "rw9_defense", botEngine: "LeBot", kind: "rlbot", matchKeywords: ["lebot"], baseMmr: 2220, consistency: 98, role: "3rd Man Anchor", avatarColor: "#D9FF3F" },
 ];
 
 /**
@@ -259,22 +330,28 @@ export const PERSISTENT_BOT_ROSTER: PersistentBotPersona[] = [
  * not explicitly listed in PERSISTENT_BOT_ROSTER — guarantees even custom bots keep ONE fixed name forever.
  */
 const FALLBACK_DETERMINISTIC_TAGS = [
-  "SquishySave", "OctaneMain_EU", "Calculated07", "DemoChaser42", "TTV_WaveDash",
-  "BreeziBoy", "vortex_rl", "nx_kairo", "luka_rl09", "s1mple_flick",
-  "rlcs_wannabe", "WhatASave_xD", "CloseOne99", "3rdManLife", "PinchMaster_SE",
-  "ScandinaviaRL", "PassPlayPlease", "PostMagnet", "RuleOneAlways", "Savage_24",
-  "c2_hardstuck", "freestyle_kai", "pogo_reset", "stall_enjoyer", "tornado_spin",
-  "yukeo_drift", "jstn_0sec", "garrettg_fan", "trk511_speed", "daniel_1v1",
-  "beastmode_rl", "atomic_touch", "rise_clutch", "joyo_mechs", "seikoo_prime",
-  "exotiik_eu", "atow_aerial", "oskit_rl", "nass_1s", "m0ti_rl",
-  "zyx_octane", "krypt_fennec", "nova_pinch", "axl_dash", "ryzen_rl",
-  "solaris_2v2", "ember_3s", "frostbite_rl", "velox_gc", "hyper_drift",
-  "pulse_tryhard", "evample_fan", "leth_customs", "appjack_iq", "retals_demo",
-  "arsenal_bump", "scrubkilla_1s", "fairy_peak_og", "kaydop_shot", "turbopolsa_4x",
-  "violentpanda", "al0t_redirect", "rizzo_vibes", "kronovi_og", "lachinio_flip",
-  "gambit_rl", "kux_batmobile", "markydooda", "paschy90", "remkoe_eu",
-  "metsanauris", "mognus_fin", "gimmick_air", "torment_save", "chausette45",
-  "alpha54_eu", "aztral_mechs", "joreuz_1v1", "apparently_me", "chronic_rl",
+  "luka_rl09", "s1mple_flick", "rlcs_wannabe", "Savage_24", "c2_hardstuck",
+  "freestyle_kai", "pogo_reset", "stall_enjoyer", "tornado_spin", "yukeo_drift",
+  "jstn_0sec", "garrettg_fan", "trk511_speed", "daniel_1v1", "beastmode_rl",
+  "atomic_touch", "rise_clutch", "joyo_mechs", "seikoo_prime", "exotiik_eu",
+  "atow_aerial", "oskit_rl", "nass_1s", "m0ti_rl", "zyx_octane", "krypt_fennec",
+  "nova_pinch", "axl_dash", "ryzen_rl", "solaris_2v2", "ember_3s", "frostbite_rl",
+  "velox_gc", "hyper_drift", "pulse_tryhard", "evample_fan", "leth_customs",
+  "appjack_iq", "retals_demo", "arsenal_bump", "scrubkilla_1s", "fairy_peak_og",
+  "kaydop_shot", "turbopolsa_4x", "violentpanda", "al0t_redirect", "rizzo_vibes",
+  "kronovi_og", "lachinio_flip", "gambit_rl", "kux_batmobile", "markydooda",
+  "paschy90", "remkoe_eu", "metsanauris", "mognus_fin", "gimmick_air",
+  "torment_save", "chausette45", "alpha54_eu", "aztral_mechs", "joreuz_1v1",
+  "apparently_me", "chronic_rl",
+];
+
+const FALLBACK_ROLES: BotRole[] = [
+  "Striker",
+  "Playmaker",
+  "3rd Man Anchor",
+  "All-Rounder",
+  "Disruptor",
+  "Mechanical Carry",
 ];
 
 function fnv1aHash(input: string): number {
@@ -295,24 +372,28 @@ function slugifyBotKey(raw: string): string {
 }
 
 /**
- * Resolves ANY local RLBot bot to its ONE permanent botId & permanent Rocket League gamertag.
- * Calling this 1,000 times for the same bot ALWAYS returns the exact same botId and gamertag.
+ * Resolves ANY local RLBot bot to its ONE permanent botId, permanent gamertag, role, and human consistency %.
+ * Calling this 1,000 times for the same bot ALWAYS returns the exact same identity.
  */
 export function resolvePermanentBotIdentity(bot: DiscoveredBot): {
   botId: string;
   gamertag: string;
   botEngine: string;
   baseMmr: number;
+  consistency: number;
+  role: BotRole;
 } {
   const hay = `${bot.name} ${bot.agentId}`.toLowerCase();
   for (const persona of PERSISTENT_BOT_ROSTER) {
-    if (persona.kind !== "rlbot") continue;
+    if (persona.kind !== "rlbot" || persona.matchKeywords.length === 0) continue;
     if (persona.matchKeywords.some((kw) => hay.includes(kw))) {
       return {
         botId: persona.botId,
         gamertag: persona.gamertag,
         botEngine: bot.name || persona.botEngine,
         baseMmr: persona.baseMmr,
+        consistency: persona.consistency,
+        role: persona.role,
       };
     }
   }
@@ -332,14 +413,14 @@ export function resolvePermanentBotIdentity(bot: DiscoveredBot): {
     gamertag,
     botEngine: bot.name,
     baseMmr: tierBase,
+    consistency: getHumanConsistencyForMmr(tierBase),
+    role: FALLBACK_ROLES[hash % FALLBACK_ROLES.length],
   };
 }
 
 /**
- * Selects fair MMR-matched bots with PERMANENT 1-to-1 gamertags and LIVE leaderboard MMRs!
- * - Same bot NEVER gets a different name.
- * - Never puts the same botId twice in the same match.
- * - Uses liveBotMmrs from the global leaderboard so bot MMR gains/losses affect matchmaking.
+ * Selects fair, role-balanced, MMR-matched bots with PERMANENT 1-to-1 gamertags,
+ * LIVE leaderboard MMRs, and STRICT rank ceilings (Diamond NEVER gets SSL flip-reset bots!).
  */
 export function selectMmrMatchedBots(params: {
   targetMmr: number;
@@ -359,24 +440,61 @@ export function selectMmrMatchedBots(params: {
   const getEffectiveMmr = (botId: string, baseMmr: number): number =>
     typeof liveMmrs[botId] === "number" && liveMmrs[botId] >= 100 ? liveMmrs[botId] : baseMmr;
 
-  // Build candidate pool of ALL available distinct bot identities (Psyonix personas + installed local RLBot bots)
+  const findInstalledConfig = (keywords: string[], fallbackSubTier?: DiscoveredBot["subTier"]): DiscoveredBot | null => {
+    for (const kw of keywords) {
+      const hit = cleanBots.find(
+        (b) => b.name.toLowerCase().includes(kw) || b.agentId.toLowerCase().includes(kw)
+      );
+      if (hit) return hit;
+    }
+    if (fallbackSubTier) {
+      const pool = cleanBots.filter((b) => b.subTier === fallbackSubTier);
+      if (pool.length > 0) return pool[0];
+    }
+    return null;
+  };
+
+  // Build full candidate pool of ALL 52+ distinct persistent bots (with real local configPath mapped!)
   const candidates: RealisticBotAssignment[] = [];
   const seenCandidateIds = new Set<string>();
 
   for (const p of PERSISTENT_BOT_ROSTER) {
+    seenCandidateIds.add(p.botId);
+    const effMmr = getEffectiveMmr(p.botId, p.baseMmr);
     if (p.kind === "psyonix") {
-      seenCandidateIds.add(p.botId);
       candidates.push({
         botId: p.botId,
         kind: "psyonix",
         gamertag: p.gamertag,
         botName: p.botEngine,
         psyonixSkill: p.psyonixSkill,
-        estimatedMmr: getEffectiveMmr(p.botId, p.baseMmr),
+        estimatedMmr: effMmr,
+        consistency: p.consistency,
+        role: p.role,
+      });
+      continue;
+    }
+
+    // Map RLBot persona to its exact installed botpack config (or rank-matched Diamond/Champ/GC/SSL bot)
+    const fallbackSub: DiscoveredBot["subTier"] =
+      p.baseMmr >= 1860 ? "ssl" : p.baseMmr >= 1435 ? "gc" : p.baseMmr >= 1075 ? "champ" : "diamond";
+    const baseKeywords = p.matchKeywords.map((k) => k.split("_")[0]);
+    const installed = findInstalledConfig(baseKeywords, fallbackSub);
+    if (installed) {
+      candidates.push({
+        botId: p.botId,
+        kind: "rlbot",
+        gamertag: p.gamertag,
+        botName: p.botEngine,
+        configPath: installed.configPath,
+        estimatedMmr: effMmr,
+        consistency: p.consistency,
+        role: p.role,
       });
     }
   }
 
+  // Also include any extra installed local bots not explicitly in PERSISTENT_BOT_ROSTER
   for (const bot of cleanBots) {
     const id = resolvePermanentBotIdentity(bot);
     if (seenCandidateIds.has(id.botId)) continue;
@@ -388,34 +506,57 @@ export function selectMmrMatchedBots(params: {
       botName: id.botEngine,
       configPath: bot.configPath,
       estimatedMmr: getEffectiveMmr(id.botId, id.baseMmr),
+      consistency: id.consistency,
+      role: id.role,
     });
   }
 
-  // Strictly respect skill brackets so Bronze-Gold face Psyonix Beginner..AllStar,
-  // and Platinum-SSL prefer installed local RLBot bots when available.
+  // STRICT RANK CEILING & BAND ENFORCEMENT:
+  // Bronze-Gold (< 655): Psyonix only (never spawn GC/SSL neural bots!)
+  // Diamond (835-1074): max baseMmr <= 1120 (NEVER spawn Nexto/Ripple/Chronos/Seer flip-reset bots!)
   const targetMmr = params.targetMmr;
+  const maxAllowedMmr =
+    targetMmr < 655 ? 660 : targetMmr < 835 ? 880 : targetMmr < 1075 ? 1120 : targetMmr < 1435 ? 1480 : 2500;
   const preferPsyonix = targetMmr < 655;
-  const hasRlbotCandidates = candidates.some((c) => c.kind === "rlbot");
+  const hasRlbotInBand = candidates.some((c) => c.kind === "rlbot" && c.estimatedMmr <= maxAllowedMmr);
 
   const eligible = candidates
     .filter((c) => !usedBotIds.has(c.botId.toLowerCase()) && !usedTags.has(c.gamertag.toLowerCase()))
+    .filter((c) => c.estimatedMmr <= maxAllowedMmr)
     .filter((c) => {
       if (preferPsyonix) return c.kind === "psyonix";
-      if (targetMmr >= 835 && hasRlbotCandidates) return c.kind === "rlbot";
+      if (targetMmr >= 835 && hasRlbotInBand) return c.kind === "rlbot";
       return true;
     });
 
-  const pool = eligible.length >= params.count ? eligible : candidates.filter((c) => !usedBotIds.has(c.botId.toLowerCase()));
+  const pool =
+    eligible.length >= params.count
+      ? eligible
+      : candidates.filter((c) => !usedBotIds.has(c.botId.toLowerCase()) && c.estimatedMmr <= maxAllowedMmr + 200);
 
-  // Rank candidates by proximity to targetMmr with gentle ±35 MMR variety so matchmaking feels natural
+  // Pick closest MMR bots with role diversity bonus (prefer mixing Striker + Playmaker + 3rd Man Anchor in 2v2/3v3!)
   const scored = pool
     .map((c) => ({
       bot: c,
-      dist: Math.abs(c.estimatedMmr - targetMmr) + Math.random() * 45,
+      dist: Math.abs(c.estimatedMmr - targetMmr) + Math.random() * 55,
     }))
     .sort((a, b) => a.dist - b.dist);
 
   const out: RealisticBotAssignment[] = [];
+  const usedRoles = new Set<BotRole>();
+
+  // Pass 1: Prefer distinct tactical roles for authentic team structure
+  for (const item of scored) {
+    if (out.length >= params.count) break;
+    if (usedBotIds.has(item.bot.botId.toLowerCase())) continue;
+    if (usedRoles.has(item.bot.role) && scored.length > params.count * 2) continue;
+    usedBotIds.add(item.bot.botId.toLowerCase());
+    usedTags.add(item.bot.gamertag.toLowerCase());
+    usedRoles.add(item.bot.role);
+    out.push(item.bot);
+  }
+
+  // Pass 2: Fill any remaining slots from closest MMR candidates
   for (const item of scored) {
     if (out.length >= params.count) break;
     if (usedBotIds.has(item.bot.botId.toLowerCase())) continue;
@@ -424,7 +565,7 @@ export function selectMmrMatchedBots(params: {
     out.push(item.bot);
   }
 
-  // Fallback if user has fewer distinct bots than slots requested (rare): pull from remaining Psyonix personas
+  // Emergency fallback
   if (out.length < params.count) {
     for (const c of candidates) {
       if (out.length >= params.count) break;

@@ -186,6 +186,111 @@ export function encodeDisconnectSignal(): Buffer {
   return wrapInterfacePacket(b, InterfaceMessageTag.DisconnectSignal, msg);
 }
 
+/**
+ * CRITICAL FOR RLBot v5 (`corepacket.fbs`):
+ * `GamePacket` frames are ONLY streamed by `RLBotServer.exe` AFTER the client sends `InitComplete` (tag = 12).
+ */
+export function encodeInitComplete(): Buffer {
+  const b = new flatbuffers.Builder(64);
+  b.startObject(0);
+  const msg = b.endObject();
+  return wrapInterfacePacket(b, InterfaceMessageTag.InitComplete, msg);
+}
+
+export interface BotCarNudge {
+  carIndex: number;
+  boostAmount?: number;
+  velX?: number;
+  velY?: number;
+  velZ?: number;
+}
+
+/**
+ * Bit-exact `DesiredGameState` (`car_states`) encoder verified against `gamestatemanip.fbs`.
+ * Used exclusively by `BotHumanizer` to apply subtle human-like consistency imperfections to AI bot cars
+ * (NEVER touches human players — empty `DesiredCarState` leaves any car 100% untouched).
+ */
+export function encodeDesiredBotConsistencyNudge(totalCars: number, nudges: BotCarNudge[]): Buffer {
+  const count = Math.max(0, Math.min(16, totalCars));
+  const nudgeMap = new Map<number, BotCarNudge>();
+  for (const n of nudges) nudgeMap.set(n.carIndex, n);
+
+  const b = new flatbuffers.Builder(512);
+  const carOffsets: number[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const nudge = nudgeMap.get(i);
+    if (!nudge) {
+      b.startObject(2);
+      carOffsets.push(b.endObject());
+      continue;
+    }
+
+    let physOff = 0;
+    if (
+      typeof nudge.velX === "number" ||
+      typeof nudge.velY === "number" ||
+      typeof nudge.velZ === "number"
+    ) {
+      // Vector3Partial { x: Float (0), y: Float (1), z: Float (2) }
+      b.startObject(3);
+      if (typeof nudge.velX === "number") {
+        b.prep(4, 4);
+        b.writeFloat32(nudge.velX);
+        b.addFieldStruct(0, b.offset(), 0);
+      }
+      if (typeof nudge.velY === "number") {
+        b.prep(4, 4);
+        b.writeFloat32(nudge.velY);
+        b.addFieldStruct(1, b.offset(), 0);
+      }
+      if (typeof nudge.velZ === "number") {
+        b.prep(4, 4);
+        b.writeFloat32(nudge.velZ);
+        b.addFieldStruct(2, b.offset(), 0);
+      }
+      const velPartial = b.endObject();
+
+      // DesiredPhysics { location(0), rotation(1), velocity(2), angular_velocity(3) }
+      b.startObject(4);
+      b.addFieldOffset(2, velPartial, 0);
+      physOff = b.endObject();
+    }
+
+    // DesiredCarState { physics(0), boost_amount(1: Float struct) }
+    b.startObject(2);
+    if (physOff) {
+      b.addFieldOffset(0, physOff, 0);
+    }
+    if (typeof nudge.boostAmount === "number") {
+      const clampedBoost = Math.max(0, Math.min(100, nudge.boostAmount));
+      b.prep(4, 4);
+      b.writeFloat32(clampedBoost);
+      b.addFieldStruct(1, b.offset(), 0);
+    }
+    carOffsets.push(b.endObject());
+  }
+
+  b.startVector(4, 0, 4);
+  const ballVec = b.endVector();
+
+  b.startVector(4, carOffsets.length, 4);
+  for (let i = carOffsets.length - 1; i >= 0; i--) {
+    b.addOffset(carOffsets[i]);
+  }
+  const carVec = b.endVector();
+
+  b.startVector(4, 0, 4);
+  const cmdVec = b.endVector();
+
+  b.startObject(4);
+  b.addFieldOffset(0, ballVec, 0);
+  b.addFieldOffset(1, carVec, 0);
+  b.addFieldOffset(3, cmdVec, 0);
+  const msg = b.endObject();
+  return wrapInterfacePacket(b, InterfaceMessageTag.DesiredGameState, msg);
+}
+
 export function encodePingRequest(cookie: bigint): Buffer {
   const b = new flatbuffers.Builder(64);
   b.startObject(1);
@@ -217,7 +322,7 @@ export function buildLanHostCommand(
   const safePassword = password.replace(/[^a-zA-Z0-9]/g, "");
   const tags = ["BotsNone", "PlayerCount8", ...extraMutators.filter(Boolean)].join(",");
   const pwPart = safePassword ? `?Password=${safePassword}` : "";
-  return `open ${safeMap}?Playtest?game=TAGame.GameInfo_Soccar_TA?GameTags=${tags}?NumPublicConnections=10?NumOpenPublicConnections=10?Lan?Listen${pwPart}`;
+  return `open ${safeMap}?Playtest?game=TAGame.GameInfo_Soccar_TA?GameTags=${tags}?NumPublicConnections=10?NumOpenPublicConnections=10?Port=7777?Lan?Listen${pwPart}`;
 }
 
 export function buildLanJoinCommand(hostIp: string, port = 7777, password = ""): string {

@@ -6,11 +6,16 @@ import * as flatbuffers from "flatbuffers";
 import {
   CoreMessageTag,
   encodeConnectionSettings,
+  encodeDesiredBotConsistencyNudge,
   encodeDisconnectSignal,
+  encodeInitComplete,
+  type BotCarNudge,
 } from "./rlbotClient.ts";
 import {
   calculateMmrDelta,
+  getHumanConsistencyForMmr,
   getRankFromMmr,
+  type BotRole,
   type PlaylistId,
   type RankTierFamily,
 } from "../../src/lib/mmrEngine.ts";
@@ -65,6 +70,8 @@ export interface BotParticipantSpec {
   botEngine: string;
   team: 0 | 1;
   mmrBefore: number;
+  consistency?: number;
+  role?: BotRole;
 }
 
 export interface BotMmrUpdate {
@@ -77,6 +84,16 @@ export interface BotMmrUpdate {
   mmrBefore: number;
   mmrAfter: number;
   mmrDelta: number;
+  consistency?: number;
+  role?: BotRole;
+  goals?: number;
+  assists?: number;
+  saves?: number;
+  shots?: number;
+  score?: number;
+  arena?: string;
+  matchScore?: string;
+  opponentLabel?: string;
 }
 
 export interface MercyWarningEvent {
@@ -614,16 +631,16 @@ export function evaluateMatchEndCondition(params: {
 } {
   const diff = Math.abs(params.blueScore - params.orangeScore);
 
-  if (diff >= MERCY_CLOSE_DIFF && params.samples >= 10) {
+  if (diff >= MERCY_CLOSE_DIFF && params.samples >= 6) {
     return { action: "end_mercy", diff };
   }
 
   // Strictly require a winner (never end on a tie; wait through overtime!)
-  if (params.matchPhase === 7 && params.blueScore !== params.orangeScore && params.samples >= 15) {
+  if (params.matchPhase === 7 && params.blueScore !== params.orangeScore && params.samples >= 8) {
     return { action: params.isOvertime ? "end_overtime" : "end_normal", diff };
   }
 
-  if (diff === MERCY_WARNING_DIFF && params.samples >= 10) {
+  if (diff === MERCY_WARNING_DIFF && params.samples >= 6) {
     return { action: "warn_mercy", diff };
   }
 
@@ -684,21 +701,40 @@ export function computeBotMmrUpdates(params: {
       mmrBefore: bot.mmrBefore,
       mmrAfter: res.newMmr,
       mmrDelta: res.delta,
+      consistency: bot.consistency ?? getHumanConsistencyForMmr(bot.mmrBefore),
+      role: bot.role ?? "All-Rounder",
     };
   });
 }
 
+function readCoreMessageTag(flatbufBytes: Uint8Array): number | null {
+  try {
+    const bb = new flatbuffers.ByteBuffer(flatbufBytes);
+    const rootPos = bb.readInt32(bb.position()) + bb.position();
+    const msgTypeOff = readTableFieldOffset(bb, rootPos, 0);
+    if (!msgTypeOff) return null;
+    return bb.readUint8(rootPos + msgTypeOff);
+  } catch {
+    return null;
+  }
+}
+
 /**
- * Passive, read-only RLBot v5 TCP GamePacket observer.
- * Collects 100% real live physics & scoreboard telemetry while the user plays Rocket League,
- * enforces the 20-goal warning & 21-goal mercy rule, waits cleanly through Overtime for a single winner,
+ * Passive RLBot v5 TCP GamePacket observer + Human-Like Bot Consistency Modulator.
+ * Sends `ConnectionSettings` + `InitComplete` (required by RLBot v5 before streaming GamePacket!),
+ * auto-reconnects across LAN transitions, tracks 100% real Goals/Assists/Saves/Shots,
+ * enforces the 20-goal warning & 21-goal mercy rule, waits through Overtime for a winner,
  * and triggers exact post-match Human + Bot MMR & Weak-Point Coach reporting.
  */
 export class LiveMatchTelemetryObserver {
   private sock: net.Socket | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
   private rxBuf: Buffer = Buffer.alloc(0);
   private active = false;
+  private connected = false;
   private finished = false;
+  private packetsReceived = 0;
+  private lastHumanizerTs = 0;
   private meta: TelemetrySessionMeta | null = null;
   private onMatchCompleted?: (summary: MatchTelemetrySummary, career: CareerProfile) => void;
   private onMercyWarning?: (event: MercyWarningEvent) => void;
@@ -735,6 +771,10 @@ export class LiveMatchTelemetryObserver {
     demos: 0,
     ownGoals: 0,
   };
+  private peakBotScoreboards = new Map<
+    string,
+    { score: number; goals: number; assists: number; saves: number; shots: number }
+  >();
   private mercyWarningActive = false;
   private otGoldenGoalTimer: ReturnType<typeof setTimeout> | null = null;
   private latestPacket: DecodedGamePacket | null = null;
@@ -755,35 +795,82 @@ export class LiveMatchTelemetryObserver {
     this.active = true;
     this.finished = false;
     this.resetAccumulators();
+    this.connectSocket();
+  }
 
+  private connectSocket() {
+    if (!this.active || this.finished) return;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.sock) {
+      try {
+        this.sock.destroy();
+      } catch {}
+      this.sock = null;
+    }
+
+    this.rxBuf = Buffer.alloc(0);
     const sock = net.createConnection({ host: "127.0.0.1", port: 23234 });
     this.sock = sock;
 
     sock.once("connect", () => {
-      // Passive read-only observer (agentId = "", closeBetweenMatches = false)
+      if (this.sock !== sock || !this.active || this.finished) return;
+      this.connected = true;
+      // CRITICAL RLBot v5 handshake: ConnectionSettings + InitComplete so RLBotServer streams GamePacket!
       sock.write(encodeConnectionSettings("", false, false, false));
+      sock.write(encodeInitComplete());
     });
 
     sock.on("data", (chunk) => {
-      if (!this.active || this.finished) return;
+      if (this.sock !== sock || !this.active || this.finished) return;
       this.rxBuf = Buffer.concat([this.rxBuf, chunk]);
       while (this.rxBuf.length >= 2) {
         const len = this.rxBuf.readUInt16BE(0);
         if (this.rxBuf.length < 2 + len) break;
         const payload = this.rxBuf.subarray(2, 2 + len);
         this.rxBuf = this.rxBuf.subarray(2 + len);
-        const gp = decodeCoreGamePacket(payload);
-        if (gp) this.ingestPacket(gp);
+        const tag = readCoreMessageTag(payload);
+        if (tag === CoreMessageTag.FieldInfo) {
+          // Re-confirm InitComplete after every arena load / LAN transition so GamePackets stream immediately
+          try {
+            sock.write(encodeInitComplete());
+          } catch {}
+          continue;
+        }
+        if (tag === CoreMessageTag.GamePacket) {
+          const gp = decodeCoreGamePacket(payload);
+          if (gp) {
+            this.packetsReceived += 1;
+            this.ingestPacket(gp);
+          }
+        }
       }
     });
 
-    sock.on("error", () => {
-      // RLBotServer may have closed; ignore quietly
-    });
+    const scheduleReconnect = () => {
+      if (this.sock === sock) {
+        this.connected = false;
+        this.sock = null;
+      }
+      if (this.active && !this.finished && !this.reconnectTimer) {
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          this.connectSocket();
+        }, 1500);
+      }
+    };
+
+    sock.on("error", scheduleReconnect);
+    sock.on("close", scheduleReconnect);
   }
 
   private resetAccumulators() {
     this.rxBuf = Buffer.alloc(0);
+    this.connected = false;
+    this.packetsReceived = 0;
+    this.lastHumanizerTs = 0;
     this.lastSampleTs = 0;
     this.samples = 0;
     this.boostSum = 0;
@@ -805,12 +892,74 @@ export class LiveMatchTelemetryObserver {
     this.kickoffGoalsConceded = 0;
     this.lastHumanState = null;
     this.peakHumanScoreboard = { score: 0, goals: 0, assists: 0, saves: 0, shots: 0, demos: 0, ownGoals: 0 };
+    this.peakBotScoreboards.clear();
     this.mercyWarningActive = false;
     if (this.otGoldenGoalTimer) {
       clearTimeout(this.otGoldenGoalTimer);
       this.otGoldenGoalTimer = null;
     }
     this.latestPacket = null;
+  }
+
+  /**
+   * Subtle human-like bot consistency modulator (ONLY touches bot cars, NEVER human cars).
+   * - Bronze..Diamond (<=80% consistency): prevents robotic SSL high-altitude flip-reset/air-dribble chains
+   *   and introduces realistic human-like boost/speed variance.
+   * - Champ..GC (82..94%): gentle realistic imperfection rate.
+   * - Top SSL (97..98%): virtually untouched (98% pure RLCS pace).
+   */
+  private applyHumanConsistencyModulation(gp: DecodedGamePacket) {
+    if (!this.sock || !this.connected || gp.matchPhase !== 3) return;
+    if (gp.secondsElapsed - this.lastKickoffSec < 2.2) return; // Never disturb kickoffs
+    if (gp.secondsElapsed - this.lastHumanizerTs < 0.55) return; // ~1.8Hz lightweight check
+    this.lastHumanizerTs = gp.secondsElapsed;
+
+    const participants = this.meta?.botParticipants || [];
+    if (participants.length === 0 || gp.players.length === 0) return;
+
+    const byName = new Map<string, BotParticipantSpec>();
+    for (const bp of participants) {
+      byName.set(bp.gamertag.toLowerCase(), bp);
+    }
+
+    const nudges: BotCarNudge[] = [];
+    gp.players.forEach((p, carIndex) => {
+      if (!p.isBot) return; // STRICT: NEVER touch human players!
+      const spec = byName.get(p.name.toLowerCase());
+      const consistency = spec?.consistency ?? getHumanConsistencyForMmr(this.meta?.opponentAvgMmr ?? 600);
+      if (consistency >= 97) return; // Top SSL: 98% pure consistency
+
+      const imperfection = Math.max(0.02, (100 - consistency) / 100);
+
+      // Rank Ceiling Gate for Bronze..Diamond (<=80% consistency):
+      // Prevent robotic high-altitude flip-reset / air-dribble chains in Diamond or lower lobbies
+      if (consistency <= 80 && p.locZ > 540 && p.speed > 1250) {
+        nudges.push({
+          carIndex,
+          boostAmount: Math.max(0, p.boost - 16),
+          velZ: -120,
+        });
+        return;
+      }
+
+      // Stochastic human-like micro-imperfection window (small boost management slip or slight hesitation)
+      const triggerChance = imperfection * 0.14;
+      if (Math.random() < triggerChance && p.boost >= 18) {
+        const boostDrop = 6 + Math.round(imperfection * 18);
+        nudges.push({
+          carIndex,
+          boostAmount: Math.max(0, p.boost - boostDrop),
+        });
+      }
+    });
+
+    if (nudges.length > 0) {
+      try {
+        this.sock.write(encodeDesiredBotConsistencyNudge(gp.players.length, nudges));
+      } catch {
+        // ignore write failure
+      }
+    }
   }
 
   private ingestPacket(gp: DecodedGamePacket) {
@@ -821,6 +970,23 @@ export class LiveMatchTelemetryObserver {
     if (gp.matchPhase === 2) {
       this.lastKickoffSec = gp.secondsElapsed;
     }
+
+    // Track per-bot peak scoreboards so every bot's real Goals/Assists/Saves/Shots sync to the Tracker!
+    for (const p of gp.players) {
+      if (!p.isBot || !p.name) continue;
+      const key = p.name.toLowerCase();
+      const prev = this.peakBotScoreboards.get(key) || { score: 0, goals: 0, assists: 0, saves: 0, shots: 0 };
+      this.peakBotScoreboards.set(key, {
+        score: Math.max(prev.score, p.score),
+        goals: Math.max(prev.goals, p.goals),
+        assists: Math.max(prev.assists, p.assists),
+        saves: Math.max(prev.saves, p.saves),
+        shots: Math.max(prev.shots, p.shots),
+      });
+    }
+
+    // Apply subtle rank-accurate human consistency modulation to AI bot cars only
+    this.applyHumanConsistencyModulation(gp);
 
     if (human) {
       // Preserve peak seen scoreboard stats so Rocket League's final post-match tick never zeroes Saves/Shots!
@@ -939,7 +1105,7 @@ export class LiveMatchTelemetryObserver {
     if (
       gp.isOvertime &&
       gp.blueScore !== gp.orangeScore &&
-      this.samples >= 15 &&
+      this.samples >= 8 &&
       !this.finished &&
       !this.otGoldenGoalTimer
     ) {
@@ -986,7 +1152,7 @@ export class LiveMatchTelemetryObserver {
       isOvertime: gp.isOvertime || endReason === "overtime",
     });
 
-    const botMmrUpdates = computeBotMmrUpdates({
+    const rawBotUpdates = computeBotMmrUpdates({
       botParticipants: this.meta.botParticipants || [],
       blueScore: gp.blueScore,
       orangeScore: gp.orangeScore,
@@ -994,6 +1160,22 @@ export class LiveMatchTelemetryObserver {
       humanMmr: mmrBefore,
       playlist: this.meta.playlist,
       isOvertime: gp.isOvertime || endReason === "overtime",
+    });
+
+    const botMmrUpdates: BotMmrUpdate[] = rawBotUpdates.map((b) => {
+      const stats = this.peakBotScoreboards.get(b.gamertag.toLowerCase());
+      const oppScoreStr = b.team === 0 ? `${gp.blueScore}-${gp.orangeScore}` : `${gp.orangeScore}-${gp.blueScore}`;
+      return {
+        ...b,
+        goals: stats?.goals ?? 0,
+        assists: stats?.assists ?? 0,
+        saves: stats?.saves ?? 0,
+        shots: stats?.shots ?? 0,
+        score: stats?.score ?? 0,
+        arena: this.meta?.arena || "Stadium_P",
+        matchScore: oppScoreStr,
+        opponentLabel: b.team === humanTeam ? this.meta?.opponents?.[0] || "Opponents" : human?.name || "Player",
+      };
     });
 
     const n = Math.max(1, this.samples);
@@ -1086,8 +1268,25 @@ export class LiveMatchTelemetryObserver {
     return this.latestPacket;
   }
 
+  getDiagnostics() {
+    return {
+      active: this.active,
+      connected: this.connected,
+      packetsReceived: this.packetsReceived,
+      samples: this.samples,
+      matchPhase: this.latestPacket?.matchPhase ?? 0,
+      blueScore: this.latestPacket?.blueScore ?? 0,
+      orangeScore: this.latestPacket?.orangeScore ?? 0,
+    };
+  }
+
   stop() {
     this.active = false;
+    this.connected = false;
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
     if (this.otGoldenGoalTimer) {
       clearTimeout(this.otGoldenGoalTimer);
       this.otGoldenGoalTimer = null;

@@ -98,6 +98,7 @@ export function PlayHubView() {
     inOfflineMatch,
     startMatchQueue,
     cancelMatchQueue,
+    joinLeaderActiveMatch,
     stopOfflineMatch,
     calibrateSkillMmr,
     setFriendsDrawerOpen,
@@ -436,6 +437,38 @@ export function PlayHubView() {
                 >
                   <X className="w-4 h-4" />
                   <span>END MATCH &amp; RETURN</span>
+                </button>
+              ) : !isLeader && squad?.status === "launching" ? (
+                <div className="relative w-full h-12 rounded bg-[#151821] border border-[#D9FF3F]/50 overflow-hidden select-none">
+                  <div
+                    className="absolute inset-y-0 left-0 bg-[#D9FF3F] transition-[width] duration-300 ease-out"
+                    style={{ width: `${Math.max(12, squad.matchLoad?.overallPercent ?? 18)}%` }}
+                  />
+                  <div className="relative z-10 h-full flex items-center justify-between px-4 font-fc text-xs tracking-wide">
+                    <span
+                      className={
+                        (squad.matchLoad?.overallPercent ?? 18) > 48 ? "text-[#090A0D]" : "text-white"
+                      }
+                    >
+                      LEADER STARTING PRIVATE SERVER...
+                    </span>
+                    <span
+                      className={`font-mono-num font-bold ${
+                        (squad.matchLoad?.overallPercent ?? 18) > 78 ? "text-[#090A0D]" : "text-[#D9FF3F]"
+                      }`}
+                    >
+                      {squad.matchLoad?.overallPercent ?? 18}%
+                    </span>
+                  </div>
+                </div>
+              ) : !isLeader && squad?.status === "in_match" && squad?.activeMatch ? (
+                <button
+                  type="button"
+                  onClick={() => joinLeaderActiveMatch(squad.activeMatch!)}
+                  className="w-full h-12 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
+                >
+                  <Play className="w-4 h-4 fill-current" />
+                  <span>JOIN PARTY LEADER&apos;S MATCH</span>
                 </button>
               ) : (
                 <button

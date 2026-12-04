@@ -1,8 +1,15 @@
 import { useMemo, useState } from "react";
-import { Bot, Crown, Trophy, User } from "lucide-react";
+import { motion } from "motion/react";
+import { Bot, Crown, Radar, Search, Trophy, User } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
-import { getRankFromMmr } from "../lib/mmrEngine";
+import {
+  computeCompetitorRating,
+  getHumanConsistencyForMmr,
+  getRankFromMmr,
+} from "../lib/mmrEngine";
 import { RankEmblem } from "../components/RankEmblem";
+import { CompetitorTrackerModal } from "../components/CompetitorTrackerModal";
+import type { LeaderboardEntry } from "../types/hub";
 
 type BoardSort = "peak" | "1v1" | "2v2" | "3v3" | "tournaments";
 type BoardFilter = "all" | "players" | "bots";
@@ -11,6 +18,8 @@ export function LeaderboardView() {
   const { leaderboard, profile } = useHubStore();
   const [sortBy, setSortBy] = useState<BoardSort>("peak");
   const [filterBy, setFilterBy] = useState<BoardFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [selectedEntry, setSelectedEntry] = useState<LeaderboardEntry | null>(null);
 
   const counts = useMemo(() => {
     const players = leaderboard.filter((e) => !e.isBot).length;
@@ -19,10 +28,17 @@ export function LeaderboardView() {
   }, [leaderboard]);
 
   const sorted = useMemo(() => {
+    const q = searchQuery.trim().toLowerCase();
     const filtered = leaderboard.filter((e) => {
-      if (filterBy === "players") return !e.isBot;
-      if (filterBy === "bots") return e.isBot;
-      return true;
+      if (filterBy === "players" && e.isBot) return false;
+      if (filterBy === "bots" && !e.isBot) return false;
+      if (!q) return true;
+      return (
+        e.displayName.toLowerCase().includes(q) ||
+        (e.botEngine || "").toLowerCase().includes(q) ||
+        (e.role || "").toLowerCase().includes(q) ||
+        getRankFromMmr(e.peakMmr).tierName.toLowerCase().includes(q)
+      );
     });
     const copy = [...filtered];
     copy.sort((a, b) => {
@@ -33,9 +49,9 @@ export function LeaderboardView() {
       return b.peakMmr - a.peakMmr || b.wins - a.wins;
     });
     return copy;
-  }, [leaderboard, sortBy, filterBy]);
+  }, [leaderboard, sortBy, filterBy, searchQuery]);
 
-  const getSortMmr = (e: (typeof sorted)[number]) =>
+  const getSortMmr = (e: LeaderboardEntry) =>
     sortBy === "1v1" ? e.mmr1v1 : sortBy === "2v2" ? e.mmr2v2 : sortBy === "3v3" ? e.mmr3v3 : e.peakMmr;
 
   return (
@@ -43,12 +59,24 @@ export function LeaderboardView() {
       <div className="px-8 py-5 border-b border-[#1E222E] bg-[#0B0C10] flex items-center justify-between gap-4 flex-wrap shrink-0">
         <div>
           <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#7D8599]">
-            LIVE GLOBAL STANDINGS · PLAYERS &amp; PERSISTENT BOTS
+            LIVE GLOBAL STANDINGS · CLICK ANY PLAYER OR BOT FOR PRO STAT CARD &amp; TRACKER
           </div>
-          <h1 className="font-fc text-3xl text-white tracking-[-0.03em]">LEADERBOARD</h1>
+          <h1 className="font-fc text-3xl text-white tracking-[-0.03em]">LEADERBOARD &amp; TRACKER</h1>
         </div>
 
         <div className="flex items-center gap-3 flex-wrap">
+          {/* Quick Tracker Search */}
+          <div className="relative">
+            <Search className="w-3.5 h-3.5 text-[#6D7588] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search player, bot, role, rank..."
+              className="h-9 pl-8 pr-3 w-56 rounded bg-[#12151D] border border-[#222736] focus:border-[#D9FF3F]/70 focus:outline-none text-xs text-white placeholder:text-[#636C80]"
+            />
+          </div>
+
           {/* Real Players vs Bots Filter */}
           <div className="inline-flex p-1 rounded bg-[#12151D] border border-[#222736]">
             {(
@@ -102,8 +130,8 @@ export function LeaderboardView() {
       </div>
 
       <div className="flex-1 min-h-0 overflow-y-auto px-8 py-6">
-        <div className="max-w-5xl mx-auto space-y-5">
-          {/* Top 3 Podium Cards */}
+        <div className="max-w-6xl mx-auto space-y-5">
+          {/* Animated Top 3 Podium Pro Cards */}
           {sorted.length > 0 && (
             <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
               {sorted.slice(0, 3).map((entry, idx) => {
@@ -111,15 +139,29 @@ export function LeaderboardView() {
                 const rank = getRankFromMmr(mmr);
                 const isFirst = idx === 0;
                 const isMe = entry.userId === profile?.userId;
+                const consistency = entry.consistency ?? getHumanConsistencyForMmr(mmr);
+                const rating = computeCompetitorRating({
+                  wins: entry.wins,
+                  losses: entry.losses,
+                  consistency,
+                  mmr,
+                });
                 return (
-                  <div
+                  <motion.button
                     key={entry.userId}
-                    className={`p-5 rounded-lg border flex items-center justify-between gap-3 ${
+                    type="button"
+                    onClick={() => setSelectedEntry(entry)}
+                    initial={{ opacity: 0, y: 14 }}
+                    animate={{ opacity: 1, y: 0 }}
+                    transition={{ delay: idx * 0.06, type: "spring", stiffness: 320, damping: 26 }}
+                    whileHover={{ y: -3, scale: 1.012 }}
+                    whileTap={{ scale: 0.99 }}
+                    className={`group text-left p-5 rounded-xl border flex items-center justify-between gap-3 transition-colors relative overflow-hidden ${
                       isFirst
-                        ? "bg-[#151A13] border-[#D9FF3F]/70"
+                        ? "bg-[linear-gradient(145deg,#181F15_0%,#0F131A_100%)] border-[#D9FF3F]/75 shadow-[0_12px_36px_rgba(217,255,63,0.12)]"
                         : !entry.isBot
-                          ? "bg-[#0F1818] border-emerald-500/40"
-                          : "bg-[#10131C] border-[#222736]"
+                          ? "bg-[linear-gradient(145deg,#0F1C1A_0%,#0E121B_100%)] border-emerald-500/45"
+                          : "bg-[linear-gradient(145deg,#121623_0%,#0C0F17_100%)] border-[#22293B] hover:border-[#3A4664]"
                     }`}
                   >
                     <div className="min-w-0">
@@ -132,11 +174,11 @@ export function LeaderboardView() {
                           #{idx + 1}
                         </span>
                         {isFirst && <Crown className="w-4 h-4 text-[#D9FF3F]" />}
-                        <span className="font-fc text-lg text-white truncate">
+                        <span className="font-fc italic text-lg text-white truncate">
                           {entry.displayName}
                         </span>
                       </div>
-                      <div className="flex items-center gap-1.5 mt-1">
+                      <div className="flex items-center gap-1.5 mt-1.5 flex-wrap">
                         {entry.isBot ? (
                           <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-[#1B2030] border border-[#2A3248] text-[9px] font-fc tracking-wider text-[#9AA3B5]">
                             <Bot className="w-2.5 h-2.5" />
@@ -148,49 +190,50 @@ export function LeaderboardView() {
                             <span>{isMe ? "YOU · REAL PLAYER" : "REAL PLAYER"}</span>
                           </span>
                         )}
+                        <span className="text-[9px] font-mono-num px-1.5 py-0.5 rounded bg-white/6 text-[#C4CBD9]">
+                          {consistency}% CONS · {rating.toFixed(2)} RTG
+                        </span>
                       </div>
-                      <div className="font-mono-num text-xs text-[#9AA3B5] mt-1.5">
+                      <div className="font-mono-num text-xs text-[#9AA3B5] mt-2">
                         {mmr} MMR · {rank.tierName} {rank.divisionRoman}
                       </div>
                       <div className="text-[11px] font-mono-num text-[#6D7588] mt-1 flex items-center gap-3">
                         <span>
                           {entry.wins}W – {entry.losses}L
                         </span>
-                        {entry.tournamentWins > 0 && (
-                          <span className="text-[#D9FF3F] flex items-center gap-1">
-                            <Trophy className="w-3 h-3" />
-                            <span>{entry.tournamentWins}</span>
-                          </span>
-                        )}
+                        <span className="text-[#D9FF3F] opacity-80 group-hover:opacity-100 flex items-center gap-1">
+                          <Radar className="w-3 h-3" />
+                          <span>OPEN CARD</span>
+                        </span>
                       </div>
                     </div>
                     <RankEmblem rank={rank} size="md" />
-                  </div>
+                  </motion.button>
                 );
               })}
             </div>
           )}
 
           {/* Full Standings Table */}
-          <div className="rounded-lg border border-[#1E222E] bg-[#0E1015] overflow-hidden">
+          <div className="rounded-xl border border-[#1E222E] bg-[#0E1015] overflow-hidden">
             <table className="w-full text-left border-collapse">
               <thead>
                 <tr className="border-b border-[#1E222E] text-[10px] font-semibold uppercase tracking-[0.15em] text-[#6D7588] bg-[#0B0C10]">
-                  <th className="py-3 px-4 w-16">Rank</th>
+                  <th className="py-3 px-4 w-14">Rank</th>
                   <th className="py-3 px-4">Competitor</th>
-                  <th className="py-3 px-4">Type</th>
+                  <th className="py-3 px-4">Type &amp; Role</th>
                   <th className="py-3 px-4">Tier</th>
+                  <th className="py-3 px-4 text-right">Consistency</th>
                   <th className="py-3 px-4 text-right">MMR</th>
                   <th className="py-3 px-4 text-right">Record</th>
-                  <th className="py-3 px-4 text-right">Win %</th>
-                  <th className="py-3 px-4 text-right">Trophies</th>
+                  <th className="py-3 px-4 text-right">Tracker</th>
                 </tr>
               </thead>
               <tbody className="divide-y divide-[#181C27] text-xs">
                 {sorted.length === 0 ? (
                   <tr>
                     <td colSpan={8} className="py-12 text-center text-[#7D8599]">
-                      Play a Ranked or Tournament match to appear on the live Global Leaderboard.
+                      No competitors match your filter. Play a Ranked match or clear the search filter.
                     </td>
                   </tr>
                 ) : (
@@ -198,18 +241,19 @@ export function LeaderboardView() {
                     const mmr = getSortMmr(entry);
                     const rank = getRankFromMmr(mmr);
                     const total = entry.wins + entry.losses;
-                    const winPct = total > 0 ? Math.round((entry.wins / total) * 100) : 0;
+                    const consistency = entry.consistency ?? getHumanConsistencyForMmr(mmr);
                     const isMe = entry.userId === profile?.userId;
                     return (
                       <tr
                         key={entry.userId}
-                        className={
+                        onClick={() => setSelectedEntry(entry)}
+                        className={`cursor-pointer transition-colors ${
                           isMe
-                            ? "bg-[#D9FF3F]/10 border-l-2 border-l-[#D9FF3F]"
+                            ? "bg-[#D9FF3F]/10 border-l-2 border-l-[#D9FF3F] hover:bg-[#D9FF3F]/15"
                             : !entry.isBot
-                              ? "bg-emerald-500/[0.04] border-l-2 border-l-emerald-400/70 hover:bg-emerald-500/[0.08]"
-                              : "hover:bg-[#131722]"
-                        }
+                              ? "bg-emerald-500/[0.04] border-l-2 border-l-emerald-400/70 hover:bg-emerald-500/[0.1]"
+                              : "hover:bg-[#141926]"
+                        }`}
                       >
                         <td className="py-3 px-4 font-fc text-sm text-white tabular-nums">
                           #{idx + 1}
@@ -234,17 +278,24 @@ export function LeaderboardView() {
                           </div>
                         </td>
                         <td className="py-3 px-4">
-                          {entry.isBot ? (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#161A26] border border-[#252C3F] text-[10px] font-fc tracking-wide text-[#8B94A7]">
-                              <Bot className="w-3 h-3" />
-                              <span>{entry.botEngine ? `BOT · ${entry.botEngine}` : "BOT"}</span>
-                            </span>
-                          ) : (
-                            <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/45 text-[10px] font-fc tracking-wide text-emerald-300">
-                              <User className="w-3 h-3" />
-                              <span>REAL PLAYER</span>
-                            </span>
-                          )}
+                          <div className="flex items-center gap-1.5 flex-wrap">
+                            {entry.isBot ? (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-[#161A26] border border-[#252C3F] text-[10px] font-fc tracking-wide text-[#8B94A7]">
+                                <Bot className="w-3 h-3" />
+                                <span>{entry.botEngine ? `BOT · ${entry.botEngine}` : "BOT"}</span>
+                              </span>
+                            ) : (
+                              <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded bg-emerald-500/15 border border-emerald-400/45 text-[10px] font-fc tracking-wide text-emerald-300">
+                                <User className="w-3 h-3" />
+                                <span>REAL PLAYER</span>
+                              </span>
+                            )}
+                            {entry.role && (
+                              <span className="text-[10px] text-[#7D8599] font-medium">
+                                {entry.role}
+                              </span>
+                            )}
+                          </div>
                         </td>
                         <td className="py-3 px-4">
                           <div className="flex items-center gap-2">
@@ -254,17 +305,37 @@ export function LeaderboardView() {
                             </span>
                           </div>
                         </td>
+                        <td className="py-3 px-4 text-right font-mono-num">
+                          <span
+                            className={`px-1.5 py-0.5 rounded text-[11px] font-semibold ${
+                              consistency >= 95
+                                ? "bg-[#D9FF3F]/15 text-[#D9FF3F]"
+                                : consistency >= 80
+                                  ? "bg-emerald-500/15 text-emerald-300"
+                                  : "bg-[#1A2030] text-[#B6C0D4]"
+                            }`}
+                          >
+                            {consistency}%
+                          </span>
+                        </td>
                         <td className="py-3 px-4 text-right font-mono-num font-bold text-white">
                           {mmr}
                         </td>
                         <td className="py-3 px-4 text-right font-mono-num text-[#9AA3B5]">
                           {entry.wins}W – {entry.losses}L
+                          {entry.tournamentWins > 0 && (
+                            <span className="ml-2 text-[#D9FF3F] inline-flex items-center gap-0.5">
+                              <Trophy className="w-3 h-3" />
+                              {entry.tournamentWins}
+                            </span>
+                          )}
+                          {total === 0 ? "" : ""}
                         </td>
-                        <td className="py-3 px-4 text-right font-mono-num text-[#C4CBD9]">
-                          {total > 0 ? `${winPct}%` : "–"}
-                        </td>
-                        <td className="py-3 px-4 text-right font-mono-num text-[#D9FF3F]">
-                          {entry.tournamentWins}
+                        <td className="py-3 px-4 text-right">
+                          <span className="inline-flex items-center gap-1 px-2 py-1 rounded bg-[#161C2A] hover:bg-[#D9FF3F] text-[#C4CBD9] hover:text-[#090A0D] font-fc text-[10px] tracking-wider transition-colors">
+                            <Radar className="w-3 h-3" />
+                            <span>CARD</span>
+                          </span>
                         </td>
                       </tr>
                     );
@@ -275,6 +346,13 @@ export function LeaderboardView() {
           </div>
         </div>
       </div>
+
+      {/* Animated HLTV x FC 27 Competitor Stat Card & Progress Tracker Modal */}
+      <CompetitorTrackerModal
+        entry={selectedEntry}
+        isMe={Boolean(selectedEntry && selectedEntry.userId === profile?.userId)}
+        onClose={() => setSelectedEntry(null)}
+      />
     </div>
   );
 }

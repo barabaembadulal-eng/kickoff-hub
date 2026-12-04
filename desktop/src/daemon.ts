@@ -63,7 +63,7 @@ import { applyCarLoadoutToBakkesMod } from "./bakkesApply.ts";
 import type { FullCarLoadout } from "../../src/lib/bakkesLoadout.ts";
 
 const APP_PORT = Number(process.env.KICKOFF_APP_PORT || 43120);
-const DEFAULT_CLOUDFLARE_WS = "wss://kickoff-hub.dreccandevelopment.workers.dev/ws";
+const DEFAULT_CLOUDFLARE_WS = "wss://kickoff-hub.charlofg.workers.dev/ws";
 const DIST_DIR = (() => {
   const candidates = [
     process.env.KICKOFF_DIST_DIR,
@@ -275,7 +275,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.0.0",
+          appVersion: "1.1.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -283,6 +283,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           hardware,
           rlbotServerRunning: rlbotListening,
           localBotCount: localBots.length,
+          telemetry: telemetryObserver.getDiagnostics(),
           tunnel: {
             host: activeHostTunnel?.getMetrics() ?? null,
             client: activeClientTunnel?.getStatus() ?? null,
@@ -497,6 +498,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             botEngine: b.botName,
             team: 0 as const,
             mmrBefore: b.estimatedMmr,
+            consistency: b.consistency,
+            role: b.role,
           })),
           ...orangeAssigned.map((b) => ({
             botId: b.botId,
@@ -504,6 +507,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             botEngine: b.botName,
             team: 1 as const,
             mmrBefore: b.estimatedMmr,
+            consistency: b.consistency,
+            role: b.role,
           })),
         ];
 
@@ -957,6 +962,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             botEngine: id.botEngine,
             team: 0 as const,
             mmrBefore: customLiveMmrs[id.botId] ?? id.baseMmr,
+            consistency: id.consistency,
+            role: id.role,
           })),
           ...orangeIdentities.map((id) => ({
             botId: id.botId,
@@ -964,6 +971,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             botEngine: id.botEngine,
             team: 1 as const,
             mmrBefore: customLiveMmrs[id.botId] ?? id.baseMmr,
+            consistency: id.consistency,
+            role: id.role,
           })),
         ];
         const customOppAvgMmr =
@@ -1338,10 +1347,11 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         });
         // Use ephemeral loopback port (0) so client proxy NEVER collides with Rocket League's port 7777!
         const clientInfo = await activeClientTunnel.start(0);
-        if (clientInfo.publicEndpoint && body.hostUserId) {
+        if ((clientInfo.publicEndpoint || clientInfo.localLanEndpoint) && body.hostUserId) {
           broadcastSse("tunnel-client-ready", {
             hostUserId: String(body.hostUserId),
             endpoint: clientInfo.publicEndpoint,
+            lanEndpoint: clientInfo.localLanEndpoint,
           });
         }
         const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, matchPassword);

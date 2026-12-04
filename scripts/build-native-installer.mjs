@@ -110,6 +110,7 @@ const builderConfig = {
   msi: {
     oneClick: false,
     perMachine: false,
+    upgradeCode: "8f4b6c1e-3a72-4d91-b5e8-2c9f1a6e4d03",
     createDesktopShortcut: true,
     createStartMenuShortcut: true,
     shortcutName: "Kickoff Hub",

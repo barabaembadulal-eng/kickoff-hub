@@ -62,9 +62,28 @@ function saveLocalPref(key: string, val: unknown) {
 
 let signalingWs: WebSocket | null = null;
 let signalingReconnectTimer: ReturnType<typeof setTimeout> | null = null;
+let signalingPingTimer: ReturnType<typeof setInterval> | null = null;
 let signalingReconnectAttempt = 0;
+let pendingSignalingQueue: Array<Record<string, unknown>> = [];
+const autoJoinedMatchKeys = new Set<string>();
+let joinInFlightKey: string | null = null;
 let sseSource: EventSource | null = null;
 let queueInterval: ReturnType<typeof setInterval> | null = null;
+
+function sendSignalingReliable(payload: Record<string, unknown>) {
+  if (signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+    try {
+      signalingWs.send(JSON.stringify(payload));
+      return;
+    } catch {
+      // fall through to queue
+    }
+  }
+  // Keep critical squad/match messages queued until WebSocket reconnects + authenticates
+  if (pendingSignalingQueue.length < 24) {
+    pendingSignalingQueue.push(payload);
+  }
+}
 
 interface HubStore {
   activeTab: HubTab;
@@ -232,6 +251,7 @@ interface HubStore {
     serverAddress?: string;
   }) => Promise<void>;
   joinPublicLobby: (lobby: RLLobbyListing, password?: string) => Promise<void>;
+  joinLeaderActiveMatch: (matchOverride?: Record<string, any>) => Promise<void>;
   stopOfflineMatch: () => Promise<void>;
 }
 
@@ -391,9 +411,9 @@ export const useHubStore = create<HubStore>((set, get) => ({
     if (
       !saved ||
       saved === "ws://127.0.0.1:8787/ws" ||
-      saved === "wss://kickoff-hub.charlofg.workers.dev/ws"
+      saved === "wss://kickoff-hub.dreccandevelopment.workers.dev/ws"
     ) {
-      return "wss://kickoff-hub.dreccandevelopment.workers.dev/ws";
+      return "wss://kickoff-hub.charlofg.workers.dev/ws";
     }
     return saved;
   })(),
@@ -609,23 +629,66 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   syncCareerToLeaderboard: () => {
     const career = get().career;
-    if (!career || !signalingWs || signalingWs.readyState !== WebSocket.OPEN) return;
+    if (!career) return;
     const r1 = career.playlists.ranked_1v1;
     const r2 = career.playlists.ranked_2v2;
     const r3 = career.playlists.ranked_3v3;
     const totalWins = (r1?.wins || 0) + (r2?.wins || 0) + (r3?.wins || 0) + (career.playlists.tournament?.wins || 0);
     const totalLosses = (r1?.losses || 0) + (r2?.losses || 0) + (r3?.losses || 0) + (career.playlists.tournament?.losses || 0);
-    signalingWs.send(
-      JSON.stringify({
-        type: "SYNC_CAREER_STATS",
-        mmr1v1: r1?.mmr ?? 600,
-        mmr2v2: r2?.mmr ?? 600,
-        mmr3v3: r3?.mmr ?? 600,
-        wins: totalWins,
-        losses: totalLosses,
-        tournamentWins: career.tournamentWins || 0,
-      })
-    );
+    const history = career.matchHistory || [];
+    const goals = history.reduce((acc, m) => acc + (m.scoreboard?.goals || 0), 0);
+    const assists = history.reduce((acc, m) => acc + (m.scoreboard?.assists || 0), 0);
+    const saves = history.reduce((acc, m) => acc + (m.scoreboard?.saves || 0), 0);
+    const shots = history.reduce((acc, m) => acc + (m.scoreboard?.shots || 0), 0);
+    const recentMatches = history.slice(0, 10).map((m) => ({
+      score: `${m.blueScore}-${m.orangeScore}`,
+      won: m.won,
+      opponent: (m.opponents || []).slice(0, 2).join(", ") || "Opponents",
+      arena: m.arena || "Stadium_P",
+      mode: m.mode || "2v2",
+      goals: m.scoreboard?.goals || 0,
+      assists: m.scoreboard?.assists || 0,
+      saves: m.scoreboard?.saves || 0,
+      shots: m.scoreboard?.shots || 0,
+      rating:
+        Math.round(
+          Math.max(
+            0.55,
+            Math.min(
+              1.95,
+              (m.won ? 1.05 : 0.78) +
+                (m.scoreboard?.goals || 0) * 0.12 +
+                (m.scoreboard?.assists || 0) * 0.08 +
+                (m.scoreboard?.saves || 0) * 0.09
+            )
+          ) * 100
+        ) / 100,
+      mmrDelta: m.mmrDelta || 0,
+      mmrAfter: m.mmrAfter || 600,
+      ts: m.timestamp || Date.now(),
+    }));
+    const mmrHistory = [...history]
+      .slice(0, 20)
+      .reverse()
+      .map((m) => m.mmrAfter)
+      .filter((v) => Number.isFinite(v));
+
+    sendSignalingReliable({
+      type: "SYNC_CAREER_STATS",
+      mmr1v1: r1?.mmr ?? 600,
+      mmr2v2: r2?.mmr ?? 600,
+      mmr3v3: r3?.mmr ?? 600,
+      wins: totalWins,
+      losses: totalLosses,
+      tournamentWins: career.tournamentWins || 0,
+      goals,
+      assists,
+      saves,
+      shots,
+      recentMatches,
+      mmrHistory,
+      role: "Competitor",
+    });
   },
 
   cancelMatchQueue: () => {
@@ -715,8 +778,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
         const teamSize = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
         const squadBlueHumans = st.squad ? Math.min(teamSize, st.squad.members.length) : 1;
 
-        if (isMulti && signalingWs?.readyState === WebSocket.OPEN) {
-          signalingWs.send(JSON.stringify({ type: "BEGIN_MATCH_LAUNCH" }));
+        if (isMulti) {
+          sendSignalingReliable({ type: "BEGIN_MATCH_LAUNCH" });
         }
 
         try {
@@ -750,17 +813,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
             queueState: { ...get().queueState, active: false, phase: "idle" },
           });
 
-          if (isMulti && st.squad && signalingWs?.readyState === WebSocket.OPEN) {
+          if (isMulti && st.squad) {
             const teamAssignments: Record<string, TeamSlot> = {};
             st.squad.members.forEach((m, i) => {
               teamAssignments[m.userId] = i < teamSize ? "blue" : "spectator";
             });
-            signalingWs.send(
-              JSON.stringify({
-                type: "PUBLISH_HOST_MATCH",
-                match: { ...result, teamAssignments },
-              })
-            );
+            sendSignalingReliable({
+              type: "PUBLISH_HOST_MATCH",
+              match: { ...result, teamAssignments },
+            });
           }
 
           toast.success(
@@ -989,16 +1050,19 @@ export const useHubStore = create<HubStore>((set, get) => ({
         sseSource.addEventListener("tunnel-client-ready", (e) => {
           const data = JSON.parse((e as MessageEvent).data) as {
             hostUserId: string;
-            endpoint: string;
+            endpoint?: string | null;
+            lanEndpoint?: string | null;
           };
-          if (data.hostUserId && data.endpoint && signalingWs && signalingWs.readyState === WebSocket.OPEN) {
-            signalingWs.send(
-              JSON.stringify({
-                type: "P2P_SIGNAL",
-                targetUserId: data.hostUserId,
-                signal: { kind: "client_udp", endpoint: data.endpoint },
-              })
-            );
+          if (data.hostUserId && (data.endpoint || data.lanEndpoint)) {
+            sendSignalingReliable({
+              type: "P2P_SIGNAL",
+              targetUserId: data.hostUserId,
+              signal: {
+                kind: "client_udp",
+                endpoint: data.endpoint || "",
+                lanEndpoint: data.lanEndpoint || "",
+              },
+            });
           }
         });
         sseSource.addEventListener("mercy-warning", (e) => {
@@ -1024,17 +1088,11 @@ export const useHubStore = create<HubStore>((set, get) => ({
             activeTab: "coach",
           });
           get().syncCareerToLeaderboard();
-          if (
-            data.summary.botMmrUpdates &&
-            data.summary.botMmrUpdates.length > 0 &&
-            signalingWs?.readyState === WebSocket.OPEN
-          ) {
-            signalingWs.send(
-              JSON.stringify({
-                type: "REPORT_BOT_MATCH_RESULTS",
-                updates: data.summary.botMmrUpdates,
-              })
-            );
+          if (data.summary.botMmrUpdates && data.summary.botMmrUpdates.length > 0) {
+            sendSignalingReliable({
+              type: "REPORT_BOT_MATCH_RESULTS",
+              updates: data.summary.botMmrUpdates,
+            });
           }
           if (data.summary.tournamentId && data.summary.tournamentMatchId) {
             const trn = get().tournaments.find((t) => t.tournamentId === data.summary.tournamentId);
@@ -1172,6 +1230,14 @@ export const useHubStore = create<HubStore>((set, get) => ({
       ws.addEventListener("open", () => {
         signalingReconnectAttempt = 0;
         set({ signalingConnected: true });
+        if (signalingPingTimer) clearInterval(signalingPingTimer);
+        signalingPingTimer = setInterval(() => {
+          if (signalingWs === ws && ws.readyState === WebSocket.OPEN) {
+            try {
+              ws.send(JSON.stringify({ type: "PING" }));
+            } catch {}
+          }
+        }, 15_000);
         ws.send(
           JSON.stringify({
             type: "AUTH",
@@ -1184,7 +1250,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
       ws.addEventListener("message", async (ev) => {
         const msg = JSON.parse(String(ev.data)) as Record<string, any>;
         switch (msg.type) {
-          case "AUTH_OK":
+          case "AUTH_OK": {
             set({
               profile: msg.profile,
               friends: msg.friends || [],
@@ -1192,8 +1258,29 @@ export const useHubStore = create<HubStore>((set, get) => ({
               leaderboard: Array.isArray(msg.leaderboard) ? msg.leaderboard : get().leaderboard,
               tournaments: Array.isArray(msg.tournaments) ? msg.tournaments : get().tournaments,
             });
+            // Flush any queued squad/match signals that happened during reconnect!
+            if (pendingSignalingQueue.length > 0 && ws.readyState === WebSocket.OPEN) {
+              const queued = [...pendingSignalingQueue];
+              pendingSignalingQueue = [];
+              for (const item of queued) {
+                try {
+                  ws.send(JSON.stringify(item));
+                } catch {}
+              }
+            }
             get().syncCareerToLeaderboard();
+            // Auto-join recovery: if our Party Leader already launched an active match while we reconnected
+            const authSquad: SquadState | null = msg.squad || null;
+            if (
+              authSquad &&
+              authSquad.status === "in_match" &&
+              authSquad.activeMatch &&
+              authSquad.hostUserId !== msg.profile?.userId
+            ) {
+              get().joinLeaderActiveMatch(authSquad.activeMatch).catch(() => {});
+            }
             break;
+          }
           case "LEADERBOARD_UPDATE":
             set({ leaderboard: Array.isArray(msg.entries) ? msg.entries : [] });
             break;
@@ -1217,6 +1304,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
               }
             }
             const isLeader = nextSquad && nextSquad.hostUserId === get().profile?.userId;
+            // Auto-join recovery via SQUAD_UPDATE whenever Party Leader's Private Match goes live!
+            if (
+              nextSquad &&
+              !isLeader &&
+              nextSquad.status === "in_match" &&
+              nextSquad.activeMatch
+            ) {
+              get().joinLeaderActiveMatch(nextSquad.activeMatch).catch(() => {});
+            }
             if (nextSquad?.matchConfig && !isLeader) {
               const mc = nextSquad.matchConfig;
               set((s) => ({
@@ -1268,77 +1364,18 @@ export const useHubStore = create<HubStore>((set, get) => ({
             });
             break;
           case "MATCH_READY": {
-            const match = msg.match;
-            const meId = get().profile?.userId || "";
-            const myTeam = match.teamAssignments?.[meId] || "blue";
-            const hostId = get().squad?.hostUserId || "";
-            set({
-              launching: true,
-              launchStage: "joining_match",
-              launchPercent: 15,
-              launchMessage: "Party Leader's Private Server ready — joining...",
-            });
-            toast.info("Party Leader launched Private Match — auto-joining in No-EAC mode...");
-            try {
-              const joinRes = await desktopApi.joinMatch({
-                platform: get().selectedPlatform,
-                mapUpk: match.mapUpk || "Stadium_P",
-                transport: match.transport || "p2p",
-                rocketHostAddress: match.rocketHostAddress,
-                matchPassword: match.matchPassword || "",
-                hostPublicUdp: match.hostPublicUdp,
-                hostLanUdp: match.hostLanUdp,
-                sessionKeyB64: match.sessionKeyB64,
-                peerId: meId,
-                hostUserId: hostId,
-                team: myTeam,
-              });
-              // Simultaneous NAT hole-punching: share our STUN endpoint ONLY with the Party Leader
-              if (
-                (match.transport || "p2p") === "p2p" &&
-                hostId &&
-                joinRes?.tunnel?.publicEndpoint &&
-                signalingWs?.readyState === WebSocket.OPEN
-              ) {
-                signalingWs.send(
-                  JSON.stringify({
-                    type: "P2P_SIGNAL",
-                    targetUserId: hostId,
-                    signal: {
-                      kind: "client_udp",
-                      endpoint: joinRes.tunnel.publicEndpoint,
-                    },
-                  })
-                );
-              }
-              set({
-                inOfflineMatch: true,
-                launching: false,
-                launchPercent: 100,
-                launchStage: "in_match",
-                activeMatchInfo: match,
-              });
-              if (signalingWs?.readyState === WebSocket.OPEN) {
-                signalingWs.send(
-                  JSON.stringify({
-                    type: "PLAYER_LOAD_STATUS",
-                    progress: 100,
-                    loaded: true,
-                    stage: "in_match",
-                  })
-                );
-              }
-            } catch (err) {
-              set({ launching: false, launchPercent: 0, launchStage: "idle", launchMessage: "" });
-              toast.error(err instanceof Error ? err.message : "Auto-join failed");
-            }
+            await get().joinLeaderActiveMatch(msg.match);
             break;
           }
           case "P2P_SIGNAL": {
             const fromUserId = String(msg.fromUserId || "");
             const endpoint = String(msg.signal?.endpoint || "");
-            if (msg.signal?.kind === "client_udp" && fromUserId && endpoint) {
-              desktopApi.punchTunnelPeer(fromUserId, endpoint).catch(() => {});
+            const lanEndpoint = String(msg.signal?.lanEndpoint || "");
+            if (msg.signal?.kind === "client_udp" && fromUserId) {
+              if (endpoint) desktopApi.punchTunnelPeer(fromUserId, endpoint).catch(() => {});
+              if (lanEndpoint && lanEndpoint !== endpoint) {
+                desktopApi.punchTunnelPeer(fromUserId, lanEndpoint).catch(() => {});
+              }
             }
             break;
           }
@@ -1627,20 +1664,18 @@ export const useHubStore = create<HubStore>((set, get) => ({
       }
 
       // Broadcast MATCH_READY to squad friends using EXACT lineup assignments (Blue / Orange / Spectator)
-      if (s.squad && s.squad.hostUserId === s.profile?.userId && signalingWs?.readyState === WebSocket.OPEN) {
+      if (s.squad && s.squad.hostUserId === s.profile?.userId) {
         const teamAssignments: Record<string, TeamSlot> = {};
         for (const h of lineup.blueHumans) teamAssignments[h.userId] = "blue";
         for (const h of lineup.orangeHumans) teamAssignments[h.userId] = "orange";
         for (const h of lineup.spectators) teamAssignments[h.userId] = "spectator";
-        signalingWs.send(
-          JSON.stringify({
-            type: "PUBLISH_HOST_MATCH",
-            match: {
-              ...result,
-              teamAssignments,
-            },
-          })
-        );
+        sendSignalingReliable({
+          type: "PUBLISH_HOST_MATCH",
+          match: {
+            ...result,
+            teamAssignments,
+          },
+        });
       }
 
       toast.success(`Launched 100% Private ${s.selectedMode.toUpperCase()} (${lineup.summaryLabel}) — Zero EAC!`);
@@ -1762,6 +1797,87 @@ export const useHubStore = create<HubStore>((set, get) => ({
       } else {
         toast.error(msg);
       }
+    }
+  },
+
+  joinLeaderActiveMatch: async (matchOverride) => {
+    const st = get();
+    const match = matchOverride || st.squad?.activeMatch;
+    if (!match) return;
+    const matchKey = String(match.sessionKeyB64 || match.matchPassword || match.rocketHostAddress || "live");
+    if (joinInFlightKey === matchKey) return;
+    if (!matchOverride && autoJoinedMatchKeys.has(matchKey) && st.inOfflineMatch) return;
+    if (matchOverride && autoJoinedMatchKeys.has(matchKey) && (st.launching || st.inOfflineMatch)) return;
+
+    const meId = st.profile?.userId || "";
+    const hostId = st.squad?.hostUserId || "";
+    if (hostId && meId && hostId === meId) return; // Leader already hosts it
+
+    joinInFlightKey = matchKey;
+    autoJoinedMatchKeys.add(matchKey);
+
+    const myTeam = match.teamAssignments?.[meId] || "blue";
+    set({
+      launching: true,
+      launchStage: "joining_match",
+      launchPercent: 18,
+      launchMessage: "Party Leader's Private Server ready — launching Rocket League...",
+    });
+    toast.info("Party Leader launched Private Match — joining automatically in No-EAC mode...");
+
+    try {
+      const joinRes = await desktopApi.joinMatch({
+        platform: get().selectedPlatform,
+        mapUpk: match.mapUpk || "Stadium_P",
+        transport: match.transport || "p2p",
+        rocketHostAddress: match.rocketHostAddress,
+        matchPassword: match.matchPassword || "",
+        hostPublicUdp: match.hostPublicUdp,
+        hostLanUdp: match.hostLanUdp,
+        sessionKeyB64: match.sessionKeyB64,
+        peerId: meId,
+        hostUserId: hostId,
+        team: myTeam,
+        playlist: match.playlist || "ranked_2v2",
+        mode: match.mode || "2v2",
+        opponentAvgMmr: match.opponentAvgMmr || 600,
+        opponents: match.orangeBots || [],
+        teammates: match.blueBots || [],
+      });
+
+      if ((match.transport || "p2p") === "p2p" && hostId && (joinRes?.tunnel?.publicEndpoint || joinRes?.tunnel?.localLanEndpoint)) {
+        sendSignalingReliable({
+          type: "P2P_SIGNAL",
+          targetUserId: hostId,
+          signal: {
+            kind: "client_udp",
+            endpoint: joinRes.tunnel.publicEndpoint || "",
+            lanEndpoint: joinRes.tunnel.localLanEndpoint || "",
+          },
+        });
+      }
+
+      set({
+        inOfflineMatch: true,
+        launching: false,
+        launchPercent: 100,
+        launchStage: "in_match",
+        activeMatchInfo: match,
+      });
+      sendSignalingReliable({
+        type: "PLAYER_LOAD_STATUS",
+        progress: 100,
+        loaded: true,
+        stage: "in_match",
+      });
+    } catch (err) {
+      autoJoinedMatchKeys.delete(matchKey);
+      set({ launching: false, launchPercent: 0, launchStage: "idle", launchMessage: "" });
+      const msg = err instanceof Error ? err.message : "Auto-join failed";
+      if (msg.includes("EAC_BLOCKED")) set({ eacModalOpen: true });
+      else toast.error(msg);
+    } finally {
+      if (joinInFlightKey === matchKey) joinInFlightKey = null;
     }
   },
 

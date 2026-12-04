@@ -14,7 +14,9 @@ import {
   buildMatchToml,
   encodeConnectionSettings,
   encodeConsoleCommand,
+  encodeDesiredBotConsistencyNudge,
   encodeDesiredGameStateConsoleCommands,
+  encodeInitComplete,
   encodeStartCommand,
   InterfaceMessageTag,
   mapPlatformToRlbotLauncher,
@@ -40,6 +42,8 @@ import {
 import { computeMatchLineup } from "../../src/lib/catalog.ts";
 import {
   calculateMmrDelta,
+  computeCompetitorRating,
+  getHumanConsistencyForMmr,
   getRankFromMmr,
   PERSISTENT_BOT_ROSTER,
   resolvePermanentBotIdentity,
@@ -682,4 +686,73 @@ test("Weak-point telemetry analyzer accurately diagnoses boost, overcommits, sav
   assert.ok(ids.includes("zero_saves_under_pressure"));
   assert.ok(ids.includes("low_shot_pressure"));
   assert.ok(pillars.boost < 60 && pillars.positioning < 60);
+});
+
+test("v1.1.0 RLBot v5 InitComplete (tag 12), BotConsistencyNudge DesiredGameState, and LAN ?Port=7777", () => {
+  // 1. Verify InitComplete (tag 12) wire format — required by RLBotServer v5 before GamePacket streams!
+  const initBuf = encodeInitComplete();
+  assert.equal(initBuf.readUInt16BE(0), initBuf.length - 2);
+  const initBb = new flatbuffers.ByteBuffer(initBuf.subarray(2));
+  const initRoot = initBb.readInt32(initBb.position()) + initBb.position();
+  const initVt = initRoot - initBb.readInt32(initRoot);
+  const initTypeOff = initBb.readInt16(initVt + 4);
+  assert.equal(initBb.readUint8(initRoot + initTypeOff), InterfaceMessageTag.InitComplete);
+
+  // 2. Verify DesiredBotConsistencyNudge leaves untouched human cars empty & sets bot car boost/vel
+  const nudgeBuf = encodeDesiredBotConsistencyNudge(4, [
+    { carIndex: 2, boostAmount: 24.5, velZ: -180 },
+  ]);
+  assert.equal(nudgeBuf.readUInt16BE(0), nudgeBuf.length - 2);
+  const nBb = new flatbuffers.ByteBuffer(nudgeBuf.subarray(2));
+  const nRoot = nBb.readInt32(nBb.position()) + nBb.position();
+  const nVt = nRoot - nBb.readInt32(nRoot);
+  assert.equal(nBb.readUint8(nRoot + nBb.readInt16(nVt + 4)), InterfaceMessageTag.DesiredGameState);
+  const dgsTableOff = nBb.readInt16(nVt + 6);
+  const dgsPos = nRoot + dgsTableOff + nBb.readInt32(nRoot + dgsTableOff);
+  const dgsVt = dgsPos - nBb.readInt32(dgsPos);
+  const carFieldOff = nBb.readInt16(dgsVt + 6);
+  const carVecPos = dgsPos + carFieldOff + nBb.readInt32(dgsPos + carFieldOff);
+  assert.equal(nBb.readInt32(carVecPos), 4); // exact 4 car entries
+
+  // 3. Verify LAN host command pins ?Port=7777 explicitly so NAT/P2P tunnel always hits the right port
+  const lanCmd = buildLanHostCommand("Stadium_P", ["PlayerCount8"], "Pass123");
+  assert.ok(lanCmd.includes("?Port=7777"));
+});
+
+test("v1.1.0 51-bot roster enforces strict Diamond ceiling, human-like consistency, and HLTV rating", () => {
+  assert.equal(PERSISTENT_BOT_ROSTER.length, 51);
+  // Only #1 Top SSL reaches 98% consistency; no bot exceeds 98%
+  const maxCons = Math.max(...PERSISTENT_BOT_ROSTER.map((b) => b.consistency));
+  assert.equal(maxCons, 98);
+  const top98 = PERSISTENT_BOT_ROSTER.filter((b) => b.consistency === 98);
+  assert.equal(top98.length, 1);
+  assert.equal(top98[0].botId, "bot:lebot");
+
+  // Diamond bots stay <= 80% consistency and NEVER pull SSL bots like Nexto/Ripple/Chronos/Seer
+  assert.ok(getHumanConsistencyForMmr(950) <= 80);
+  const mockInstalled = [
+    { name: "Element", agentId: "rlbot/element", configPath: "C:\\bots\\element.toml", tier: "easy" as const, subTier: "diamond" as const },
+    { name: "Phoenix", agentId: "rlbot/phoenix", configPath: "C:\\bots\\phoenix.toml", tier: "easy" as const, subTier: "diamond" as const },
+    { name: "ReliefBot", agentId: "rlbot/relief", configPath: "C:\\bots\\relief.toml", tier: "easy" as const, subTier: "diamond" as const },
+    { name: "Nexto", agentId: "rlbot/nexto", configPath: "C:\\bots\\nexto.toml", tier: "hard" as const, subTier: "gc" as const },
+    { name: "Ripple", agentId: "rlbot/ripple", configPath: "C:\\bots\\ripple.toml", tier: "hard" as const, subTier: "ssl" as const },
+    { name: "Seer", agentId: "rlbot/seer", configPath: "C:\\bots\\seer.toml", tier: "hard" as const, subTier: "ssl" as const },
+  ];
+  for (let trial = 0; trial < 10; trial++) {
+    const picked = selectMmrMatchedBots({
+      targetMmr: 950,
+      count: 3,
+      mode: "3v3",
+      installedBots: mockInstalled,
+    });
+    assert.equal(picked.length, 3);
+    assert.ok(picked.every((b) => b.estimatedMmr <= 1120), "Diamond queue must NEVER pick GC/SSL bots");
+    assert.ok(picked.every((b) => b.consistency <= 82), "Diamond bots must remain human-like (<=82%)");
+  }
+
+  // HLTV Rating 2.0 bounded cleanly between 0.50 and 2.00
+  const ratingSsl = computeCompetitorRating({ wins: 40, losses: 5, goalsPerGame: 3.1, assistsPerGame: 1.4, savesPerGame: 2.5, consistency: 98, mmr: 2200 });
+  const ratingBronze = computeCompetitorRating({ wins: 2, losses: 18, goalsPerGame: 0.4, assistsPerGame: 0.1, savesPerGame: 0.3, consistency: 40, mmr: 180 });
+  assert.ok(ratingSsl > ratingBronze);
+  assert.ok(ratingSsl <= 2.0 && ratingBronze >= 0.5);
 });

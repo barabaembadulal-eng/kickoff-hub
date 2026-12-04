@@ -200,6 +200,26 @@ export interface SquadMatchLoadState {
   }>;
 }
 
+export interface SquadActiveMatch {
+  transport: TransportMode;
+  mode: GameMode;
+  difficulty?: DifficultyTier;
+  arena?: string;
+  mapUpk?: string;
+  playlist?: string;
+  rocketHostAddress?: string;
+  matchPassword?: string;
+  hostPublicUdp?: string;
+  hostLanUdp?: string;
+  sessionKeyB64?: string;
+  teamAssignments?: Record<string, TeamSlot>;
+  opponentAvgMmr?: number;
+  blueBots?: string[];
+  orangeBots?: string[];
+  botNames?: string[];
+  publishedAt?: number;
+}
+
 export interface SquadState {
   squadId: string;
   inviteCode: string;
@@ -241,6 +261,7 @@ export interface SquadState {
     transport: TransportMode;
     wasTieBreak: boolean;
   } | null;
+  activeMatch?: SquadActiveMatch | null;
   matchLoad?: SquadMatchLoadState | null;
 }
 
@@ -250,6 +271,22 @@ export interface IncomingInvite {
   squadId: string;
   inviteCode: string;
   memberCount: number;
+}
+
+export interface TrackerMatchLog {
+  score: string;
+  won: boolean;
+  opponent: string;
+  arena: string;
+  mode: string;
+  goals: number;
+  assists: number;
+  saves: number;
+  shots: number;
+  rating: number;
+  mmrDelta: number;
+  mmrAfter: number;
+  ts: number;
 }
 
 export interface LeaderboardEntry {
@@ -268,6 +305,14 @@ export interface LeaderboardEntry {
   online: boolean;
   isBot: boolean;
   botEngine?: string;
+  role?: string;
+  consistency?: number;
+  goals?: number;
+  assists?: number;
+  saves?: number;
+  shots?: number;
+  recentMatches?: TrackerMatchLog[];
+  mmrHistory?: number[];
   updatedAt: number;
 }
 
