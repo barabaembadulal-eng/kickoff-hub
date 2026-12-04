@@ -7,7 +7,6 @@ import { spawn } from "node:child_process";
 import {
   detectRocketLeagueInstalls,
   inspectProcessSafety,
-  terminateOfflineRocketLeague,
   terminateOnlineAndEacProcesses,
 } from "./noEacGuard.ts";
 import {
@@ -32,6 +31,7 @@ import {
 import {
   LiveMatchTelemetryObserver,
   loadCareerProfile,
+  recordSquadClientMatchResult,
   saveCareerProfile,
 } from "./telemetryAnalyzer.ts";
 import {
@@ -275,7 +275,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.1.0",
+          appVersion: "1.2.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -434,11 +434,15 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           await new Promise((r) => setTimeout(r, 400));
         }
 
-        const { launcher, launcherArg } = mapPlatformToRlbotLauncher(platform);
+        const { launcher: mappedLauncher, launcherArg: mappedLauncherArg } = mapPlatformToRlbotLauncher(platform);
+        const effectiveLauncher = safety.offlineRlbotRunning ? "NoLaunch" : mappedLauncher;
+        const effectiveLauncherArg = safety.offlineRlbotRunning ? "" : mappedLauncherArg;
         broadcastSse("launch-stage", {
           stage: "starting_rlbot",
           percent: 22,
-          message: `Starting RLBot v5 Core (${launcher} No-EAC)...`,
+          message: safety.offlineRlbotRunning
+            ? "Rocket League already active — loading straight into new Private Match..."
+            : `Starting RLBot v5 Core (${mappedLauncher} No-EAC)...`,
         });
         await rlbotController.ensureRunning();
 
@@ -448,9 +452,21 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           body.liveBotMmrs && typeof body.liveBotMmrs === "object"
             ? (body.liveBotMmrs as Record<string, number>)
             : {};
+        const botPlaystyles: Record<string, string> =
+          body.botPlaystyles && typeof body.botPlaystyles === "object"
+            ? (body.botPlaystyles as Record<string, string>)
+            : {};
+        const globalBotPlaystyle =
+          typeof body.globalBotPlaystyle === "string" ? body.globalBotPlaystyle : "";
         const installedBots = scanInstalledBots();
         const needBlueBots = Math.max(0, teamSize - squadBlueHumans);
         const needOrangeBots = Math.max(0, teamSize - squadOrangeHumans);
+
+        if ((needBlueBots > 0 || needOrangeBots > 0) && installedBots.length === 0) {
+          throw new Error(
+            "Local RLBot v5 Botpack is not installed yet. Install the Botpack in Packages (~3 min once) — Kickoff Hub uses 100% custom ranked bots (zero Psyonix defaults)."
+          );
+        }
 
         const blueAssigned = selectMmrMatchedBots({
           targetMmr: playerMmr,
@@ -458,6 +474,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           mode,
           installedBots,
           liveBotMmrs,
+          preferredPlaystyle: globalBotPlaystyle || undefined,
         });
         const orangeAssigned = selectMmrMatchedBots({
           targetMmr: playerMmr,
@@ -467,22 +484,21 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           excludeGamertags: blueAssigned.map((b) => b.gamertag),
           excludeBotIds: blueAssigned.map((b) => b.botId),
           liveBotMmrs,
+          preferredPlaystyle: globalBotPlaystyle || undefined,
         });
 
         const customCars: TomlCarSpec[] = [
           ...blueAssigned.map((b): TomlCarSpec => ({
             team: 0,
-            type: b.kind,
+            type: "rlbot",
             name: b.gamertag,
             configPath: b.configPath,
-            skill: b.psyonixSkill,
           })),
           ...orangeAssigned.map((b): TomlCarSpec => ({
             team: 1,
-            type: b.kind,
+            type: "rlbot",
             name: b.gamertag,
             configPath: b.configPath,
-            skill: b.psyonixSkill,
           })),
         ];
 
@@ -500,6 +516,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             mmrBefore: b.estimatedMmr,
             consistency: b.consistency,
             role: b.role,
+            playstyle: botPlaystyles[b.botId] || globalBotPlaystyle || "Balanced",
           })),
           ...orangeAssigned.map((b) => ({
             botId: b.botId,
@@ -509,6 +526,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             mmrBefore: b.estimatedMmr,
             consistency: b.consistency,
             role: b.role,
+            playstyle: botPlaystyles[b.botId] || globalBotPlaystyle || "Balanced",
           })),
         ];
 
@@ -535,13 +553,15 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                 percent: 0,
                 message:
                   summary.endReason === "mercy_rule"
-                    ? "21-goal Mercy Rule — closing Rocket League & returning to Hub"
-                    : "Match finished — closing Rocket League & returning to Hub",
+                    ? "21-goal Mercy Rule — ending match server & returning to Hub (RL stays open)"
+                    : "Match finished — ending match server & returning to Hub (RL stays open)",
               });
 
-              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1200;
+              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1000;
               setTimeout(() => {
-                rlbotController.stopMatch().catch(() => {});
+                // Keep RocketLeague.exe open for instant next-match transition; only close match server & tunnel!
+                rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+                rlbotController.stopMatch(false).catch(() => {});
                 if (activeHostTunnel) {
                   activeHostTunnel.close();
                   activeHostTunnel = null;
@@ -550,11 +570,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                   activeClientTunnel.close();
                   activeClientTunnel = null;
                 }
-                terminateOfflineRocketLeague()
-                  .catch(() => {})
-                  .finally(() => {
-                    restoreHubWindow().catch(() => {});
-                  });
+                restoreHubWindow().catch(() => {});
               }, closeDelayMs);
             },
             {
@@ -585,8 +601,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             gameSpeed: "Default",
             maxScore: "Unlimited",
             skipReplays: false,
-            launcher,
-            launcherArg,
+            launcher: effectiveLauncher,
+            launcherArg: effectiveLauncherArg,
           });
 
           broadcastSse("launch-stage", {
@@ -651,14 +667,16 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           blueBotConfigPaths: [],
           orangeBotConfigPaths: [],
           includeLocalHumanBlue: false,
-          launcher,
-          launcherArg,
+          launcher: effectiveLauncher,
+          launcherArg: effectiveLauncherArg,
         });
 
         broadcastSse("launch-stage", {
           stage: "opening_lan",
           percent: 45,
-          message: `Launching Rocket League (${launcher}, No-EAC) & opening Private Match...`,
+          message: safety.offlineRlbotRunning
+            ? "Rocket League active — opening Private Squad Server..."
+            : `Launching Rocket League (${mappedLauncher}, No-EAC) & opening Private Match...`,
         });
         await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
@@ -801,12 +819,16 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           await new Promise((r) => setTimeout(r, 500));
         }
 
-        const { launcher, launcherArg } = mapPlatformToRlbotLauncher(platform);
+        const { launcher: launchMapped, launcherArg: launchMappedArg } = mapPlatformToRlbotLauncher(platform);
+        const launcher = safety.offlineRlbotRunning ? "NoLaunch" : launchMapped;
+        const launcherArg = safety.offlineRlbotRunning ? "" : launchMappedArg;
 
         broadcastSse("launch-stage", {
           stage: "starting_rlbot",
           percent: 16,
-          message: `Starting RLBot v5 Server Core (${launcher} No-EAC launcher)...`,
+          message: safety.offlineRlbotRunning
+            ? "Rocket League already active — transitioning straight into new match..."
+            : `Starting RLBot v5 Server Core (${launchMapped} No-EAC launcher)...`,
         });
         await rlbotController.ensureRunning();
 
@@ -955,6 +977,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           mode === "1v1" ? "casual_1v1" : mode === "2v2" ? "casual_2v2" : "casual_3v3";
         const customCareer = loadCareerProfile();
         const customPlayerMmr = customCareer.playlists[customPlaylist]?.mmr ?? 600;
+        const customBotPlaystyles: Record<string, string> =
+          body.botPlaystyles && typeof body.botPlaystyles === "object"
+            ? (body.botPlaystyles as Record<string, string>)
+            : {};
+        const customGlobalPlaystyle =
+          typeof body.globalBotPlaystyle === "string" ? body.globalBotPlaystyle : "";
         const customBotParticipants = [
           ...blueIdentities.map((id) => ({
             botId: id.botId,
@@ -964,6 +992,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             mmrBefore: customLiveMmrs[id.botId] ?? id.baseMmr,
             consistency: id.consistency,
             role: id.role,
+            playstyle: customBotPlaystyles[id.botId] || customGlobalPlaystyle || "Balanced",
           })),
           ...orangeIdentities.map((id) => ({
             botId: id.botId,
@@ -973,6 +1002,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             mmrBefore: customLiveMmrs[id.botId] ?? id.baseMmr,
             consistency: id.consistency,
             role: id.role,
+            playstyle: customBotPlaystyles[id.botId] || customGlobalPlaystyle || "Balanced",
           })),
         ];
         const customOppAvgMmr =
@@ -1002,11 +1032,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               broadcastSse("launch-stage", {
                 stage: "idle",
                 percent: 0,
-                message: "Match finished — closing Rocket League & returning to Hub",
+                message: "Match finished — ending match server & returning to Hub (RL stays open)",
               });
-              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1200;
+              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1000;
               setTimeout(() => {
-                rlbotController.stopMatch().catch(() => {});
+                rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+                rlbotController.stopMatch(false).catch(() => {});
                 if (activeHostTunnel) {
                   activeHostTunnel.close();
                   activeHostTunnel = null;
@@ -1015,11 +1046,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                   activeClientTunnel.close();
                   activeClientTunnel = null;
                 }
-                terminateOfflineRocketLeague()
-                  .catch(() => {})
-                  .finally(() => {
-                    restoreHubWindow().catch(() => {});
-                  });
+                restoreHubWindow().catch(() => {});
               }, closeDelayMs);
             },
             {
@@ -1267,7 +1294,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           );
         }
 
-        const { launcher, launcherArg } = mapPlatformToRlbotLauncher(platform);
+        const { launcher: joinMapped, launcherArg: joinMappedArg } = mapPlatformToRlbotLauncher(platform);
+        const launcher = safety.offlineRlbotRunning ? "NoLaunch" : joinMapped;
+        const launcherArg = safety.offlineRlbotRunning ? "" : joinMappedArg;
         await rlbotController.ensureRunning();
 
         const bootstrapToml = buildMatchToml({
@@ -1415,20 +1444,17 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             broadcastSse("launch-stage", {
               stage: "idle",
               percent: 0,
-              message: "Match finished — closing Rocket League & returning to Hub",
+              message: "Match finished — returning to Hub (Rocket League stays open)",
             });
-            const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1200;
+            const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1000;
             setTimeout(() => {
-              rlbotController.stopMatch().catch(() => {});
+              rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+              rlbotController.stopMatch(false).catch(() => {});
               if (activeClientTunnel) {
                 activeClientTunnel.close();
                 activeClientTunnel = null;
               }
-              terminateOfflineRocketLeague()
-                .catch(() => {})
-                .finally(() => {
-                  restoreHubWindow().catch(() => {});
-                });
+              restoreHubWindow().catch(() => {});
             }, closeDelayMs);
           },
           {
@@ -1483,10 +1509,46 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         return;
       }
 
-      if (pathname === "/api/match/stop" && req.method === "POST") {
+      if (pathname === "/api/career/record-squad-result" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        // Stop local observer without double-recording, then record exact result broadcast by Party Leader
         telemetryObserver.stop();
         hideMercyWarningPopup();
         broadcastSse("mercy-cleared", { ok: true });
+        const recorded = recordSquadClientMatchResult({
+          playlist: (String(body.playlist || "ranked_2v2") as PlaylistId),
+          mode: String(body.mode || "2v2"),
+          arena: String(body.arena || "Stadium_P"),
+          blueScore: Number(body.blueScore) || 0,
+          orangeScore: Number(body.orangeScore) || 0,
+          humanTeam: Number(body.humanTeam) === 1 ? 1 : 0,
+          isOvertime: Boolean(body.isOvertime),
+          endReason: (body.endReason as "normal" | "overtime" | "mercy_rule" | "forfeit") || "normal",
+          opponentAvgMmr: Number(body.opponentAvgMmr) || 600,
+          opponents: Array.isArray(body.opponents) ? (body.opponents as string[]) : [],
+          teammates: Array.isArray(body.teammates) ? (body.teammates as string[]) : [],
+          durationSeconds: Number(body.durationSeconds) || 300,
+        });
+        rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+        rlbotController.stopMatch(false).catch(() => {});
+        if (activeClientTunnel) {
+          activeClientTunnel.close();
+          activeClientTunnel = null;
+        }
+        restoreHubWindow().catch(() => {});
+        broadcastSse("launch-stage", { stage: "idle", percent: 0, message: "Squad match finished — returned to Hub" });
+        sendJson(res, 200, { ok: true, ...recorded });
+        return;
+      }
+
+      if (pathname === "/api/match/stop" && req.method === "POST") {
+        // Always finalize active match BEFORE closing the server so leaving/ending awards/deducts MMR & saves stats!
+        const forced = telemetryObserver.forceFinalize("forfeit");
+        telemetryObserver.stop();
+        hideMercyWarningPopup();
+        broadcastSse("mercy-cleared", { ok: true });
+        // Keep RocketLeague.exe open — cleanly exit the match server back to RL main menu!
+        await rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
         await rlbotController.stopMatch(false).catch(() => {});
         if (activeHostTunnel) {
           activeHostTunnel.close();
@@ -1496,10 +1558,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           activeClientTunnel.close();
           activeClientTunnel = null;
         }
-        await terminateOfflineRocketLeague().catch(() => {});
         restoreHubWindow().catch(() => {});
-        broadcastSse("launch-stage", { stage: "idle", percent: 0, message: "Returned to Hub" });
-        sendJson(res, 200, { ok: true });
+        broadcastSse("launch-stage", { stage: "idle", percent: 0, message: "Match server closed — Returned to Hub" });
+        sendJson(res, 200, { ok: true, finalized: Boolean(forced), summary: forced?.summary ?? null, career: forced?.career ?? null });
         return;
       }
 

@@ -129,34 +129,34 @@ function tallyVotes(members, hostUserId, tieBreakMode) {
 }
 
 const PERSISTENT_BOT_SEED = [
-  { botId: "bot:psyonix_beg_1", gamertag: "whiff_king", botEngine: "Psyonix Beginner", baseMmr: 170, consistency: 38, role: "All-Rounder", color: "#B45309" },
-  { botId: "bot:psyonix_beg_2", gamertag: "OpenNetMiss", botEngine: "Psyonix Beginner", baseMmr: 195, consistency: 40, role: "Striker", color: "#B45309" },
-  { botId: "bot:psyonix_beg_3", gamertag: "kickoff_loser", botEngine: "Psyonix Beginner", baseMmr: 225, consistency: 41, role: "3rd Man Anchor", color: "#B45309" },
-  { botId: "bot:psyonix_beg_4", gamertag: "PostMagnet", botEngine: "Psyonix Beginner", baseMmr: 255, consistency: 43, role: "Playmaker", color: "#B45309" },
-  { botId: "bot:noobblack", gamertag: "boost_starved", botEngine: "NoobBlack", baseMmr: 280, consistency: 44, role: "Disruptor", color: "#B45309" },
+  { botId: "bot:noob_1", gamertag: "whiff_king", botEngine: "NoobBlack", baseMmr: 170, consistency: 38, role: "All-Rounder", color: "#B45309" },
+  { botId: "bot:noob_2", gamertag: "OpenNetMiss", botEngine: "NoobBlack Rush", baseMmr: 195, consistency: 40, role: "Striker", color: "#B45309" },
+  { botId: "bot:noob_3", gamertag: "kickoff_loser", botEngine: "NoobBlack Guard", baseMmr: 225, consistency: 41, role: "3rd Man Anchor", color: "#B45309" },
+  { botId: "bot:noob_4", gamertag: "PostMagnet", botEngine: "NoobBlack Pass", baseMmr: 255, consistency: 43, role: "Playmaker", color: "#B45309" },
+  { botId: "bot:noobblack", gamertag: "boost_starved", botEngine: "TensorBot Lite", baseMmr: 280, consistency: 44, role: "Disruptor", color: "#B45309" },
 
-  { botId: "bot:psyonix_rookie_1", gamertag: "NoBoostNoProb", botEngine: "Psyonix Rookie", baseMmr: 310, consistency: 46, role: "All-Rounder", color: "#94A3B8" },
-  { botId: "bot:psyonix_rookie_2", gamertag: "BallChaserPro", botEngine: "Psyonix Rookie", baseMmr: 340, consistency: 48, role: "Striker", color: "#94A3B8" },
-  { botId: "bot:psyonix_rookie_3", gamertag: "CrossbarHero", botEngine: "Psyonix Rookie", baseMmr: 375, consistency: 50, role: "Playmaker", color: "#94A3B8" },
-  { botId: "bot:psyonix_rookie_4", gamertag: "RuleOneAlways", botEngine: "Psyonix Rookie", baseMmr: 405, consistency: 52, role: "Disruptor", color: "#94A3B8" },
-  { botId: "bot:psyonix_rookie_5", gamertag: "WhatASave_xD", botEngine: "Psyonix Rookie", baseMmr: 440, consistency: 53, role: "3rd Man Anchor", color: "#94A3B8" },
-  { botId: "bot:psyonix_rookie_6", gamertag: "CloseOne99", botEngine: "Psyonix Rookie", baseMmr: 465, consistency: 54, role: "All-Rounder", color: "#94A3B8" },
+  { botId: "bot:silver_1", gamertag: "NoBoostNoProb", botEngine: "TensorBot Rookie", baseMmr: 310, consistency: 46, role: "All-Rounder", color: "#94A3B8" },
+  { botId: "bot:silver_2", gamertag: "BallChaserPro", botEngine: "Beast Rookie", baseMmr: 340, consistency: 48, role: "Striker", color: "#94A3B8" },
+  { botId: "bot:silver_3", gamertag: "CrossbarHero", botEngine: "Kira Rookie", baseMmr: 375, consistency: 50, role: "Playmaker", color: "#94A3B8" },
+  { botId: "bot:silver_4", gamertag: "RuleOneAlways", botEngine: "ReliefBot Lite", baseMmr: 405, consistency: 52, role: "Disruptor", color: "#94A3B8" },
+  { botId: "bot:silver_5", gamertag: "WhatASave_xD", botEngine: "Element Lite", baseMmr: 440, consistency: 53, role: "3rd Man Anchor", color: "#94A3B8" },
+  { botId: "bot:silver_6", gamertag: "CloseOne99", botEngine: "Phoenix Lite", baseMmr: 465, consistency: 54, role: "All-Rounder", color: "#94A3B8" },
 
-  { botId: "bot:psyonix_pro_1", gamertag: "MustyFlick99", botEngine: "Psyonix Pro", baseMmr: 490, consistency: 56, role: "Striker", color: "#EAB308" },
-  { botId: "bot:psyonix_pro_2", gamertag: "BackpostOnly", botEngine: "Psyonix Pro", baseMmr: 515, consistency: 58, role: "3rd Man Anchor", color: "#EAB308" },
-  { botId: "bot:psyonix_pro_3", gamertag: "HalfFlipHero", botEngine: "Psyonix Pro", baseMmr: 540, consistency: 59, role: "Playmaker", color: "#EAB308" },
-  { botId: "bot:psyonix_pro_4", gamertag: "DemoChaser42", botEngine: "Psyonix Pro", baseMmr: 565, consistency: 60, role: "Disruptor", color: "#EAB308" },
-  { botId: "bot:psyonix_allstar_1", gamertag: "NordicOctane", botEngine: "Psyonix AllStar", baseMmr: 590, consistency: 61, role: "All-Rounder", color: "#EAB308" },
-  { botId: "bot:psyonix_allstar_2", gamertag: "RotateBackpost", botEngine: "Psyonix AllStar", baseMmr: 615, consistency: 62, role: "3rd Man Anchor", color: "#EAB308" },
-  { botId: "bot:psyonix_allstar_3", gamertag: "ShadowDefend", botEngine: "Psyonix AllStar", baseMmr: 635, consistency: 63, role: "Playmaker", color: "#EAB308" },
-  { botId: "bot:psyonix_allstar_4", gamertag: "Calculated07", botEngine: "Psyonix AllStar", baseMmr: 650, consistency: 64, role: "Striker", color: "#EAB308" },
+  { botId: "bot:gold_1", gamertag: "MustyFlick99", botEngine: "TensorBot Gold", baseMmr: 490, consistency: 56, role: "Striker", color: "#EAB308" },
+  { botId: "bot:gold_2", gamertag: "BackpostOnly", botEngine: "Element Gold", baseMmr: 515, consistency: 58, role: "3rd Man Anchor", color: "#EAB308" },
+  { botId: "bot:gold_3", gamertag: "HalfFlipHero", botEngine: "Phoenix Gold", baseMmr: 540, consistency: 59, role: "Playmaker", color: "#EAB308" },
+  { botId: "bot:gold_4", gamertag: "DemoChaser42", botEngine: "Beast Gold", baseMmr: 565, consistency: 60, role: "Disruptor", color: "#EAB308" },
+  { botId: "bot:gold_5", gamertag: "NordicOctane", botEngine: "ReliefBot Gold", baseMmr: 590, consistency: 61, role: "All-Rounder", color: "#EAB308" },
+  { botId: "bot:gold_6", gamertag: "RotateBackpost", botEngine: "Kira Gold", baseMmr: 615, consistency: 62, role: "3rd Man Anchor", color: "#EAB308" },
+  { botId: "bot:gold_7", gamertag: "ShadowDefend", botEngine: "TensorBot Press", baseMmr: 635, consistency: 63, role: "Playmaker", color: "#EAB308" },
+  { botId: "bot:gold_8", gamertag: "Calculated07", botEngine: "Beast Striker", baseMmr: 650, consistency: 64, role: "Striker", color: "#EAB308" },
 
-  { botId: "bot:psyonix_plat_1", gamertag: "OctaneMain_EU", botEngine: "Psyonix AllStar+", baseMmr: 675, consistency: 66, role: "All-Rounder", color: "#06B6D4" },
-  { botId: "bot:psyonix_plat_2", gamertag: "PassPlayPlease", botEngine: "Psyonix AllStar+", baseMmr: 700, consistency: 68, role: "Playmaker", color: "#06B6D4" },
+  { botId: "bot:plat_1", gamertag: "OctaneMain_EU", botEngine: "Element Plat", baseMmr: 675, consistency: 66, role: "All-Rounder", color: "#06B6D4" },
+  { botId: "bot:plat_2", gamertag: "PassPlayPlease", botEngine: "Phoenix Plat", baseMmr: 700, consistency: 68, role: "Playmaker", color: "#06B6D4" },
   { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "TensorBot", baseMmr: 725, consistency: 69, role: "Striker", color: "#06B6D4" },
   { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", baseMmr: 760, consistency: 71, role: "Disruptor", color: "#06B6D4" },
   { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", baseMmr: 795, consistency: 72, role: "Striker", color: "#06B6D4" },
-  { botId: "bot:psyonix_plat_3", gamertag: "3rdManLife", botEngine: "Psyonix AllStar+", baseMmr: 820, consistency: 73, role: "3rd Man Anchor", color: "#06B6D4" },
+  { botId: "bot:plat_3", gamertag: "3rdManLife", botEngine: "ReliefBot Plat", baseMmr: 820, consistency: 73, role: "3rd Man Anchor", color: "#06B6D4" },
 
   { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", baseMmr: 865, consistency: 74, role: "All-Rounder", color: "#3B82F6" },
   { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Phoenix CS", baseMmr: 910, consistency: 76, role: "Playmaker", color: "#3B82F6" },
@@ -259,12 +259,14 @@ export class KickoffHubDO extends DurableObject {
         } catch {}
       }
 
-      // Upgrade to 51-bot persistent roster with roles & human consistency (preserves real players!)
-      const seedV4 = this.ctx.storage.sql
-        .exec("SELECT value FROM meta WHERE key = 'leaderboard_bots_v4'")
+      // Upgrade to 100% custom RLBot v5 51-bot roster (removes all Psyonix bots, preserves real players!)
+      const seedV5 = this.ctx.storage.sql
+        .exec("SELECT value FROM meta WHERE key = 'leaderboard_bots_v5'")
         .toArray();
-      if (seedV4.length === 0) {
+      if (seedV5.length === 0) {
         const now = Date.now();
+        // Remove legacy Psyonix bot rows only (NEVER touches real human players!)
+        this.ctx.storage.sql.exec("DELETE FROM leaderboard WHERE is_bot = 1 AND user_id LIKE 'bot:psyonix_%'");
         for (const bot of PERSISTENT_BOT_SEED) {
           const existing = this.ctx.storage.sql
             .exec("SELECT * FROM leaderboard WHERE user_id = ?", bot.botId)
@@ -298,7 +300,7 @@ export class KickoffHubDO extends DurableObject {
           }
         }
         this.ctx.storage.sql.exec(
-          "INSERT OR REPLACE INTO meta (key, value) VALUES ('leaderboard_bots_v4', ?)",
+          "INSERT OR REPLACE INTO meta (key, value) VALUES ('leaderboard_bots_v5', ?)",
           String(now)
         );
       }
@@ -817,6 +819,7 @@ export class KickoffHubDO extends DurableObject {
       lockedResult: room.lockedResult ?? null,
       matchConfig: room.matchConfig ?? null,
       activeMatch: room.activeMatch ?? null,
+      queueState: room.queueState ?? null,
       matchLoad,
     };
   }
@@ -1388,11 +1391,37 @@ export class KickoffHubDO extends DurableObject {
         break;
       }
 
+      case "BEGIN_QUEUE": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) return;
+        room.queueState = {
+          active: true,
+          playlist: String(msg.playlist || "ranked_2v2").slice(0, 32),
+          mode: normalizeMode(msg.mode, "2v2"),
+          targetMmr: Math.max(100, Math.min(2500, Math.round(Number(msg.targetMmr) || 600))),
+          startedAt: Date.now(),
+          phase: msg.phase === "found" ? "found" : "searching",
+        };
+        this.saveSquad(room);
+        this.broadcastSquad(room);
+        break;
+      }
+
+      case "CANCEL_QUEUE": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) return;
+        room.queueState = null;
+        this.saveSquad(room);
+        this.broadcastSquad(room);
+        break;
+      }
+
       case "BEGIN_MATCH_LAUNCH": {
         const room = this.findSquadByUser(me.userId);
         if (!room || room.hostUserId !== me.userId) return;
         room.status = "launching";
         room.activeMatch = null;
+        room.queueState = null;
         room.memberLoadState = {};
         for (const m of room.members) {
           room.memberLoadState[m.userId] =
@@ -1456,11 +1485,49 @@ export class KickoffHubDO extends DurableObject {
         break;
       }
 
+      case "SQUAD_MATCH_COMPLETED": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) return;
+        room.activeMatch = null;
+        room.memberLoadState = null;
+        room.queueState = null;
+        room.status = "lobby";
+        for (const m of room.members) m.ready = false;
+        this.saveSquad(room);
+        const onlineMap = this.getOnlineSocketMap();
+        for (const m of room.members) {
+          if (m.userId !== me.userId) {
+            this.sendJson(onlineMap.get(m.userId), {
+              type: "SQUAD_MATCH_COMPLETED",
+              result: msg.result,
+            });
+          }
+        }
+        this.broadcastSquad(room);
+        break;
+      }
+
+      case "SET_BOT_PLAYSTYLE": {
+        const botId = String(msg.botId || "").trim();
+        const playstyle = String(msg.playstyle || "").trim().slice(0, 32);
+        if (botId.startsWith("bot:") && playstyle) {
+          this.ctx.storage.sql.exec(
+            "UPDATE leaderboard SET role = ?, updated_at = ? WHERE user_id = ? AND is_bot = 1",
+            playstyle,
+            Date.now(),
+            botId
+          );
+          this.broadcastLeaderboard();
+        }
+        break;
+      }
+
       case "END_MATCH": {
         const room = this.findSquadByUser(me.userId);
         if (!room || room.hostUserId !== me.userId) return;
         room.activeMatch = null;
         room.memberLoadState = null;
+        room.queueState = null;
         room.status = "lobby";
         for (const m of room.members) m.ready = false;
         this.saveSquad(room);

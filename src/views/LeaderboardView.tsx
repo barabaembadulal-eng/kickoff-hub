@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { motion } from "motion/react";
-import { Bot, Crown, Radar, Search, Trophy, User } from "lucide-react";
+import { BarChart3, Bot, Crown, Radar, Search, Trophy, User } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 import {
   computeCompetitorRating,
@@ -15,7 +15,7 @@ type BoardSort = "peak" | "1v1" | "2v2" | "3v3" | "tournaments";
 type BoardFilter = "all" | "players" | "bots";
 
 export function LeaderboardView() {
-  const { leaderboard, profile } = useHubStore();
+  const { leaderboard, profile, setMyStatsModalOpen } = useHubStore();
   const [sortBy, setSortBy] = useState<BoardSort>("peak");
   const [filterBy, setFilterBy] = useState<BoardFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
@@ -65,6 +65,15 @@ export function LeaderboardView() {
         </div>
 
         <div className="flex items-center gap-3 flex-wrap">
+          <button
+            type="button"
+            onClick={() => setMyStatsModalOpen(true)}
+            className="h-9 px-3.5 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-xs tracking-wider flex items-center gap-1.5 press-scale"
+          >
+            <BarChart3 className="w-3.5 h-3.5" />
+            <span>MY STATS CARD</span>
+          </button>
+
           {/* Quick Tracker Search */}
           <div className="relative">
             <Search className="w-3.5 h-3.5 text-[#6D7588] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />

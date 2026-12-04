@@ -12,14 +12,21 @@ import {
 import { useHubStore } from "../store/hubStore";
 import { ARENA_PRESETS, getPresetBotsForMatch } from "../lib/catalog";
 import {
-  parseModeSizes,
   type DifficultyTier,
   type GameMode,
   type HardSubTier,
   type RLLobbyListing,
 } from "../types/hub";
 
-const CLOUD_MODES: GameMode[] = ["1v1", "2v2", "3v3"];
+const CLOUD_PRESET_MODES: Array<{ mode: GameMode; label: string; blueBots: number; orangeBots: number }> = [
+  { mode: "1v1", label: "1V1", blueBots: 0, orangeBots: 1 },
+  { mode: "1v2", label: "1V2", blueBots: 0, orangeBots: 2 },
+  { mode: "1v3", label: "1V3", blueBots: 0, orangeBots: 3 },
+  { mode: "1v4", label: "1V4", blueBots: 0, orangeBots: 4 },
+  { mode: "2v2", label: "2V2", blueBots: 1, orangeBots: 2 },
+  { mode: "2v4", label: "2V4", blueBots: 1, orangeBots: 4 },
+  { mode: "3v3", label: "3V3", blueBots: 2, orangeBots: 3 },
+];
 
 const CLOUD_RANKS: Array<{
   id: "diamond" | "champ" | "gc" | "ssl";
@@ -59,6 +66,8 @@ export function PublicServersView() {
   const [query, setQuery] = useState("");
   const [rankFilter, setRankFilter] = useState<"all" | "ssl" | "gc" | "champ" | "diamond">("all");
   const [cloudMode, setCloudMode] = useState<GameMode>("2v2");
+  const [cloudBlueBotCount, setCloudBlueBotCount] = useState<number>(1);
+  const [cloudOrangeBotCount, setCloudOrangeBotCount] = useState<number>(2);
   const [cloudDifficulty, setCloudDifficulty] = useState<DifficultyTier>("hard");
   const [cloudSubTier, setCloudSubTier] = useState<HardSubTier>("ssl");
   const [cloudArena, setCloudArena] = useState("Stadium_P");
@@ -107,34 +116,39 @@ export function PublicServersView() {
   }, [rocketHostBots, rankFilter, query]);
 
   const activeServer = rocketHostServers.find((s) => s.address === selectedRocketHostServer);
-  const { blueSize, orangeSize } = parseModeSizes(cloudMode);
+  const effectiveBlueSize = Math.max(1, Math.min(4, 1 + cloudBlueBotCount));
+  const effectiveOrangeSize = Math.max(1, Math.min(4, Math.max(1, cloudOrangeBotCount)));
+  const effectiveMode = `${effectiveBlueSize}v${effectiveOrangeSize}` as GameMode;
 
   const handleLaunchCloud = (botOverride?: string) => {
     const bot = botOverride ?? selectedBot;
-    const orangeBots = bot
-      ? Array.from({ length: orangeSize }, () => bot)
-      : getPresetBotsForMatch(
-          cloudDifficulty,
-          cloudSubTier,
-          "rockethost",
-          orangeSize,
-          rocketHostBots,
-          cloudMode
-        );
+    const orangeBots =
+      cloudOrangeBotCount <= 0
+        ? []
+        : bot
+          ? Array.from({ length: cloudOrangeBotCount }, () => bot)
+          : getPresetBotsForMatch(
+              cloudDifficulty,
+              cloudSubTier,
+              "rockethost",
+              cloudOrangeBotCount,
+              rocketHostBots,
+              effectiveMode
+            );
     const blueBots =
-      blueSize > 1
+      cloudBlueBotCount > 0
         ? getPresetBotsForMatch(
             cloudDifficulty,
             cloudSubTier,
             "rockethost",
-            blueSize - 1,
+            cloudBlueBotCount,
             rocketHostBots,
-            cloudMode
+            effectiveMode
           )
         : [];
 
     launchPublicCloudMatch({
-      mode: cloudMode,
+      mode: effectiveMode,
       difficulty: cloudDifficulty,
       hardSubTier: cloudSubTier,
       arena: cloudArena,
@@ -184,21 +198,77 @@ export function PublicServersView() {
               Quick Cloud Bot Match
             </div>
 
-            <div className="grid grid-cols-3 gap-1">
-              {CLOUD_MODES.map((m) => (
-                <button
-                  key={m}
-                  type="button"
-                  onClick={() => setCloudMode(m)}
-                  className={`h-8 rounded text-xs font-fc tracking-wide transition-colors press-scale ${
-                    cloudMode === m
-                      ? "bg-[#D9FF3F] text-[#090A0D]"
-                      : "bg-[#151821] text-[#9AA3B5] hover:bg-[#1E222E] hover:text-white"
-                  }`}
-                >
-                  {m.toUpperCase()}
-                </button>
-              ))}
+            <div className="grid grid-cols-4 gap-1">
+              {CLOUD_PRESET_MODES.map((p) => {
+                const active = cloudBlueBotCount === p.blueBots && cloudOrangeBotCount === p.orangeBots;
+                return (
+                  <button
+                    key={p.mode}
+                    type="button"
+                    onClick={() => {
+                      setCloudMode(p.mode);
+                      setCloudBlueBotCount(p.blueBots);
+                      setCloudOrangeBotCount(p.orangeBots);
+                    }}
+                    className={`h-8 rounded text-xs font-fc tracking-wide transition-colors press-scale ${
+                      active
+                        ? "bg-[#D9FF3F] text-[#090A0D]"
+                        : "bg-[#151821] text-[#9AA3B5] hover:bg-[#1E222E] hover:text-white"
+                    }`}
+                  >
+                    {p.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* Independent Team Bot Counts (1v3, 1v4, 2v4, custom asymmetric setups) */}
+            <div className="grid grid-cols-2 gap-2">
+              <div className="rounded bg-[#121621] border border-[#232A3C] px-2.5 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-sky-400">
+                  Blue Bots (Teammates)
+                </div>
+                <div className="mt-1.5 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => setCloudBlueBotCount((c) => Math.max(0, c - 1))}
+                    className="w-7 h-7 rounded bg-[#1B2030] hover:bg-[#262E44] text-white font-bold text-sm"
+                  >
+                    –
+                  </button>
+                  <span className="font-mono-num text-sm font-bold text-white">{cloudBlueBotCount}</span>
+                  <button
+                    type="button"
+                    onClick={() => setCloudBlueBotCount((c) => Math.min(3, c + 1))}
+                    className="w-7 h-7 rounded bg-[#1B2030] hover:bg-[#262E44] text-white font-bold text-sm"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
+
+              <div className="rounded bg-[#121621] border border-[#232A3C] px-2.5 py-2">
+                <div className="text-[10px] font-semibold uppercase tracking-wider text-orange-400">
+                  Orange Bots (Opponents)
+                </div>
+                <div className="mt-1.5 flex items-center justify-between">
+                  <button
+                    type="button"
+                    onClick={() => setCloudOrangeBotCount((c) => Math.max(0, c - 1))}
+                    className="w-7 h-7 rounded bg-[#1B2030] hover:bg-[#262E44] text-white font-bold text-sm"
+                  >
+                    –
+                  </button>
+                  <span className="font-mono-num text-sm font-bold text-white">{cloudOrangeBotCount}</span>
+                  <button
+                    type="button"
+                    onClick={() => setCloudOrangeBotCount((c) => Math.min(4, c + 1))}
+                    className="w-7 h-7 rounded bg-[#1B2030] hover:bg-[#262E44] text-white font-bold text-sm"
+                  >
+                    +
+                  </button>
+                </div>
+              </div>
             </div>
 
             <div className="grid grid-cols-4 gap-1">
@@ -307,7 +377,7 @@ export function PublicServersView() {
             >
               <Play className="w-4 h-4 fill-current" />
               <span>
-                HOST CLOUD {cloudMode.toUpperCase()} · {selectedBot || activeRank.short}
+                HOST CLOUD {1 + cloudBlueBotCount}V{cloudOrangeBotCount} · {selectedBot || activeRank.short}
               </span>
             </button>
           )}

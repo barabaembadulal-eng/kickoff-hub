@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useMemo } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Toaster } from "sonner";
 import { TopBroadcastBar } from "./components/TopBroadcastBar";
@@ -7,6 +7,8 @@ import { FriendsDrawer } from "./components/FriendsDrawer";
 import { SetupModal } from "./components/SetupModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { EacBlockModal } from "./components/EacBlockModal";
+import { PostMatchModal } from "./components/PostMatchModal";
+import { CompetitorTrackerModal } from "./components/CompetitorTrackerModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PlayHubView } from "./views/PlayHubView";
 import { TournamentsView } from "./views/TournamentsView";
@@ -16,10 +18,92 @@ import { PublicServersView } from "./views/PublicServersView";
 import { GarageView } from "./views/GarageView";
 import { useHubStore } from "./store/hubStore";
 import { useGamepadAndShortcuts } from "./hooks/useGamepad";
+import type { LeaderboardEntry } from "./types/hub";
+import { computeCompetitorRating, getHumanConsistencyForMmr } from "./lib/mmrEngine";
 
 export function App() {
   const activeTab = useHubStore((s) => s.activeTab);
   const bootstrap = useHubStore((s) => s.bootstrap);
+  const postMatchModalOpen = useHubStore((s) => s.postMatchModalOpen);
+  const setPostMatchModalOpen = useHubStore((s) => s.setPostMatchModalOpen);
+  const latestMatchReport = useHubStore((s) => s.latestMatchReport);
+  const myStatsModalOpen = useHubStore((s) => s.myStatsModalOpen);
+  const setMyStatsModalOpen = useHubStore((s) => s.setMyStatsModalOpen);
+  const setActiveTab = useHubStore((s) => s.setActiveTab);
+  const startMatchQueue = useHubStore((s) => s.startMatchQueue);
+  const leaderboard = useHubStore((s) => s.leaderboard);
+  const profile = useHubStore((s) => s.profile);
+  const displayName = useHubStore((s) => s.displayName);
+  const career = useHubStore((s) => s.career);
+
+  const myTrackerEntry = useMemo<LeaderboardEntry | null>(() => {
+    if (!myStatsModalOpen) return null;
+    if (profile?.userId) {
+      const fromBoard = leaderboard.find((e) => e.userId === profile.userId);
+      if (fromBoard) return fromBoard;
+    }
+    const pls = career?.playlists || {};
+    const m1 = pls.ranked_1v1?.mmr ?? 600;
+    const m2 = pls.ranked_2v2?.mmr ?? 600;
+    const m3 = pls.ranked_3v3?.mmr ?? 600;
+    const peakMmr = Math.max(m1, m2, m3);
+    const history = career?.matchHistory || [];
+    const wins = Object.values(pls).reduce((a, p) => a + (p?.wins || 0), 0);
+    const losses = Object.values(pls).reduce((a, p) => a + (p?.losses || 0), 0);
+    const goals = history.reduce((a, m) => a + (m.scoreboard?.goals || 0), 0);
+    const assists = history.reduce((a, m) => a + (m.scoreboard?.assists || 0), 0);
+    const saves = history.reduce((a, m) => a + (m.scoreboard?.saves || 0), 0);
+    const shots = history.reduce((a, m) => a + (m.scoreboard?.shots || 0), 0);
+    const recentMatches = history.slice(0, 12).map((m) => ({
+      score: `${m.blueScore}-${m.orangeScore}`,
+      won: m.won,
+      opponent: m.opponents?.[0] || "Custom Bot",
+      arena: m.arena || "Stadium_P",
+      mode: m.mode || "2v2",
+      goals: m.scoreboard?.goals || 0,
+      assists: m.scoreboard?.assists || 0,
+      saves: m.scoreboard?.saves || 0,
+      shots: m.scoreboard?.shots || 0,
+      rating: computeCompetitorRating({
+        wins: m.won ? 1 : 0,
+        losses: m.won ? 0 : 1,
+        goalsPerGame: m.scoreboard?.goals || 0,
+        assistsPerGame: m.scoreboard?.assists || 0,
+        savesPerGame: m.scoreboard?.saves || 0,
+        shotsPerGame: m.scoreboard?.shots || 0,
+        mmr: m.mmrAfter,
+      }),
+      mmrDelta: m.mmrDelta,
+      mmrAfter: m.mmrAfter,
+      ts: m.timestamp,
+    }));
+    const mmrHistory = [...history].reverse().slice(-24).map((m) => m.mmrAfter);
+    return {
+      rank: leaderboard.filter((e) => e.peakMmr > peakMmr).length + 1,
+      userId: profile?.userId || "local-player",
+      displayName: profile?.displayName || displayName || "Player",
+      friendCode: profile?.friendCode || "LOCAL#0001",
+      avatarColor: profile?.avatarColor || "#D9FF3F",
+      mmr1v1: m1,
+      mmr2v2: m2,
+      mmr3v3: m3,
+      peakMmr,
+      wins,
+      losses,
+      tournamentWins: career?.tournamentWins ?? 0,
+      online: true,
+      isBot: false,
+      role: "Competitor",
+      consistency: getHumanConsistencyForMmr(peakMmr),
+      goals,
+      assists,
+      saves,
+      shots,
+      recentMatches,
+      mmrHistory: mmrHistory.length > 0 ? mmrHistory : [peakMmr],
+      updatedAt: Date.now(),
+    };
+  }, [myStatsModalOpen, profile, leaderboard, career, displayName]);
 
   useGamepadAndShortcuts();
 
@@ -86,6 +170,25 @@ export function App() {
       <SetupModal />
       <SettingsModal />
       <EacBlockModal />
+
+      {postMatchModalOpen && latestMatchReport && (
+        <PostMatchModal
+          summary={latestMatchReport}
+          onClose={() => setPostMatchModalOpen(false)}
+          onQueueAgain={(playlist, mode) => {
+            setActiveTab("match");
+            startMatchQueue(playlist, mode);
+          }}
+          onOpenMyStats={() => setMyStatsModalOpen(true)}
+          onOpenCoach={() => setActiveTab("coach")}
+        />
+      )}
+
+      <CompetitorTrackerModal
+        entry={myTrackerEntry}
+        isMe={true}
+        onClose={() => setMyStatsModalOpen(false)}
+      />
 
       <Toaster
         position="bottom-right"

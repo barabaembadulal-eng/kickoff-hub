@@ -1,12 +1,14 @@
 import { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import { Bot, ShieldCheck, Sparkles, TrendingUp, Trophy, User, X } from "lucide-react";
-import type { LeaderboardEntry, TrackerMatchLog } from "../types/hub";
+import type { BotPlaystyle, LeaderboardEntry, TrackerMatchLog } from "../types/hub";
 import {
+  BOT_PLAYSTYLES,
   computeCompetitorRating,
   getHumanConsistencyForMmr,
   getRankFromMmr,
 } from "../lib/mmrEngine";
+import { useHubStore } from "../store/hubStore";
 import { RankEmblem } from "./RankEmblem";
 import { RadarStatChart, type RadarAxisPoint } from "./RadarStatChart";
 
@@ -87,6 +89,8 @@ function MmrSparkline({ points, accent }: { points: number[]; accent: string }) 
 
 export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrackerModalProps) {
   const [tilt, setTilt] = useState({ rx: 0, ry: 0, gx: 50, gy: 50 });
+  const botPlaystyles = useHubStore((s) => s.botPlaystyles);
+  const setBotPlaystyle = useHubStore((s) => s.setBotPlaystyle);
 
   const stats = useMemo(() => {
     if (!entry) return null;
@@ -299,6 +303,26 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
                       </span>
                     </div>
                   </div>
+
+                  {/* Interactive Bot Playstyle Customizer */}
+                  {entry.isBot && (
+                    <div className="mt-2.5 flex items-center justify-between gap-3 bg-[#0A0D14]/75 rounded px-3 py-2 border border-white/8">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9AA6BD]">
+                        Bot Playstyle
+                      </span>
+                      <select
+                        value={botPlaystyles[entry.userId] || (entry.role as BotPlaystyle) || "Balanced"}
+                        onChange={(e) => setBotPlaystyle(entry.userId, e.target.value as BotPlaystyle)}
+                        className="h-7 px-2 rounded bg-[#141925] border border-[#2A3348] text-[11px] font-medium text-[#D9FF3F] focus:outline-none focus:border-[#D9FF3F]"
+                      >
+                        {BOT_PLAYSTYLES.map((style) => (
+                          <option key={style} value={style} className="bg-[#0B0E16] text-white">
+                            {style}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
                 </motion.div>
 
                 {/* MMR Progression Sparkline */}

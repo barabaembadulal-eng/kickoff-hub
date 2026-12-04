@@ -555,19 +555,27 @@ test("Permanent 1-to-1 bot identities never change names and scale cleanly by MM
   assert.equal(c1.botId, c2.botId);
   assert.equal(c1.gamertag, c2.gamertag);
 
-  // Every bot in PERSISTENT_BOT_ROSTER has unique botId and unique gamertag
+  // Every bot in PERSISTENT_BOT_ROSTER has unique botId, unique gamertag, and ZERO Psyonix defaults!
   assert.equal(new Set(PERSISTENT_BOT_ROSTER.map((b) => b.botId)).size, PERSISTENT_BOT_ROSTER.length);
   assert.equal(new Set(PERSISTENT_BOT_ROSTER.map((b) => b.gamertag)).size, PERSISTENT_BOT_ROSTER.length);
+  assert.ok(PERSISTENT_BOT_ROSTER.every((b) => b.kind === "rlbot"), "ZERO Psyonix bots allowed in v1.2.0 roster");
 
+  const sampleCustomBots = [
+    { name: "TensorBot", agentId: "rlbot/tensorbot", configPath: "C:\\RLBot5\\tensorbot.toml", tier: "easy" as const, subTier: "diamond" as const },
+    { name: "Element", agentId: "rlbot/element", configPath: "C:\\RLBot5\\element.toml", tier: "easy" as const, subTier: "diamond" as const },
+    { name: "Beast", agentId: "rlbot/beast", configPath: "C:\\RLBot5\\beast.toml", tier: "easy" as const, subTier: "diamond" as const },
+    { name: "Kira", agentId: "rlbot/kira", configPath: "C:\\RLBot5\\kira.toml", tier: "easy" as const, subTier: "diamond" as const },
+  ];
   const goldAssigned = selectMmrMatchedBots({
     targetMmr: 590,
     count: 3,
     mode: "3v3",
-    installedBots: [],
+    installedBots: sampleCustomBots,
   });
   assert.equal(goldAssigned.length, 3);
   assert.equal(new Set(goldAssigned.map((b) => b.botId)).size, 3);
-  assert.ok(goldAssigned.every((b) => b.kind === "psyonix"));
+  assert.ok(goldAssigned.every((b) => b.kind === "rlbot" && Boolean(b.configPath)));
+  assert.ok(goldAssigned.every((b) => b.estimatedMmr <= 690), "Gold queue stays strictly in Gold rank band");
 
   const toml = buildMatchToml({
     mapUpk: "Stadium_P",
@@ -755,4 +763,41 @@ test("v1.1.0 51-bot roster enforces strict Diamond ceiling, human-like consisten
   const ratingBronze = computeCompetitorRating({ wins: 2, losses: 18, goalsPerGame: 0.4, assistsPerGame: 0.1, savesPerGame: 0.3, consistency: 40, mmr: 180 });
   assert.ok(ratingSsl > ratingBronze);
   assert.ok(ratingSsl <= 2.0 && ratingBronze >= 0.5);
+});
+
+test("v1.2.0 HostUdpTunnel preserves relay fallback under asymmetric/symmetric NAT", async () => {
+  const mockRlServer = dgram.createSocket("udp4");
+  await new Promise<void>((r) => mockRlServer.bind(0, "127.0.0.1", r));
+  const mockRlPort = mockRlServer.address().port;
+  mockRlServer.on("message", (msg, rinfo) => {
+    mockRlServer.send(Buffer.from(`ECHO:${msg.toString("utf8")}`), rinfo.port, rinfo.address);
+  });
+
+  const relayedBack: Array<{ peerId: string; frameB64: string }> = [];
+  const sessionKey = generateSessionKey();
+  const hostTunnel = new HostUdpTunnel({
+    sessionKey,
+    rlTargetPort: mockRlPort,
+    allowedPeerIds: ["sym-nat-friend"],
+    onRelayOut: (peerId, frameB64) => relayedBack.push({ peerId, frameB64 }),
+  });
+  const hostInfo = await hostTunnel.start(0);
+
+  // Even if a one-way UDP PUNCH arrived from friend, DATA arriving over WebSocket relay MUST reply over relay!
+  const punchFrame = encryptTunnelFrame(sessionKey, 0x50, "sym-nat-friend", Buffer.from("PUNCH"));
+  const sender = dgram.createSocket("udp4");
+  sender.send(punchFrame, hostInfo.localPort, "127.0.0.1");
+  await new Promise((r) => setTimeout(r, 80));
+
+  const dataFrame = encryptTunnelFrame(sessionKey, 0x4b, "sym-nat-friend", Buffer.from("UE3-JOIN-REQ"));
+  hostTunnel.ingestRelayFrame(dataFrame.toString("base64"));
+  await new Promise((r) => setTimeout(r, 150));
+
+  assert.ok(relayedBack.length >= 1, "Replies MUST flow back over relay when client sends DATA via relay");
+  const dec = decryptTunnelFrame(sessionKey, Buffer.from(relayedBack[0].frameB64, "base64"));
+  assert.equal(dec?.payload.toString("utf8"), "ECHO:UE3-JOIN-REQ");
+
+  sender.close();
+  hostTunnel.close();
+  mockRlServer.close();
 });

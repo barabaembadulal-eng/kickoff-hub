@@ -304,7 +304,13 @@ export class HostUdpTunnel {
     if (srcIp && srcPort) {
       peer.remoteIp = srcIp;
       peer.remotePort = srcPort;
-      peer.mode = "direct_p2p";
+      // Only switch outbound replies to direct UDP once bidirectional UDP is confirmed (PONG or direct DATA)
+      if (magic === PACKET_MAGIC_PONG || magic === PACKET_MAGIC_DATA) {
+        peer.mode = "direct_p2p";
+      }
+    } else if (magic === PACKET_MAGIC_DATA) {
+      // Data arrived via WebSocket relay (e.g. client behind symmetric NAT) — keep replies on relay!
+      peer.mode = "relayed";
     }
 
     if (magic === PACKET_MAGIC_PUNCH && srcIp && srcPort) {

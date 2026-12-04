@@ -4,6 +4,7 @@ import type {
   DetectedInstall,
   DiscoveredBot,
   HardwareAdvice,
+  MatchTelemetrySummary,
   ProcessSafetyReport,
   ProvisioningSnapshot,
   RLLobbyListing,
@@ -89,7 +90,21 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
-  stopMatch: () => apiFetch<{ ok: true }>("/api/match/stop", { method: "POST", body: "{}" }),
+  stopMatch: () =>
+    apiFetch<{
+      ok: true;
+      finalized?: boolean;
+      summary?: MatchTelemetrySummary | null;
+      career?: CareerProfile | null;
+    }>("/api/match/stop", { method: "POST", body: "{}" }),
+  recordSquadMatchResult: (payload: Record<string, unknown>) =>
+    apiFetch<{ ok: true; summary: MatchTelemetrySummary; career: CareerProfile }>(
+      "/api/career/record-squad-result",
+      {
+        method: "POST",
+        body: JSON.stringify(payload),
+      }
+    ),
   sendRelayIn: (payloadB64: string) =>
     apiFetch<{ ok: true }>("/api/tunnel/relay-in", {
       method: "POST",

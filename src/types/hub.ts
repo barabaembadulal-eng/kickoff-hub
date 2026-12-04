@@ -200,6 +200,23 @@ export interface SquadMatchLoadState {
   }>;
 }
 
+export type BotPlaystyle =
+  | "Balanced"
+  | "Aggressive Striker"
+  | "Defensive Anchor"
+  | "Demo / Disruptor"
+  | "Mechanical Carry"
+  | "Passing Playmaker";
+
+export interface SquadQueueState {
+  active: boolean;
+  playlist: string;
+  mode: GameMode;
+  targetMmr: number;
+  startedAt: number;
+  phase: "searching" | "found";
+}
+
 export interface SquadActiveMatch {
   transport: TransportMode;
   mode: GameMode;
@@ -262,6 +279,7 @@ export interface SquadState {
     wasTieBreak: boolean;
   } | null;
   activeMatch?: SquadActiveMatch | null;
+  queueState?: SquadQueueState | null;
   matchLoad?: SquadMatchLoadState | null;
 }
 
@@ -373,6 +391,9 @@ export interface BotMmrUpdate {
   mmrBefore: number;
   mmrAfter: number;
   mmrDelta: number;
+  role?: string;
+  playstyle?: BotPlaystyle;
+  consistency?: number;
 }
 
 export interface MatchTelemetrySummary {
@@ -386,7 +407,7 @@ export interface MatchTelemetrySummary {
   orangeScore: number;
   humanTeam: 0 | 1;
   isOvertime: boolean;
-  endReason?: "normal" | "overtime" | "mercy_rule";
+  endReason?: "normal" | "overtime" | "mercy_rule" | "forfeit";
   durationSeconds: number;
   mmrBefore: number;
   mmrAfter: number;

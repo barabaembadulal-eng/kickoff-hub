@@ -1,6 +1,7 @@
 import { useState } from "react";
 import {
   Award,
+  BarChart3,
   Check,
   Crosshair,
   Play,
@@ -13,10 +14,12 @@ import {
 } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 import {
+  BOT_PLAYSTYLES,
   CALIBRATION_PRESETS,
   getRankFromMmr,
   type PlaylistId,
 } from "../lib/mmrEngine";
+import type { BotPlaystyle } from "../types/hub";
 import { RankEmblem } from "../components/RankEmblem";
 import { MatchArenaView } from "./MatchArenaView";
 
@@ -77,13 +80,28 @@ const PLAYLIST_CARDS: Array<{
 ];
 
 function describeBracketOpponents(mmr: number): string {
-  if (mmr < 360) return "Psyonix Beginner / Rookie · Realistic Names";
-  if (mmr < 655) return "Psyonix Pro / All-Star · Realistic Names";
-  if (mmr < 835) return "Entry RLBot (TensorBot, Beast, Kira)";
-  if (mmr < 1075) return "Diamond RLBot (Element, Phoenix CS)";
-  if (mmr < 1435) return "Champ RLBot (Kilobyte, Necto, Willo)";
-  if (mmr < 1860) return "GC RLBot (Wisp, Nexto, Megabyte, Rain)";
-  return "SSL RLBot (Chronos, Galactus, Ripple, Seer)";
+  if (mmr < 295) return "Bronze Custom Bots (NoobBlack, TensorBot Lite · 38–44% Cons.)";
+  if (mmr < 475) return "Silver Custom Bots (TensorBot, Beast, Kira Rookie · 46–54% Cons.)";
+  if (mmr < 655) return "Gold Custom Bots (Element Gold, ReliefBot Gold · 56–64% Cons.)";
+  if (mmr < 835) return "Platinum Custom Bots (TensorBot, Beast, Kira · 66–73% Cons.)";
+  if (mmr < 1075) return "Diamond Custom Bots (Element, Phoenix CS, ReliefBot · 74–80% Cons.)";
+  if (mmr < 1435) return "Champion Custom Bots (Kilobyte, Necto, Ducky, Willo · 82–88% Cons.)";
+  if (mmr < 1860) return "GC Custom Bots (Wisp, Nexto, Megabyte, Rain · 89–94% Cons.)";
+  return "SSL Custom Bots (Chronos, Galactus, Ripple, Seer, LeBot · 95–98% Cons.)";
+}
+
+function formatQueueClock(totalSec: number): string {
+  const s = Math.max(0, Math.floor(totalSec));
+  const mins = Math.floor(s / 60);
+  const secs = s % 60;
+  return `${mins}:${String(secs).padStart(2, "0")}`;
+}
+
+function describeQueueStage(elapsedSec: number, targetMmr: number): string {
+  if (elapsedSec < 5) return `SEARCHING PRIVATE POOL · ~${targetMmr} MMR`;
+  if (elapsedSec < 11) return `EXPANDING SKILL RANGE (±50 MMR)...`;
+  if (elapsedSec < 16) return `MATCHING CUSTOM RANKED BOTS & ROLES...`;
+  return `RESERVING ENCRYPTED PRIVATE ARENA...`;
 }
 
 export function PlayHubView() {
@@ -96,6 +114,9 @@ export function PlayHubView() {
     launchPercent,
     launchMessage,
     inOfflineMatch,
+    globalBotPlaystyle,
+    setGlobalBotPlaystyle,
+    setMyStatsModalOpen,
     startMatchQueue,
     cancelMatchQueue,
     joinLeaderActiveMatch,
@@ -206,7 +227,29 @@ export function PlayHubView() {
           </span>
         </div>
 
-        <div className="flex items-center gap-2.5">
+        <div className="flex items-center gap-2 flex-wrap">
+          <select
+            value={globalBotPlaystyle}
+            onChange={(e) => setGlobalBotPlaystyle(e.target.value as BotPlaystyle)}
+            title="Custom Bot Playstyle"
+            className="h-8 px-2.5 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] focus:outline-none focus:border-[#D9FF3F]"
+          >
+            {BOT_PLAYSTYLES.map((style) => (
+              <option key={style} value={style} className="bg-[#0E1015]">
+                Bot Style: {style}
+              </option>
+            ))}
+          </select>
+
+          <button
+            type="button"
+            onClick={() => setMyStatsModalOpen(true)}
+            className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
+          >
+            <BarChart3 className="w-3.5 h-3.5 text-[#D9FF3F]" />
+            <span>My Stats Card</span>
+          </button>
+
           <button
             type="button"
             onClick={() => setCalibrateOpen((v) => !v)}
@@ -394,10 +437,12 @@ export function PlayHubView() {
                         <div className="font-fc text-xs text-white tracking-wider truncate">
                           {queueState.phase === "found"
                             ? `MATCH FOUND · JOINING IN ${queueState.countdownSec}...`
-                            : `SEARCHING ${queueState.mode.toUpperCase()} · 0:0${queueState.elapsedSec}`}
+                            : `SEARCHING ${queueState.mode.toUpperCase()} · ${formatQueueClock(queueState.elapsedSec)}`}
                         </div>
-                        <div className="font-mono-num text-[10px] text-[#8B94A7]">
-                          PRIVATE MATCHMAKING · ~{queueState.targetMmr} MMR
+                        <div className="font-mono-num text-[10px] text-[#8B94A7] truncate">
+                          {queueState.phase === "found"
+                            ? "PRIVATE ENCRYPTED ARENA READY"
+                            : describeQueueStage(queueState.elapsedSec, queueState.targetMmr)}
                         </div>
                       </div>
                     </div>
@@ -438,6 +483,22 @@ export function PlayHubView() {
                   <X className="w-4 h-4" />
                   <span>END MATCH &amp; RETURN</span>
                 </button>
+              ) : !isLeader && squad?.queueState?.active ? (
+                <div className="h-12 px-4 rounded bg-[#141925] border border-[#D9FF3F]/60 flex items-center justify-between">
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <Radio className="w-4 h-4 text-[#D9FF3F] animate-pulse shrink-0" />
+                    <div className="min-w-0">
+                      <div className="font-fc text-xs text-white tracking-wider truncate">
+                        {squad.queueState.phase === "found"
+                          ? "MATCH FOUND · LEADER LAUNCHING..."
+                          : `PARTY QUEUING ${squad.queueState.mode.toUpperCase()}...`}
+                      </div>
+                      <div className="font-mono-num text-[10px] text-[#8B94A7] truncate">
+                        PRIVATE SQUAD QUEUE · ~{squad.queueState.targetMmr} MMR
+                      </div>
+                    </div>
+                  </div>
+                </div>
               ) : !isLeader && squad?.status === "launching" ? (
                 <div className="relative w-full h-12 rounded bg-[#151821] border border-[#D9FF3F]/50 overflow-hidden select-none">
                   <div

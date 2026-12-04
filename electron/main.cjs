@@ -102,8 +102,8 @@ function showMercyOverlay(payload) {
       ? `MERCY RULE WARNING · ${payload.blueScore} – ${payload.orangeScore} (+20 LEAD)`
       : `MERCY RULE WARNING · ${payload.blueScore} – ${payload.orangeScore} (-20 DEFICIT)`;
     const subtext = payload?.humanLeading
-      ? "If 1 more goal is scored, Rocket League will close automatically and you will WIN MMR."
-      : "If 1 more goal is scored, Rocket League will close automatically and you will LOSE MMR.";
+      ? "If 1 more goal is scored, the match server will end automatically and you will WIN MMR."
+      : "If 1 more goal is scored, the match server will end automatically and you will LOSE MMR.";
 
     const html = `<!doctype html>
 <html>
@@ -298,10 +298,17 @@ app.whenReady().then(async () => {
           mainWindow.restore();
         }
         mainWindow.show();
+        // Pulse always-on-top briefly so Kickoff Hub reliably surfaces over borderless/fullscreen Rocket League
+        mainWindow.setAlwaysOnTop(true, "screen-saver");
         mainWindow.focus();
         if (wasFullscreenBeforeMinimize && !mainWindow.isFullScreen()) {
           mainWindow.setFullScreen(true);
         }
+        setTimeout(() => {
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.setAlwaysOnTop(false);
+          }
+        }, 1200);
       },
       toggleFullscreen: () => {
         if (!mainWindow || mainWindow.isDestroyed()) return false;

@@ -11,6 +11,7 @@ import {
 } from "../lib/bakkesLoadout";
 import {
   parseModeSizes,
+  type BotPlaystyle,
   type CareerProfile,
   type ComponentStatus,
   DetectedInstall,
@@ -195,6 +196,14 @@ interface HubStore {
   // Career MMR, Ranked/Casual Queue, Tournaments, Leaderboard & Live Coach
   career: CareerProfile | null;
   latestMatchReport: MatchTelemetrySummary | null;
+  postMatchModalOpen: boolean;
+  setPostMatchModalOpen: (open: boolean) => void;
+  myStatsModalOpen: boolean;
+  setMyStatsModalOpen: (open: boolean) => void;
+  globalBotPlaystyle: BotPlaystyle;
+  setGlobalBotPlaystyle: (style: BotPlaystyle) => void;
+  botPlaystyles: Record<string, BotPlaystyle>;
+  setBotPlaystyle: (botId: string, style: BotPlaystyle) => void;
   leaderboard: LeaderboardEntry[];
   tournaments: TournamentRecord[];
   queueState: {
@@ -591,6 +600,24 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   career: null,
   latestMatchReport: null,
+  postMatchModalOpen: false,
+  setPostMatchModalOpen: (postMatchModalOpen) => set({ postMatchModalOpen }),
+  myStatsModalOpen: false,
+  setMyStatsModalOpen: (myStatsModalOpen) => set({ myStatsModalOpen }),
+  globalBotPlaystyle: loadLocalPref<BotPlaystyle>("globalBotPlaystyle", "Balanced"),
+  setGlobalBotPlaystyle: (style) => {
+    saveLocalPref("globalBotPlaystyle", style);
+    set({ globalBotPlaystyle: style });
+    toast.success(`Bot playstyle set to ${style}`);
+  },
+  botPlaystyles: loadLocalPref<Record<string, BotPlaystyle>>("botPlaystyles", {}),
+  setBotPlaystyle: (botId, style) => {
+    const next = { ...get().botPlaystyles, [botId]: style };
+    saveLocalPref("botPlaystyles", next);
+    set({ botPlaystyles: next });
+    sendSignalingReliable({ type: "SET_BOT_PLAYSTYLE", botId, playstyle: style });
+    toast.success(`Updated bot playstyle to ${style}`);
+  },
   leaderboard: [],
   tournaments: [],
   queueState: {
@@ -696,6 +723,9 @@ export const useHubStore = create<HubStore>((set, get) => ({
       clearInterval(queueInterval);
       queueInterval = null;
     }
+    if (get().squad && get().squad?.hostUserId === get().profile?.userId) {
+      sendSignalingReliable({ type: "CANCEL_QUEUE" });
+    }
     set((s) => ({
       queueState: { ...s.queueState, active: false, phase: "idle", elapsedSec: 0, countdownSec: 3 },
     }));
@@ -712,17 +742,21 @@ export const useHubStore = create<HubStore>((set, get) => ({
       set({ eacModalOpen: true });
       return;
     }
-    if (!s.provisioning?.fastJoinReady) {
+    if (!s.provisioning?.localHostReady) {
       set({ setupModalOpen: true });
-      toast.info("Install RLBot v5 Server Core (~5.6 MB) in Packages first.");
+      toast.info(
+        "Install the Local Botpack in Packages (~3 min once) — Kickoff Hub uses 100% custom ranked bots (zero Psyonix defaults)."
+      );
       return;
     }
 
     const targetMmr = s.career?.playlists?.[playlist]?.mmr ?? 600;
-    const searchDuration = 3 + Math.floor(Math.random() * 3); // authentic 3–5s matchmaking search
+    // Authentic Rocket League queue duration: 12–22 seconds with live stages synced across squad
+    const searchDuration = 12 + Math.floor(Math.random() * 11);
     if (queueInterval) clearInterval(queueInterval);
 
     set({
+      postMatchModalOpen: false,
       queueState: {
         active: true,
         phase: "searching",
@@ -733,6 +767,16 @@ export const useHubStore = create<HubStore>((set, get) => ({
         targetMmr,
       },
     });
+
+    if (s.squad && s.squad.members.length > 1) {
+      sendSignalingReliable({
+        type: "BEGIN_QUEUE",
+        playlist,
+        mode,
+        targetMmr,
+        phase: "searching",
+      });
+    }
 
     let elapsed = 0;
     let countdown = 3;
@@ -748,6 +792,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
         elapsed += 1;
         if (elapsed >= searchDuration) {
           set({ queueState: { ...cur, phase: "found", elapsedSec: elapsed, countdownSec: 3 } });
+          if (get().squad && (get().squad?.members.length ?? 0) > 1) {
+            sendSignalingReliable({
+              type: "BEGIN_QUEUE",
+              playlist,
+              mode,
+              targetMmr,
+              phase: "found",
+            });
+          }
         } else {
           set({ queueState: { ...cur, elapsedSec: elapsed } });
         }
@@ -796,6 +849,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
             mapUpk: st.selectedArena,
             playerMmr: targetMmr,
             liveBotMmrs,
+            botPlaystyles: st.botPlaystyles,
+            globalBotPlaystyle: st.globalBotPlaystyle,
             isSquad: isMulti,
             squadBlueHumans,
             squadOrangeHumans: 0,
@@ -1081,17 +1136,37 @@ export const useHubStore = create<HubStore>((set, get) => ({
           set({
             career: data.career,
             latestMatchReport: data.summary,
+            postMatchModalOpen: true,
             inOfflineMatch: false,
             launching: false,
             launchStage: "idle",
             launchPercent: 0,
-            activeTab: "coach",
           });
           get().syncCareerToLeaderboard();
           if (data.summary.botMmrUpdates && data.summary.botMmrUpdates.length > 0) {
             sendSignalingReliable({
               type: "REPORT_BOT_MATCH_RESULTS",
               updates: data.summary.botMmrUpdates,
+            });
+          }
+          // Broadcast exact match result to all squadmates so their MMR, Stats Cards & Post-Match Modal update too!
+          const curSq = get().squad;
+          if (curSq && curSq.hostUserId === get().profile?.userId && curSq.members.length > 1) {
+            sendSignalingReliable({
+              type: "SQUAD_MATCH_COMPLETED",
+              result: {
+                playlist: data.summary.playlist,
+                mode: data.summary.mode,
+                arena: data.summary.arena,
+                blueScore: data.summary.blueScore,
+                orangeScore: data.summary.orangeScore,
+                isOvertime: data.summary.isOvertime,
+                endReason: data.summary.endReason || "normal",
+                opponentAvgMmr: data.summary.opponentAvgMmr,
+                opponents: data.summary.opponents,
+                teammates: data.summary.teammates,
+                durationSeconds: data.summary.durationSeconds,
+              },
             });
           }
           if (data.summary.tournamentId && data.summary.tournamentMatchId) {
@@ -1365,6 +1440,32 @@ export const useHubStore = create<HubStore>((set, get) => ({
             break;
           case "MATCH_READY": {
             await get().joinLeaderActiveMatch(msg.match);
+            break;
+          }
+          case "SQUAD_MATCH_COMPLETED": {
+            const res = msg.result || {};
+            const meId = get().profile?.userId || "";
+            const myTeam = get().squad?.members.find((m) => m.userId === meId)?.team;
+            try {
+              const recorded = await desktopApi.recordSquadMatchResult({
+                ...res,
+                humanTeam: myTeam === "orange" ? 1 : 0,
+              });
+              set({
+                career: recorded.career,
+                latestMatchReport: recorded.summary,
+                postMatchModalOpen: true,
+                inOfflineMatch: false,
+                launching: false,
+                launchStage: "idle",
+                launchPercent: 0,
+                activeMatchInfo: null,
+              });
+              get().setLowPowerMode(false);
+              get().syncCareerToLeaderboard();
+            } catch {
+              set({ inOfflineMatch: false, launching: false, launchStage: "idle", launchPercent: 0 });
+            }
             break;
           }
           case "P2P_SIGNAL": {
@@ -1646,6 +1747,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
         orangeBots: orderedOrangeBots,
         blueBotCount: orderedBlueBots.length,
         orangeBotCount: orderedOrangeBots.length,
+        botPlaystyles: s.botPlaystyles,
+        globalBotPlaystyle: s.globalBotPlaystyle,
         launchBakkesMod: s.useBakkesModOffline,
         isSquad: isMultiPlayerSquad,
         hostTeam,
@@ -1883,20 +1986,53 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   stopOfflineMatch: async () => {
     try {
-      await desktopApi.stopMatch();
-      if (get().squad && signalingWs?.readyState === WebSocket.OPEN) {
-        signalingWs.send(JSON.stringify({ type: "END_MATCH" }));
+      const stopRes = await desktopApi.stopMatch();
+      const curSq = get().squad;
+      if (curSq && curSq.hostUserId === get().profile?.userId) {
+        if (stopRes?.summary && curSq.members.length > 1) {
+          sendSignalingReliable({
+            type: "SQUAD_MATCH_COMPLETED",
+            result: {
+              playlist: stopRes.summary.playlist,
+              mode: stopRes.summary.mode,
+              arena: stopRes.summary.arena,
+              blueScore: stopRes.summary.blueScore,
+              orangeScore: stopRes.summary.orangeScore,
+              isOvertime: stopRes.summary.isOvertime,
+              endReason: stopRes.summary.endReason || "forfeit",
+              opponentAvgMmr: stopRes.summary.opponentAvgMmr,
+              opponents: stopRes.summary.opponents,
+              teammates: stopRes.summary.teammates,
+              durationSeconds: stopRes.summary.durationSeconds,
+            },
+          });
+        } else {
+          sendSignalingReliable({ type: "END_MATCH" });
+        }
       }
-      set({
+      set((prev) => ({
         inOfflineMatch: false,
         launching: false,
         launchStage: "idle",
         launchPercent: 0,
         launchMessage: "",
         activeMatchInfo: null,
-      });
+        career: stopRes?.career ?? prev.career,
+        latestMatchReport: stopRes?.summary ?? prev.latestMatchReport,
+        postMatchModalOpen: stopRes?.summary ? true : prev.postMatchModalOpen,
+      }));
       get().setLowPowerMode(false);
-      toast.info("Match ended. Returned to Kickoff Hub.");
+      if (stopRes?.summary) {
+        get().syncCareerToLeaderboard();
+        if (stopRes.summary.botMmrUpdates && stopRes.summary.botMmrUpdates.length > 0) {
+          sendSignalingReliable({
+            type: "REPORT_BOT_MATCH_RESULTS",
+            updates: stopRes.summary.botMmrUpdates,
+          });
+        }
+      } else {
+        toast.info("Match server closed — Rocket League stays ready for your next match.");
+      }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Failed to stop match");
     }
