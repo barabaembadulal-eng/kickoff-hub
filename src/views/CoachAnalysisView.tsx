@@ -111,6 +111,11 @@ export function CoachAnalysisView() {
                     OVERTIME
                   </span>
                 )}
+                {active.endReason === "mercy_rule" && (
+                  <span className="px-2 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-300 font-fc text-xs">
+                    21-GOAL MERCY RULE
+                  </span>
+                )}
               </div>
               <div className="text-xs text-[#8B94A7]">
                 {active.playlist.replace("_", " ").toUpperCase()} vs{" "}
@@ -201,13 +206,13 @@ export function CoachAnalysisView() {
               </div>
               <div className="grid grid-cols-2 gap-2.5 text-xs">
                 {[
+                  ["Shot Accuracy", `${active.metrics.shotAccuracyPct}% (${active.scoreboard.goals}/${active.scoreboard.shots})`],
+                  ["Save Rate", `${active.metrics.saveRatePct ?? 100}% (${active.scoreboard.saves} saves)`],
                   ["Avg Boost", `${active.metrics.avgBoost}`],
                   ["Time at 0 Boost", `${active.metrics.zeroBoostPct}%`],
                   ["Avg Speed", `${active.metrics.avgSpeedUu} uu/s`],
                   ["Supersonic Time", `${active.metrics.supersonicPct}%`],
-                  ["Airborne Time", `${active.metrics.airbornePct}%`],
                   ["Double-Commit Overlap", `${active.metrics.doubleCommitPct}%`],
-                  ["Def / Mid / Off Thirds", `${active.metrics.defensiveThirdPct}/${active.metrics.midfieldPct}/${active.metrics.offensiveThirdPct}%`],
                   ["Overcommit Goals Conceded", `${active.metrics.overcommitsLeadingToGoals}`],
                 ].map(([label, val]) => (
                   <div key={label} className="p-2.5 rounded bg-[#131722] border border-[#202636]">
@@ -218,6 +223,40 @@ export function CoachAnalysisView() {
               </div>
             </div>
           </div>
+
+          {/* Bot MMR Changes in This Match */}
+          {active.botMmrUpdates && active.botMmrUpdates.length > 0 && (
+            <div className="p-5 rounded-lg bg-[#0E1118] border border-[#1E222E] space-y-3">
+              <div className="font-fc text-sm text-white tracking-wide">
+                LIVE BOT MMR UPDATES (SYNCED TO LEADERBOARD)
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+                {active.botMmrUpdates.map((b) => (
+                  <div
+                    key={`${b.botId}-${b.team}`}
+                    className="p-3 rounded bg-[#131722] border border-[#202636] flex items-center justify-between gap-2"
+                  >
+                    <div className="min-w-0">
+                      <div className="font-semibold text-xs text-white truncate">{b.gamertag}</div>
+                      <div className="text-[10px] text-[#7D8599]">
+                        {b.team === 0 ? "BLUE" : "ORANGE"} · {b.botEngine}
+                      </div>
+                    </div>
+                    <div className="text-right font-mono-num shrink-0">
+                      <div className="text-xs font-bold text-white">{b.mmrAfter}</div>
+                      <div
+                        className={`text-[10px] font-bold ${
+                          b.mmrDelta >= 0 ? "text-emerald-400" : "text-rose-400"
+                        }`}
+                      >
+                        {b.mmrDelta >= 0 ? `+${b.mmrDelta}` : b.mmrDelta} MMR
+                      </div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Weak-Point Diagnostics & Drills */}
           <div className="space-y-3">

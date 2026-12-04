@@ -7,6 +7,7 @@ import { spawn } from "node:child_process";
 import {
   detectRocketLeagueInstalls,
   inspectProcessSafety,
+  terminateOfflineRocketLeague,
   terminateOnlineAndEacProcesses,
 } from "./noEacGuard.ts";
 import {
@@ -35,14 +36,20 @@ import {
 } from "./telemetryAnalyzer.ts";
 import {
   closeHubWindow,
+  hideMercyWarningPopup,
   minimizeHubAndFocusRocketLeague,
   registerNativeWindowController,
   restoreHubWindow,
   setTrackedHubWindowPid,
+  showMercyWarningPopup,
   toggleHubFullscreen,
 } from "./windowManager.ts";
 export { registerNativeWindowController };
-import { selectMmrMatchedBots, type PlaylistId } from "../../src/lib/mmrEngine.ts";
+import {
+  resolvePermanentBotIdentity,
+  selectMmrMatchedBots,
+  type PlaylistId,
+} from "../../src/lib/mmrEngine.ts";
 import {
   buildRocketHostMutatorTags,
   fetchRocketHostBots,
@@ -436,6 +443,10 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
         const career = loadCareerProfile();
         const playerMmr = Number(body.playerMmr) || career.playlists[playlist]?.mmr || 600;
+        const liveBotMmrs: Record<string, number> =
+          body.liveBotMmrs && typeof body.liveBotMmrs === "object"
+            ? (body.liveBotMmrs as Record<string, number>)
+            : {};
         const installedBots = scanInstalledBots();
         const needBlueBots = Math.max(0, teamSize - squadBlueHumans);
         const needOrangeBots = Math.max(0, teamSize - squadOrangeHumans);
@@ -445,6 +456,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           count: needBlueBots,
           mode,
           installedBots,
+          liveBotMmrs,
         });
         const orangeAssigned = selectMmrMatchedBots({
           targetMmr: playerMmr,
@@ -452,6 +464,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           mode,
           installedBots,
           excludeGamertags: blueAssigned.map((b) => b.gamertag),
+          excludeBotIds: blueAssigned.map((b) => b.botId),
+          liveBotMmrs,
         });
 
         const customCars: TomlCarSpec[] = [
@@ -476,6 +490,23 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             ? Math.round(orangeAssigned.reduce((a, b) => a + b.estimatedMmr, 0) / orangeAssigned.length)
             : playerMmr;
 
+        const botParticipants = [
+          ...blueAssigned.map((b) => ({
+            botId: b.botId,
+            gamertag: b.gamertag,
+            botEngine: b.botName,
+            team: 0 as const,
+            mmrBefore: b.estimatedMmr,
+          })),
+          ...orangeAssigned.map((b) => ({
+            botId: b.botId,
+            gamertag: b.gamertag,
+            botEngine: b.botName,
+            team: 1 as const,
+            mmrBefore: b.estimatedMmr,
+          })),
+        ];
+
         const startObserver = () => {
           telemetryObserver.start(
             {
@@ -486,13 +517,50 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               opponentAvgMmr,
               opponents: orangeAssigned.map((b) => b.gamertag),
               teammates: blueAssigned.map((b) => b.gamertag),
+              botParticipants,
               tournamentId,
               tournamentMatchId,
             },
             (summary, updatedCareer) => {
+              hideMercyWarningPopup();
+              broadcastSse("mercy-cleared", { ok: true });
               broadcastSse("match-completed", { summary, career: updatedCareer });
-              broadcastSse("launch-stage", { stage: "idle", percent: 0, message: "Match finished — report ready" });
-              restoreHubWindow().catch(() => {});
+              broadcastSse("launch-stage", {
+                stage: "idle",
+                percent: 0,
+                message:
+                  summary.endReason === "mercy_rule"
+                    ? "21-goal Mercy Rule — closing Rocket League & returning to Hub"
+                    : "Match finished — closing Rocket League & returning to Hub",
+              });
+
+              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1200;
+              setTimeout(() => {
+                rlbotController.stopMatch().catch(() => {});
+                if (activeHostTunnel) {
+                  activeHostTunnel.close();
+                  activeHostTunnel = null;
+                }
+                if (activeClientTunnel) {
+                  activeClientTunnel.close();
+                  activeClientTunnel = null;
+                }
+                terminateOfflineRocketLeague()
+                  .catch(() => {})
+                  .finally(() => {
+                    restoreHubWindow().catch(() => {});
+                  });
+              }, closeDelayMs);
+            },
+            {
+              onMercyWarning: (ev) => {
+                showMercyWarningPopup(ev);
+                broadcastSse("mercy-warning", ev);
+              },
+              onMercyCleared: () => {
+                hideMercyWarningPopup();
+                broadcastSse("mercy-cleared", { ok: true });
+              },
             }
           );
         };
@@ -872,16 +940,117 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           );
         }
 
+        const blueIdentities = bluePick.selected.map((b) => resolvePermanentBotIdentity(b));
+        const orangeIdentities = orangePick.selected.map((b) => resolvePermanentBotIdentity(b));
+        const customLiveMmrs: Record<string, number> =
+          body.liveBotMmrs && typeof body.liveBotMmrs === "object"
+            ? (body.liveBotMmrs as Record<string, number>)
+            : {};
+        const customPlaylist: PlaylistId =
+          mode === "1v1" ? "casual_1v1" : mode === "2v2" ? "casual_2v2" : "casual_3v3";
+        const customCareer = loadCareerProfile();
+        const customPlayerMmr = customCareer.playlists[customPlaylist]?.mmr ?? 600;
+        const customBotParticipants = [
+          ...blueIdentities.map((id) => ({
+            botId: id.botId,
+            gamertag: id.gamertag,
+            botEngine: id.botEngine,
+            team: 0 as const,
+            mmrBefore: customLiveMmrs[id.botId] ?? id.baseMmr,
+          })),
+          ...orangeIdentities.map((id) => ({
+            botId: id.botId,
+            gamertag: id.gamertag,
+            botEngine: id.botEngine,
+            team: 1 as const,
+            mmrBefore: customLiveMmrs[id.botId] ?? id.baseMmr,
+          })),
+        ];
+        const customOppAvgMmr =
+          orangeIdentities.length > 0
+            ? Math.round(
+                orangeIdentities.reduce((acc, id) => acc + (customLiveMmrs[id.botId] ?? id.baseMmr), 0) /
+                  orangeIdentities.length
+              )
+            : customPlayerMmr;
+
+        const startCustomObserver = () => {
+          telemetryObserver.start(
+            {
+              playlist: customPlaylist,
+              mode,
+              arena: mapUpk,
+              playerMmr: customPlayerMmr,
+              opponentAvgMmr: customOppAvgMmr,
+              opponents: orangeIdentities.map((id) => id.gamertag),
+              teammates: blueIdentities.map((id) => id.gamertag),
+              botParticipants: customBotParticipants,
+            },
+            (summary, updatedCareer) => {
+              hideMercyWarningPopup();
+              broadcastSse("mercy-cleared", { ok: true });
+              broadcastSse("match-completed", { summary, career: updatedCareer });
+              broadcastSse("launch-stage", {
+                stage: "idle",
+                percent: 0,
+                message: "Match finished — closing Rocket League & returning to Hub",
+              });
+              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1200;
+              setTimeout(() => {
+                rlbotController.stopMatch().catch(() => {});
+                if (activeHostTunnel) {
+                  activeHostTunnel.close();
+                  activeHostTunnel = null;
+                }
+                if (activeClientTunnel) {
+                  activeClientTunnel.close();
+                  activeClientTunnel = null;
+                }
+                terminateOfflineRocketLeague()
+                  .catch(() => {})
+                  .finally(() => {
+                    restoreHubWindow().catch(() => {});
+                  });
+              }, closeDelayMs);
+            },
+            {
+              onMercyWarning: (ev) => {
+                showMercyWarningPopup(ev);
+                broadcastSse("mercy-warning", ev);
+              },
+              onMercyCleared: () => {
+                hideMercyWarningPopup();
+                broadcastSse("mercy-cleared", { ok: true });
+              },
+            }
+          );
+        };
+
         const bluePaths = bluePick.selected.map((b) => prepareBotConfigPath(b, difficulty, tempDir));
         const orangePaths = orangePick.selected.map((b) => prepareBotConfigPath(b, difficulty, tempDir));
+        const customPitchCars: TomlCarSpec[] = [
+          ...bluePaths.map((p, idx): TomlCarSpec => ({
+            team: 0,
+            type: "rlbot",
+            name: blueIdentities[idx]?.gamertag,
+            configPath: p,
+          })),
+          ...orangePaths.map((p, idx): TomlCarSpec => ({
+            team: 1,
+            type: "rlbot",
+            name: orangeIdentities[idx]?.gamertag,
+            configPath: p,
+          })),
+        ];
 
         if (!isSquad) {
           // Solo Local Match: single direct RLBot StartCommand (RLBotServer launches Steam/Epic No-EAC + bots!)
           const soloToml = buildMatchToml({
             mapUpk,
             existingMatchBehavior: "Restart",
-            blueBotConfigPaths: bluePaths,
-            orangeBotConfigPaths: orangePaths,
+            blueBotConfigPaths: [],
+            orangeBotConfigPaths: [],
+            customCars: customPitchCars,
             includeLocalHumanBlue: hostTeam !== "spectator",
             matchLength: mutators.matchLength ?? "FiveMinutes",
             boostAmount: mutators.boostAmount ?? "NormalBoost",
@@ -912,6 +1081,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             await rlbotController.sendConsoleCommands(["ChangeTeam 1"]).catch(() => {});
           }
           rlbotController.deprioritizeBotProcesses().catch(() => {});
+          startCustomObserver();
           minimizeHubAndFocusRocketLeague().catch(() => {});
 
           broadcastSse("launch-stage", {
@@ -1000,8 +1170,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           const matchToml = buildMatchToml({
             mapUpk,
             existingMatchBehavior: "ContinueAndSpawn",
-            blueBotConfigPaths: bluePaths,
-            orangeBotConfigPaths: orangePaths,
+            blueBotConfigPaths: [],
+            orangeBotConfigPaths: [],
+            customCars: customPitchCars,
             includeLocalHumanBlue: hostTeam === "blue",
             matchLength: mutators.matchLength ?? "FiveMinutes",
             boostAmount: mutators.boostAmount ?? "NormalBoost",
@@ -1028,6 +1199,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             rlbotController.sendConsoleCommands([p2pHostCmd]).catch(() => {});
           }, 1600);
         }
+        startCustomObserver();
         minimizeHubAndFocusRocketLeague().catch(() => {});
 
         broadcastSse("launch-stage", {
@@ -1211,6 +1383,56 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         setTimeout(() => {
           rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
         }, 1600);
+
+        // Also observe match end / mercy rule on squadmate clients so their RL auto-closes too!
+        const joinPlaylist = (String(body.playlist || "ranked_2v2") as PlaylistId);
+        const joinCareer = loadCareerProfile();
+        const joinPlayerMmr = joinCareer.playlists[joinPlaylist]?.mmr ?? 600;
+        telemetryObserver.start(
+          {
+            playlist: joinPlaylist,
+            mode: String(body.mode || "2v2"),
+            arena: String(body.mapUpk || "Stadium_P"),
+            playerMmr: joinPlayerMmr,
+            opponentAvgMmr: Number(body.opponentAvgMmr) || joinPlayerMmr,
+            opponents: Array.isArray(body.opponents) ? (body.opponents as string[]) : [],
+            teammates: Array.isArray(body.teammates) ? (body.teammates as string[]) : [],
+          },
+          (summary, updatedCareer) => {
+            hideMercyWarningPopup();
+            broadcastSse("mercy-cleared", { ok: true });
+            broadcastSse("match-completed", { summary, career: updatedCareer });
+            broadcastSse("launch-stage", {
+              stage: "idle",
+              percent: 0,
+              message: "Match finished — closing Rocket League & returning to Hub",
+            });
+            const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1200;
+            setTimeout(() => {
+              rlbotController.stopMatch().catch(() => {});
+              if (activeClientTunnel) {
+                activeClientTunnel.close();
+                activeClientTunnel = null;
+              }
+              terminateOfflineRocketLeague()
+                .catch(() => {})
+                .finally(() => {
+                  restoreHubWindow().catch(() => {});
+                });
+            }, closeDelayMs);
+          },
+          {
+            onMercyWarning: (ev) => {
+              showMercyWarningPopup(ev);
+              broadcastSse("mercy-warning", ev);
+            },
+            onMercyCleared: () => {
+              hideMercyWarningPopup();
+              broadcastSse("mercy-cleared", { ok: true });
+            },
+          }
+        );
+
         minimizeHubAndFocusRocketLeague().catch(() => {});
 
         broadcastSse("launch-stage", {
@@ -1253,6 +1475,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/match/stop" && req.method === "POST") {
         telemetryObserver.stop();
+        hideMercyWarningPopup();
+        broadcastSse("mercy-cleared", { ok: true });
         await rlbotController.stopMatch(false).catch(() => {});
         if (activeHostTunnel) {
           activeHostTunnel.close();
@@ -1262,6 +1486,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           activeClientTunnel.close();
           activeClientTunnel = null;
         }
+        await terminateOfflineRocketLeague().catch(() => {});
         restoreHubWindow().catch(() => {});
         broadcastSse("launch-stage", { stage: "idle", percent: 0, message: "Returned to Hub" });
         sendJson(res, 200, { ok: true });

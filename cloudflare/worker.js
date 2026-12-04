@@ -128,6 +128,43 @@ function tallyVotes(members, hostUserId, tieBreakMode) {
   };
 }
 
+const PERSISTENT_BOT_SEED = [
+  { botId: "bot:psyonix_beg_1", gamertag: "whiff_king", botEngine: "Psyonix Beginner", baseMmr: 185, color: "#B45309" },
+  { botId: "bot:psyonix_beg_2", gamertag: "OpenNetMiss", botEngine: "Psyonix Beginner", baseMmr: 215, color: "#B45309" },
+  { botId: "bot:psyonix_beg_3", gamertag: "kickoff_loser", botEngine: "Psyonix Beginner", baseMmr: 245, color: "#B45309" },
+  { botId: "bot:psyonix_rookie_1", gamertag: "NoBoostNoProb", botEngine: "Psyonix Rookie", baseMmr: 305, color: "#94A3B8" },
+  { botId: "bot:psyonix_rookie_2", gamertag: "BallChaserPro", botEngine: "Psyonix Rookie", baseMmr: 335, color: "#94A3B8" },
+  { botId: "bot:psyonix_rookie_3", gamertag: "CrossbarHero", botEngine: "Psyonix Rookie", baseMmr: 365, color: "#94A3B8" },
+  { botId: "bot:psyonix_pro_1", gamertag: "MustyFlick99", botEngine: "Psyonix Pro", baseMmr: 445, color: "#EAB308" },
+  { botId: "bot:psyonix_pro_2", gamertag: "BackpostOnly", botEngine: "Psyonix Pro", baseMmr: 490, color: "#EAB308" },
+  { botId: "bot:psyonix_pro_3", gamertag: "HalfFlipHero", botEngine: "Psyonix Pro", baseMmr: 530, color: "#EAB308" },
+  { botId: "bot:psyonix_allstar_1", gamertag: "NordicOctane", botEngine: "Psyonix AllStar", baseMmr: 575, color: "#EAB308" },
+  { botId: "bot:psyonix_allstar_2", gamertag: "RotateBackpost", botEngine: "Psyonix AllStar", baseMmr: 615, color: "#EAB308" },
+  { botId: "bot:psyonix_allstar_3", gamertag: "ShadowDefend", botEngine: "Psyonix AllStar", baseMmr: 650, color: "#EAB308" },
+  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "TensorBot", baseMmr: 720, color: "#06B6D4" },
+  { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", baseMmr: 760, color: "#06B6D4" },
+  { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", baseMmr: 805, color: "#06B6D4" },
+  { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", baseMmr: 885, color: "#3B82F6" },
+  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Phoenix CS", baseMmr: 955, color: "#3B82F6" },
+  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "ReliefBot", baseMmr: 1020, color: "#3B82F6" },
+  { botId: "bot:kilobyte", gamertag: "champtears", botEngine: "Kilobyte", baseMmr: 1135, color: "#A855F7" },
+  { botId: "bot:necto", gamertag: "KuxirPinch", botEngine: "Necto", baseMmr: 1215, color: "#A855F7" },
+  { botId: "bot:ducky", gamertag: "FlipResetAndy", botEngine: "Ducky", baseMmr: 1295, color: "#A855F7" },
+  { botId: "bot:willo", gamertag: "AirDribbleGod", botEngine: "Willo 24k", baseMmr: 1365, color: "#A855F7" },
+  { botId: "bot:wisp", gamertag: "gc_peaker", botEngine: "Wisp", baseMmr: 1475, color: "#EF4444" },
+  { botId: "bot:nexto", gamertag: "zenlover123", botEngine: "Nexto", baseMmr: 1555, color: "#EF4444" },
+  { botId: "bot:megabyte", gamertag: "FennecDiff", botEngine: "Megabyte", baseMmr: 1625, color: "#EF4444" },
+  { botId: "bot:rain", gamertag: "CeilingShotz", botEngine: "Rain", baseMmr: 1695, color: "#EF4444" },
+  { botId: "bot:chadgpt", gamertag: "OvertimeKing", botEngine: "ChadGPT", baseMmr: 1765, color: "#EF4444" },
+  { botId: "bot:dice", gamertag: "ZeroSecondGoal", botEngine: "Dice", baseMmr: 1815, color: "#EF4444" },
+  { botId: "bot:chronos", gamertag: "vatira_jr", botEngine: "Chronos", baseMmr: 1895, color: "#F8FAFC" },
+  { botId: "bot:galactus", gamertag: "m0nkey_m00n_fan", botEngine: "Galactus", baseMmr: 1955, color: "#F8FAFC" },
+  { botId: "bot:ripple", gamertag: "ssl_dreamer", botEngine: "Ripple", baseMmr: 2020, color: "#F8FAFC" },
+  { botId: "bot:fury", gamertag: "firstkiller_1s", botEngine: "Fury", baseMmr: 2085, color: "#F8FAFC" },
+  { botId: "bot:seer", gamertag: "dralii_flick", botEngine: "Seer", baseMmr: 2145, color: "#F8FAFC" },
+  { botId: "bot:lebot", gamertag: "rw9_defense", botEngine: "LeBot", baseMmr: 2205, color: "#F8FAFC" },
+];
+
 export class KickoffHubDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -164,6 +201,8 @@ export class KickoffHubDO extends DurableObject {
           wins INTEGER NOT NULL DEFAULT 0,
           losses INTEGER NOT NULL DEFAULT 0,
           tournament_wins INTEGER NOT NULL DEFAULT 0,
+          is_bot INTEGER NOT NULL DEFAULT 0,
+          bot_engine TEXT NOT NULL DEFAULT '',
           updated_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS tournaments (
@@ -171,7 +210,49 @@ export class KickoffHubDO extends DurableObject {
           data_json TEXT NOT NULL,
           updated_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS meta (
+          key TEXT PRIMARY KEY,
+          value TEXT NOT NULL
+        );
       `);
+
+      // Safe schema upgrade for existing Durable Object SQLite tables
+      try {
+        this.ctx.storage.sql.exec("ALTER TABLE leaderboard ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0;");
+      } catch {}
+      try {
+        this.ctx.storage.sql.exec("ALTER TABLE leaderboard ADD COLUMN bot_engine TEXT NOT NULL DEFAULT '';");
+      } catch {}
+
+      // One-time clean leaderboard reset (removes stale/old test accounts & seeds persistent bot roster)
+      const resetFlag = this.ctx.storage.sql
+        .exec("SELECT value FROM meta WHERE key = 'leaderboard_fresh_reset_v3'")
+        .toArray();
+      if (resetFlag.length === 0) {
+        this.ctx.storage.sql.exec("DELETE FROM leaderboard;");
+        const now = Date.now();
+        for (const bot of PERSISTENT_BOT_SEED) {
+          this.ctx.storage.sql.exec(
+            `INSERT OR REPLACE INTO leaderboard
+             (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, updated_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, ?)`,
+            bot.botId,
+            bot.gamertag,
+            "AI#BOT",
+            bot.color,
+            bot.baseMmr,
+            bot.baseMmr,
+            bot.baseMmr,
+            bot.baseMmr,
+            bot.botEngine,
+            now
+          );
+        }
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO meta (key, value) VALUES ('leaderboard_fresh_reset_v3', ?)",
+          String(now)
+        );
+      }
     });
   }
 
@@ -198,6 +279,20 @@ export class KickoffHubDO extends DurableObject {
           onlineUsers: online,
           activeSquads: squads,
           ts: Date.now(),
+        },
+        { headers: cors }
+      );
+    }
+
+    if (url.pathname === "/leaderboard" && request.method === "GET") {
+      const entries = this.getLeaderboard();
+      return Response.json(
+        {
+          ok: true,
+          total: entries.length,
+          players: entries.filter((e) => !e.isBot).length,
+          bots: entries.filter((e) => e.isBot).length,
+          entries,
         },
         { headers: cors }
       );
@@ -328,10 +423,12 @@ export class KickoffHubDO extends DurableObject {
       Number(existing?.tournament_wins ?? 0),
       Math.round(Number(stats.tournamentWins ?? existing?.tournament_wins ?? 0))
     );
+    const isBot = stats.isBot ? 1 : Number(existing?.is_bot ?? 0);
+    const botEngine = String(stats.botEngine ?? existing?.bot_engine ?? "");
     this.ctx.storage.sql.exec(
       `INSERT OR REPLACE INTO leaderboard
-       (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       profile.userId,
       profile.displayName,
       profile.friendCode,
@@ -343,14 +440,74 @@ export class KickoffHubDO extends DurableObject {
       wins,
       losses,
       tournamentWins,
+      isBot,
+      botEngine,
       Date.now()
     );
+  }
+
+  applyBotMatchResults(updates = []) {
+    if (!Array.isArray(updates) || updates.length === 0) return;
+    const now = Date.now();
+    for (const raw of updates.slice(0, 8)) {
+      const botId = String(raw?.botId || "").trim();
+      if (!botId.startsWith("bot:")) continue;
+      const gamertag = String(raw?.gamertag || botId).slice(0, 32);
+      const botEngine = String(raw?.botEngine || "AI Bot").slice(0, 40);
+      const playlist = String(raw?.playlist || "ranked_2v2");
+      const won = Boolean(raw?.won);
+      const clampedDelta = Math.max(-15, Math.min(15, Math.round(Number(raw?.mmrDelta || 0))));
+      const baseFallback = Math.max(100, Math.min(2400, Math.round(Number(raw?.mmrBefore || 600))));
+
+      const existing = this.ctx.storage.sql
+        .exec("SELECT * FROM leaderboard WHERE user_id = ?", botId)
+        .toArray()[0];
+
+      let mmr1v1 = Number(existing?.mmr_1v1 ?? baseFallback);
+      let mmr2v2 = Number(existing?.mmr_2v2 ?? baseFallback);
+      let mmr3v3 = Number(existing?.mmr_3v3 ?? baseFallback);
+
+      if (playlist.includes("1v1")) {
+        mmr1v1 = Math.max(100, Math.min(2500, mmr1v1 + clampedDelta));
+      } else if (playlist.includes("2v2")) {
+        mmr2v2 = Math.max(100, Math.min(2500, mmr2v2 + clampedDelta));
+      } else if (playlist.includes("3v3")) {
+        mmr3v3 = Math.max(100, Math.min(2500, mmr3v3 + clampedDelta));
+      } else {
+        mmr1v1 = Math.max(100, Math.min(2500, mmr1v1 + clampedDelta));
+        mmr2v2 = Math.max(100, Math.min(2500, mmr2v2 + clampedDelta));
+        mmr3v3 = Math.max(100, Math.min(2500, mmr3v3 + clampedDelta));
+      }
+
+      const peakMmr = Math.max(mmr1v1, mmr2v2, mmr3v3);
+      const wins = Number(existing?.wins ?? 0) + (won ? 1 : 0);
+      const losses = Number(existing?.losses ?? 0) + (won ? 0 : 1);
+      const displayName = existing?.display_name || gamertag;
+      const avatarColor = existing?.avatar_color || "#64748B";
+
+      this.ctx.storage.sql.exec(
+        `INSERT OR REPLACE INTO leaderboard
+         (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, updated_at)
+         VALUES (?, ?, 'AI#BOT', ?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?)`,
+        botId,
+        displayName,
+        avatarColor,
+        mmr1v1,
+        mmr2v2,
+        mmr3v3,
+        peakMmr,
+        wins,
+        losses,
+        existing?.bot_engine || botEngine,
+        now
+      );
+    }
   }
 
   getLeaderboard() {
     const onlineMap = this.getOnlineSocketMap();
     const rows = this.ctx.storage.sql
-      .exec("SELECT * FROM leaderboard ORDER BY peak_mmr DESC, tournament_wins DESC, wins DESC LIMIT 100")
+      .exec("SELECT * FROM leaderboard ORDER BY peak_mmr DESC, tournament_wins DESC, wins DESC LIMIT 120")
       .toArray();
     return rows.map((r, idx) => ({
       rank: idx + 1,
@@ -365,7 +522,9 @@ export class KickoffHubDO extends DurableObject {
       wins: r.wins,
       losses: r.losses,
       tournamentWins: r.tournament_wins,
-      online: onlineMap.has(r.user_id),
+      online: Boolean(r.is_bot) ? true : onlineMap.has(r.user_id),
+      isBot: Boolean(r.is_bot),
+      botEngine: r.bot_engine || undefined,
       updatedAt: r.updated_at,
     }));
   }
@@ -1155,6 +1314,12 @@ export class KickoffHubDO extends DurableObject {
 
       case "SYNC_CAREER_STATS": {
         this.upsertLeaderboard(me, msg);
+        this.broadcastLeaderboard();
+        break;
+      }
+
+      case "REPORT_BOT_MATCH_RESULTS": {
+        this.applyBotMatchResults(msg.updates || []);
         this.broadcastLeaderboard();
         break;
       }

@@ -266,6 +266,8 @@ export interface LeaderboardEntry {
   losses: number;
   tournamentWins: number;
   online: boolean;
+  isBot: boolean;
+  botEngine?: string;
   updatedAt: number;
 }
 
@@ -316,6 +318,18 @@ export interface WeakPointDiagnosis {
   drill: string;
 }
 
+export interface BotMmrUpdate {
+  botId: string;
+  gamertag: string;
+  botEngine: string;
+  team: 0 | 1;
+  won: boolean;
+  playlist: string;
+  mmrBefore: number;
+  mmrAfter: number;
+  mmrDelta: number;
+}
+
 export interface MatchTelemetrySummary {
   matchId: string;
   timestamp: number;
@@ -327,6 +341,7 @@ export interface MatchTelemetrySummary {
   orangeScore: number;
   humanTeam: 0 | 1;
   isOvertime: boolean;
+  endReason?: "normal" | "overtime" | "mercy_rule";
   durationSeconds: number;
   mmrBefore: number;
   mmrAfter: number;
@@ -335,6 +350,7 @@ export interface MatchTelemetrySummary {
   opponentAvgMmr: number;
   opponents: string[];
   teammates: string[];
+  botMmrUpdates?: BotMmrUpdate[];
   scoreboard: {
     score: number;
     goals: number;
@@ -361,6 +377,7 @@ export interface MatchTelemetrySummary {
     overcommitsLeadingToGoals: number;
     kickoffGoalsConceded: number;
     shotAccuracyPct: number;
+    saveRatePct?: number;
   };
   pillars: {
     boost: number;

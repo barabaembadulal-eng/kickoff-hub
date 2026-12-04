@@ -40,11 +40,16 @@ import {
 import { computeMatchLineup } from "../../src/lib/catalog.ts";
 import {
   calculateMmrDelta,
-  generateRealisticGamertags,
   getRankFromMmr,
+  PERSISTENT_BOT_ROSTER,
+  resolvePermanentBotIdentity,
   selectMmrMatchedBots,
 } from "../../src/lib/mmrEngine.ts";
-import { generateWeakPointDiagnostics } from "./telemetryAnalyzer.ts";
+import {
+  computeBotMmrUpdates,
+  evaluateMatchEndCondition,
+  generateWeakPointDiagnostics,
+} from "./telemetryAnalyzer.ts";
 
 test("No-EAC Guard strictly rejects RocketLeague_EAC.exe and wrapper launchers", () => {
   const eacRes = validateNoEacExecutable(
@@ -519,19 +524,46 @@ test("MMR engine enforces fair bounded deltas (+6..+15 win, -6..-14 loss) and au
   assert.equal(getRankFromMmr(1900).family, "Supersonic Legend");
 });
 
-test("MMR-matched bot selector scales Gold to Psyonix bots & overrides gamertags natively in match.toml", () => {
-  const tags = generateRealisticGamertags(6);
-  assert.equal(new Set(tags).size, 6);
-  assert.ok(!tags.some((t) => t.toLowerCase() === "ducky" || t.toLowerCase() === "bot"));
+test("Permanent 1-to-1 bot identities never change names and scale cleanly by MMR", () => {
+  const nextoBot = {
+    name: "Nexto",
+    agentId: "rlbot/nexto",
+    configPath: "C:\\RLBot5\\nexto\\bot.toml",
+    tier: "hard" as const,
+    subTier: "gc" as const,
+  };
+  const id1 = resolvePermanentBotIdentity(nextoBot);
+  const id2 = resolvePermanentBotIdentity(nextoBot);
+  assert.equal(id1.botId, "bot:nexto");
+  assert.equal(id1.gamertag, id2.gamertag);
+  assert.equal(id1.gamertag, "zenlover123");
+
+  // Unlisted custom bot also gets deterministic permanent identity every time
+  const customBot = {
+    name: "AstraV9",
+    agentId: "custom/astra_v9",
+    configPath: "C:\\RLBot5\\astra\\bot.toml",
+    tier: "hard" as const,
+    subTier: "ssl" as const,
+  };
+  const c1 = resolvePermanentBotIdentity(customBot);
+  const c2 = resolvePermanentBotIdentity(customBot);
+  assert.equal(c1.botId, c2.botId);
+  assert.equal(c1.gamertag, c2.gamertag);
+
+  // Every bot in PERSISTENT_BOT_ROSTER has unique botId and unique gamertag
+  assert.equal(new Set(PERSISTENT_BOT_ROSTER.map((b) => b.botId)).size, PERSISTENT_BOT_ROSTER.length);
+  assert.equal(new Set(PERSISTENT_BOT_ROSTER.map((b) => b.gamertag)).size, PERSISTENT_BOT_ROSTER.length);
 
   const goldAssigned = selectMmrMatchedBots({
-    targetMmr: 560,
+    targetMmr: 590,
     count: 3,
     mode: "3v3",
     installedBots: [],
   });
   assert.equal(goldAssigned.length, 3);
-  assert.ok(goldAssigned.every((b) => b.kind === "psyonix" && b.psyonixSkill === "AllStar"));
+  assert.equal(new Set(goldAssigned.map((b) => b.botId)).size, 3);
+  assert.ok(goldAssigned.every((b) => b.kind === "psyonix"));
 
   const toml = buildMatchToml({
     mapUpk: "Stadium_P",
@@ -551,7 +583,71 @@ test("MMR-matched bot selector scales Gold to Psyonix bots & overrides gamertags
   assert.ok(toml.includes('name = "MustyFlick99"'));
 });
 
-test("Weak-point telemetry analyzer accurately diagnoses boost starvation, overcommits, and double-commits", () => {
+test("Overtime-safe match end, 20-goal warning, 21-goal mercy rule, and reciprocal live bot MMR", () => {
+  // Never end on a tie (must wait through overtime!)
+  assert.equal(
+    evaluateMatchEndCondition({ blueScore: 2, orangeScore: 2, matchPhase: 7, isOvertime: false, samples: 100 }).action,
+    "continue"
+  );
+  assert.equal(
+    evaluateMatchEndCondition({ blueScore: 2, orangeScore: 2, matchPhase: 3, isOvertime: true, samples: 100 }).action,
+    "continue"
+  );
+  // Overtime golden goal with a clear winner -> end_overtime
+  assert.equal(
+    evaluateMatchEndCondition({ blueScore: 3, orangeScore: 2, matchPhase: 7, isOvertime: true, samples: 100 }).action,
+    "end_overtime"
+  );
+  // Exact 20-goal differential -> warn_mercy (do NOT close yet!)
+  assert.equal(
+    evaluateMatchEndCondition({ blueScore: 20, orangeScore: 0, matchPhase: 4, isOvertime: false, samples: 80 }).action,
+    "warn_mercy"
+  );
+  assert.equal(
+    evaluateMatchEndCondition({ blueScore: 0, orangeScore: 20, matchPhase: 4, isOvertime: false, samples: 80 }).action,
+    "warn_mercy"
+  );
+  // 21-goal differential -> end_mercy immediately
+  assert.equal(
+    evaluateMatchEndCondition({ blueScore: 21, orangeScore: 0, matchPhase: 4, isOvertime: false, samples: 80 }).action,
+    "end_mercy"
+  );
+  assert.equal(
+    evaluateMatchEndCondition({ blueScore: 0, orangeScore: 21, matchPhase: 4, isOvertime: false, samples: 80 }).action,
+    "end_mercy"
+  );
+
+  // Reciprocal Bot MMR: if player loses 0-21 to zenlover123 (Nexto), bot GAINS MMR
+  const botLossCase = computeBotMmrUpdates({
+    botParticipants: [{ botId: "bot:nexto", gamertag: "zenlover123", botEngine: "Nexto", team: 1, mmrBefore: 1555 }],
+    blueScore: 0,
+    orangeScore: 21,
+    humanTeam: 0,
+    humanMmr: 1500,
+    playlist: "ranked_1v1",
+    isOvertime: false,
+  });
+  assert.equal(botLossCase.length, 1);
+  assert.equal(botLossCase[0].won, true);
+  assert.ok(botLossCase[0].mmrDelta > 0);
+  assert.equal(botLossCase[0].mmrAfter, 1555 + botLossCase[0].mmrDelta);
+
+  // If friend beats zenlover123 21-0, bot LOSES MMR
+  const botWinCase = computeBotMmrUpdates({
+    botParticipants: [{ botId: "bot:nexto", gamertag: "zenlover123", botEngine: "Nexto", team: 1, mmrBefore: botLossCase[0].mmrAfter }],
+    blueScore: 21,
+    orangeScore: 0,
+    humanTeam: 0,
+    humanMmr: 1500,
+    playlist: "ranked_1v1",
+    isOvertime: false,
+  });
+  assert.equal(botWinCase[0].won, false);
+  assert.ok(botWinCase[0].mmrDelta < 0);
+  assert.ok(botWinCase[0].mmrAfter < botLossCase[0].mmrAfter);
+});
+
+test("Weak-point telemetry analyzer accurately diagnoses boost, overcommits, saves, and shots", () => {
   const { weakPoints, pillars } = generateWeakPointDiagnostics(
     {
       samplesCollected: 1200,
@@ -570,9 +666,10 @@ test("Weak-point telemetry analyzer accurately diagnoses boost starvation, overc
       overcommitsLeadingToGoals: 2,
       kickoffGoalsConceded: 1,
       shotAccuracyPct: 20,
+      saveRatePct: 0,
     },
-    { score: 340, goals: 1, assists: 0, saves: 1, shots: 5, demos: 0, ownGoals: 0 },
-    3,
+    { score: 340, goals: 0, assists: 0, saves: 0, shots: 1, demos: 0, ownGoals: 0 },
+    4,
     true
   );
 
@@ -582,5 +679,7 @@ test("Weak-point telemetry analyzer accurately diagnoses boost starvation, overc
   assert.ok(ids.includes("kickoff_conceded"));
   assert.ok(ids.includes("double_commit"));
   assert.ok(ids.includes("low_momentum"));
+  assert.ok(ids.includes("zero_saves_under_pressure"));
+  assert.ok(ids.includes("low_shot_pressure"));
   assert.ok(pillars.boost < 60 && pillars.positioning < 60);
 });

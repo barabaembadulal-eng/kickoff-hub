@@ -178,7 +178,19 @@ export function calculateMmrDelta(params: {
   return { delta, newMmr, reason };
 }
 
+export interface PersistentBotPersona {
+  botId: string;
+  gamertag: string;
+  botEngine: string;
+  kind: "rlbot" | "psyonix";
+  matchKeywords: string[];
+  psyonixSkill?: "Beginner" | "Rookie" | "Pro" | "AllStar";
+  baseMmr: number;
+  avatarColor: string;
+}
+
 export interface RealisticBotAssignment {
+  botId: string;
   kind: "rlbot" | "psyonix";
   gamertag: string;
   botName: string;
@@ -188,67 +200,146 @@ export interface RealisticBotAssignment {
 }
 
 /**
- * 120+ authentic Rocket League player gamertags so offline Ranked/Casual/Tournament
- * matches feel indistinguishable from real Rocket League lobbies (never "Ducky" or "Bot").
+ * Canonical 1-to-1 Persistent Bot Roster.
+ * EVERY bot has ONE permanent Rocket League gamertag and ONE permanent botId across
+ * all matches and the live global leaderboard — the same bot NEVER changes its name.
  */
-const REALISTIC_GAMERTAGS = [
-  "zenlover123", "MustyFlick99", "KuxirPinch", "boost_starved", "FlipResetAndy",
-  "SquishySave", "SpeedflipPro", "faking_u", "OctaneMain_EU", "whiff_king",
-  "CeilingShotz", "Calculated07", "DemoChaser42", "AirDribbleGod", "FennecDiff",
-  "TTV_WaveDash", "NoBoostNoProb", "BackpostOnly", "DoubleTapDan", "BreeziBoy",
-  "vortex_rl", "nx_kairo", "luka_rl09", "s1mple_flick", "m0nkey_m00n_fan",
-  "vatira_jr", "rlcs_wannabe", "toxic_quickchat", "WhatASave_xD", "CloseOne99",
-  "kickoff_loser", "BallChaserPro", "3rdManLife", "ShadowDefend", "HalfFlipHero",
-  "PinchMaster_SE", "NordicOctane", "ScandinaviaRL", "ColdFlicks", "ZeroSecondGoal",
-  "OvertimeKing", "PassPlayPlease", "RotateBackpost", "OpenNetMiss", "CrossbarHero",
-  "PostMagnet", "RuleOneAlways", "NiceBump!", "ThisIsRocketLg", "Savage!_24",
-  "c2_hardstuck", "gc_peaker", "ssl_dreamer", "plat_mechanics", "diamond_brain",
-  "champtears", "freestyle_kai", "pogo_reset", "stall_enjoyer", "tornado_spin",
-  "yukeo_drift", "jstn_0sec", "garrettg_fan", "firstkiller_1s", "rw9_defense",
-  "trk511_speed", "daniel_1v1", "beastmode_rl", "atomic_touch", "rise_clutch",
-  "joyo_mechs", "seikoo_prime", "exotiik_eu", "dralii_flick", "atow_aerial",
-  "oskit_rl", "nass_1s", "m0ti_rl", "zyx_octane", "krypt_fennec",
-  "nova_pinch", "axl_dash", "ryzen_rl", "solaris_2v2", "ember_3s",
-  "frostbite_rl", "velox_gc", "hyper_drift", "apex_whiff", "pulse_tryhard",
-  "evample_fan", "leth_customs", "appjack_iq", "retals_demo", "arsenal_bump",
-  "scrubkilla_1s", "fairy_peak_og", "kaydop_shot", "turbopolsa_4x", "violentpanda",
-  "al0t_redirect", "rizzo_vibes", "sizz_cob", "kronovi_og", "lachinio_flip",
+export const PERSISTENT_BOT_ROSTER: PersistentBotPersona[] = [
+  // Bronze / Low Silver — Psyonix Beginner & Rookie
+  { botId: "bot:psyonix_beg_1", gamertag: "whiff_king", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 185, avatarColor: "#B45309" },
+  { botId: "bot:psyonix_beg_2", gamertag: "OpenNetMiss", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 215, avatarColor: "#B45309" },
+  { botId: "bot:psyonix_beg_3", gamertag: "kickoff_loser", botEngine: "Psyonix Beginner", kind: "psyonix", matchKeywords: [], psyonixSkill: "Beginner", baseMmr: 245, avatarColor: "#B45309" },
+  { botId: "bot:psyonix_rookie_1", gamertag: "NoBoostNoProb", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 305, avatarColor: "#94A3B8" },
+  { botId: "bot:psyonix_rookie_2", gamertag: "BallChaserPro", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 335, avatarColor: "#94A3B8" },
+  { botId: "bot:psyonix_rookie_3", gamertag: "CrossbarHero", botEngine: "Psyonix Rookie", kind: "psyonix", matchKeywords: [], psyonixSkill: "Rookie", baseMmr: 365, avatarColor: "#94A3B8" },
+
+  // High Silver / Gold — Psyonix Pro & AllStar
+  { botId: "bot:psyonix_pro_1", gamertag: "MustyFlick99", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 445, avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_pro_2", gamertag: "BackpostOnly", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 490, avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_pro_3", gamertag: "HalfFlipHero", botEngine: "Psyonix Pro", kind: "psyonix", matchKeywords: [], psyonixSkill: "Pro", baseMmr: 530, avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_allstar_1", gamertag: "NordicOctane", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 575, avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_allstar_2", gamertag: "RotateBackpost", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 615, avatarColor: "#EAB308" },
+  { botId: "bot:psyonix_allstar_3", gamertag: "ShadowDefend", botEngine: "Psyonix AllStar", kind: "psyonix", matchKeywords: [], psyonixSkill: "AllStar", baseMmr: 650, avatarColor: "#EAB308" },
+
+  // Platinum — Entry RLBot v5
+  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "TensorBot", kind: "rlbot", matchKeywords: ["tensor"], baseMmr: 720, avatarColor: "#06B6D4" },
+  { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", kind: "rlbot", matchKeywords: ["beast"], baseMmr: 760, avatarColor: "#06B6D4" },
+  { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", kind: "rlbot", matchKeywords: ["kira"], baseMmr: 805, avatarColor: "#06B6D4" },
+
+  // Diamond — Solid RLBot v5
+  { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", kind: "rlbot", matchKeywords: ["element"], baseMmr: 885, avatarColor: "#3B82F6" },
+  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Phoenix CS", kind: "rlbot", matchKeywords: ["phoenix"], baseMmr: 955, avatarColor: "#3B82F6" },
+  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "ReliefBot", kind: "rlbot", matchKeywords: ["relief"], baseMmr: 1020, avatarColor: "#3B82F6" },
+
+  // Champion — Neural-Network RLBot v5
+  { botId: "bot:kilobyte", gamertag: "champtears", botEngine: "Kilobyte", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1135, avatarColor: "#A855F7" },
+  { botId: "bot:necto", gamertag: "KuxirPinch", botEngine: "Necto", kind: "rlbot", matchKeywords: ["necto"], baseMmr: 1215, avatarColor: "#A855F7" },
+  { botId: "bot:ducky", gamertag: "FlipResetAndy", botEngine: "Ducky", kind: "rlbot", matchKeywords: ["ducky"], baseMmr: 1295, avatarColor: "#A855F7" },
+  { botId: "bot:willo", gamertag: "AirDribbleGod", botEngine: "Willo 24k", kind: "rlbot", matchKeywords: ["willo"], baseMmr: 1365, avatarColor: "#A855F7" },
+
+  // Grand Champion
+  { botId: "bot:wisp", gamertag: "gc_peaker", botEngine: "Wisp", kind: "rlbot", matchKeywords: ["wisp"], baseMmr: 1475, avatarColor: "#EF4444" },
+  { botId: "bot:nexto", gamertag: "zenlover123", botEngine: "Nexto", kind: "rlbot", matchKeywords: ["nexto"], baseMmr: 1555, avatarColor: "#EF4444" },
+  { botId: "bot:megabyte", gamertag: "FennecDiff", botEngine: "Megabyte", kind: "rlbot", matchKeywords: ["megabyte"], baseMmr: 1625, avatarColor: "#EF4444" },
+  { botId: "bot:rain", gamertag: "CeilingShotz", botEngine: "Rain", kind: "rlbot", matchKeywords: ["rain"], baseMmr: 1695, avatarColor: "#EF4444" },
+  { botId: "bot:chadgpt", gamertag: "OvertimeKing", botEngine: "ChadGPT", kind: "rlbot", matchKeywords: ["chadgpt"], baseMmr: 1765, avatarColor: "#EF4444" },
+  { botId: "bot:dice", gamertag: "ZeroSecondGoal", botEngine: "Dice", kind: "rlbot", matchKeywords: ["dice"], baseMmr: 1815, avatarColor: "#EF4444" },
+
+  // Supersonic Legend
+  { botId: "bot:chronos", gamertag: "vatira_jr", botEngine: "Chronos", kind: "rlbot", matchKeywords: ["chronos"], baseMmr: 1895, avatarColor: "#F8FAFC" },
+  { botId: "bot:galactus", gamertag: "m0nkey_m00n_fan", botEngine: "Galactus", kind: "rlbot", matchKeywords: ["galactus"], baseMmr: 1955, avatarColor: "#F8FAFC" },
+  { botId: "bot:ripple", gamertag: "ssl_dreamer", botEngine: "Ripple", kind: "rlbot", matchKeywords: ["ripple"], baseMmr: 2020, avatarColor: "#F8FAFC" },
+  { botId: "bot:fury", gamertag: "firstkiller_1s", botEngine: "Fury", kind: "rlbot", matchKeywords: ["fury"], baseMmr: 2085, avatarColor: "#F8FAFC" },
+  { botId: "bot:seer", gamertag: "dralii_flick", botEngine: "Seer", kind: "rlbot", matchKeywords: ["seer"], baseMmr: 2145, avatarColor: "#F8FAFC" },
+  { botId: "bot:lebot", gamertag: "rw9_defense", botEngine: "LeBot", kind: "rlbot", matchKeywords: ["lebot"], baseMmr: 2205, avatarColor: "#F8FAFC" },
+];
+
+/**
+ * Fallback gamertag pool used deterministically (FNV-1a hash) ONLY for extra custom bots
+ * not explicitly listed in PERSISTENT_BOT_ROSTER — guarantees even custom bots keep ONE fixed name forever.
+ */
+const FALLBACK_DETERMINISTIC_TAGS = [
+  "SquishySave", "OctaneMain_EU", "Calculated07", "DemoChaser42", "TTV_WaveDash",
+  "BreeziBoy", "vortex_rl", "nx_kairo", "luka_rl09", "s1mple_flick",
+  "rlcs_wannabe", "WhatASave_xD", "CloseOne99", "3rdManLife", "PinchMaster_SE",
+  "ScandinaviaRL", "PassPlayPlease", "PostMagnet", "RuleOneAlways", "Savage_24",
+  "c2_hardstuck", "freestyle_kai", "pogo_reset", "stall_enjoyer", "tornado_spin",
+  "yukeo_drift", "jstn_0sec", "garrettg_fan", "trk511_speed", "daniel_1v1",
+  "beastmode_rl", "atomic_touch", "rise_clutch", "joyo_mechs", "seikoo_prime",
+  "exotiik_eu", "atow_aerial", "oskit_rl", "nass_1s", "m0ti_rl",
+  "zyx_octane", "krypt_fennec", "nova_pinch", "axl_dash", "ryzen_rl",
+  "solaris_2v2", "ember_3s", "frostbite_rl", "velox_gc", "hyper_drift",
+  "pulse_tryhard", "evample_fan", "leth_customs", "appjack_iq", "retals_demo",
+  "arsenal_bump", "scrubkilla_1s", "fairy_peak_og", "kaydop_shot", "turbopolsa_4x",
+  "violentpanda", "al0t_redirect", "rizzo_vibes", "kronovi_og", "lachinio_flip",
   "gambit_rl", "kux_batmobile", "markydooda", "paschy90", "remkoe_eu",
   "metsanauris", "mognus_fin", "gimmick_air", "torment_save", "chausette45",
   "alpha54_eu", "aztral_mechs", "joreuz_1v1", "apparently_me", "chronic_rl",
 ];
 
-const CLUB_TAGS = ["", "", "", "", "", "[RLCS]", "[EU]", "[FF]", "[1S]", "[2S]", "[DEMO]", "[MECH]", "[GG]", "[NOOB]"];
+function fnv1aHash(input: string): number {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < input.length; i++) {
+    h ^= input.charCodeAt(i);
+    h = Math.imul(h, 0x01000193);
+  }
+  return h >>> 0;
+}
 
-export function generateRealisticGamertags(count: number, exclude: string[] = []): string[] {
-  const used = new Set(exclude.map((s) => s.toLowerCase()));
-  const pool = [...REALISTIC_GAMERTAGS];
-  // Fisher-Yates shuffle
-  for (let i = pool.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [pool[i], pool[j]] = [pool[j], pool[i]];
-  }
-  const out: string[] = [];
-  for (const base of pool) {
-    if (out.length >= count) break;
-    if (used.has(base.toLowerCase())) continue;
-    used.add(base.toLowerCase());
-    const tag = CLUB_TAGS[Math.floor(Math.random() * CLUB_TAGS.length)];
-    out.push(tag ? `${tag} ${base}` : base);
-  }
-  while (out.length < count) {
-    const fallback = `Pilot_${Math.floor(100 + Math.random() * 899)}`;
-    if (!used.has(fallback.toLowerCase())) {
-      used.add(fallback.toLowerCase());
-      out.push(fallback);
-    }
-  }
-  return out;
+function slugifyBotKey(raw: string): string {
+  return raw
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "_")
+    .replace(/^_+|_+$/g, "")
+    .slice(0, 32) || "custom_bot";
 }
 
 /**
- * Selects fair MMR-matched bots (Psyonix Beginner..AllStar for Bronze-Gold,
- * local RLBot v5 neural-network bots for Platinum..SSL) with randomized Rocket League gamertags!
+ * Resolves ANY local RLBot bot to its ONE permanent botId & permanent Rocket League gamertag.
+ * Calling this 1,000 times for the same bot ALWAYS returns the exact same botId and gamertag.
+ */
+export function resolvePermanentBotIdentity(bot: DiscoveredBot): {
+  botId: string;
+  gamertag: string;
+  botEngine: string;
+  baseMmr: number;
+} {
+  const hay = `${bot.name} ${bot.agentId}`.toLowerCase();
+  for (const persona of PERSISTENT_BOT_ROSTER) {
+    if (persona.kind !== "rlbot") continue;
+    if (persona.matchKeywords.some((kw) => hay.includes(kw))) {
+      return {
+        botId: persona.botId,
+        gamertag: persona.gamertag,
+        botEngine: bot.name || persona.botEngine,
+        baseMmr: persona.baseMmr,
+      };
+    }
+  }
+  const canonicalKey = slugifyBotKey(bot.agentId || bot.name);
+  const hash = fnv1aHash(canonicalKey);
+  const gamertag = FALLBACK_DETERMINISTIC_TAGS[hash % FALLBACK_DETERMINISTIC_TAGS.length];
+  const tierBase =
+    bot.subTier === "ssl"
+      ? 1940
+      : bot.subTier === "gc"
+        ? 1560
+        : bot.subTier === "champ"
+          ? 1220
+          : 920;
+  return {
+    botId: `bot:${canonicalKey}`,
+    gamertag,
+    botEngine: bot.name,
+    baseMmr: tierBase,
+  };
+}
+
+/**
+ * Selects fair MMR-matched bots with PERMANENT 1-to-1 gamertags and LIVE leaderboard MMRs!
+ * - Same bot NEVER gets a different name.
+ * - Never puts the same botId twice in the same match.
+ * - Uses liveBotMmrs from the global leaderboard so bot MMR gains/losses affect matchmaking.
  */
 export function selectMmrMatchedBots(params: {
   targetMmr: number;
@@ -256,150 +347,90 @@ export function selectMmrMatchedBots(params: {
   mode: GameMode;
   installedBots: DiscoveredBot[];
   excludeGamertags?: string[];
+  excludeBotIds?: string[];
+  liveBotMmrs?: Record<string, number>;
 }): RealisticBotAssignment[] {
   if (params.count <= 0) return [];
   const cleanBots = params.installedBots.filter((b) => !b.excludedFromDefaults);
-  const gamertags = generateRealisticGamertags(params.count, params.excludeGamertags || []);
+  const usedBotIds = new Set<string>((params.excludeBotIds || []).map((s) => s.toLowerCase()));
+  const usedTags = new Set<string>((params.excludeGamertags || []).map((s) => s.toLowerCase()));
+  const liveMmrs = params.liveBotMmrs || {};
 
-  const pickFromNames = (preferredNames: string[], fallbackSubTier?: DiscoveredBot["subTier"]): DiscoveredBot | null => {
-    const hits: DiscoveredBot[] = [];
-    for (const pref of preferredNames) {
-      const low = pref.toLowerCase();
-      const found = cleanBots.find(
-        (b) => b.name.toLowerCase().includes(low) || b.agentId.toLowerCase().includes(low)
-      );
-      if (found) hits.push(found);
+  const getEffectiveMmr = (botId: string, baseMmr: number): number =>
+    typeof liveMmrs[botId] === "number" && liveMmrs[botId] >= 100 ? liveMmrs[botId] : baseMmr;
+
+  // Build candidate pool of ALL available distinct bot identities (Psyonix personas + installed local RLBot bots)
+  const candidates: RealisticBotAssignment[] = [];
+  const seenCandidateIds = new Set<string>();
+
+  for (const p of PERSISTENT_BOT_ROSTER) {
+    if (p.kind === "psyonix") {
+      seenCandidateIds.add(p.botId);
+      candidates.push({
+        botId: p.botId,
+        kind: "psyonix",
+        gamertag: p.gamertag,
+        botName: p.botEngine,
+        psyonixSkill: p.psyonixSkill,
+        estimatedMmr: getEffectiveMmr(p.botId, p.baseMmr),
+      });
     }
-    if (hits.length > 0) {
-      return hits[Math.floor(Math.random() * hits.length)];
-    }
-    if (fallbackSubTier) {
-      const tierPool = cleanBots.filter((b) => b.subTier === fallbackSubTier);
-      if (tierPool.length > 0) return tierPool[Math.floor(Math.random() * tierPool.length)];
-    }
-    return cleanBots.length > 0 ? cleanBots[Math.floor(Math.random() * cleanBots.length)] : null;
-  };
+  }
+
+  for (const bot of cleanBots) {
+    const id = resolvePermanentBotIdentity(bot);
+    if (seenCandidateIds.has(id.botId)) continue;
+    seenCandidateIds.add(id.botId);
+    candidates.push({
+      botId: id.botId,
+      kind: "rlbot",
+      gamertag: id.gamertag,
+      botName: id.botEngine,
+      configPath: bot.configPath,
+      estimatedMmr: getEffectiveMmr(id.botId, id.baseMmr),
+    });
+  }
+
+  // Strictly respect skill brackets so Bronze-Gold face Psyonix Beginner..AllStar,
+  // and Platinum-SSL prefer installed local RLBot bots when available.
+  const targetMmr = params.targetMmr;
+  const preferPsyonix = targetMmr < 655;
+  const hasRlbotCandidates = candidates.some((c) => c.kind === "rlbot");
+
+  const eligible = candidates
+    .filter((c) => !usedBotIds.has(c.botId.toLowerCase()) && !usedTags.has(c.gamertag.toLowerCase()))
+    .filter((c) => {
+      if (preferPsyonix) return c.kind === "psyonix";
+      if (targetMmr >= 835 && hasRlbotCandidates) return c.kind === "rlbot";
+      return true;
+    });
+
+  const pool = eligible.length >= params.count ? eligible : candidates.filter((c) => !usedBotIds.has(c.botId.toLowerCase()));
+
+  // Rank candidates by proximity to targetMmr with gentle ±35 MMR variety so matchmaking feels natural
+  const scored = pool
+    .map((c) => ({
+      bot: c,
+      dist: Math.abs(c.estimatedMmr - targetMmr) + Math.random() * 45,
+    }))
+    .sort((a, b) => a.dist - b.dist);
 
   const out: RealisticBotAssignment[] = [];
-  const mmr = params.targetMmr;
+  for (const item of scored) {
+    if (out.length >= params.count) break;
+    if (usedBotIds.has(item.bot.botId.toLowerCase())) continue;
+    usedBotIds.add(item.bot.botId.toLowerCase());
+    usedTags.add(item.bot.gamertag.toLowerCase());
+    out.push(item.bot);
+  }
 
-  for (let i = 0; i < params.count; i++) {
-    const jitter = Math.round((Math.random() - 0.5) * 45);
-    const estMmr = Math.max(150, mmr + jitter);
-
-    // Bracket 1: Bronze – Low Silver (< 360 MMR) -> Psyonix Beginner / Rookie
-    if (mmr < 360) {
-      const skill = mmr < 240 ? "Beginner" : "Rookie";
-      out.push({
-        kind: "psyonix",
-        gamertag: gamertags[i],
-        botName: `Psyonix ${skill}`,
-        psyonixSkill: skill,
-        estimatedMmr: estMmr,
-      });
-      continue;
-    }
-
-    // Bracket 2: High Silver – Gold (360 – 654 MMR) -> Psyonix Pro / AllStar
-    if (mmr < 655) {
-      const skill = mmr < 520 ? "Pro" : "AllStar";
-      out.push({
-        kind: "psyonix",
-        gamertag: gamertags[i],
-        botName: `Psyonix ${skill}`,
-        psyonixSkill: skill,
-        estimatedMmr: estMmr,
-      });
-      continue;
-    }
-
-    // Bracket 3: Platinum (655 – 834 MMR) -> Entry RLBot v5 bots (TensorBot / Beast / Kira / AllStar mix)
-    if (mmr < 835) {
-      const usePsyonixMix = mmr < 720 && i % 2 === 1;
-      const bot = usePsyonixMix ? null : pickFromNames(["tensor", "beast", "kira", "phoenix"], "diamond");
-      if (bot) {
-        out.push({
-          kind: "rlbot",
-          gamertag: gamertags[i],
-          botName: bot.name,
-          configPath: bot.configPath,
-          estimatedMmr: estMmr,
-        });
-      } else {
-        out.push({
-          kind: "psyonix",
-          gamertag: gamertags[i],
-          botName: "Psyonix AllStar",
-          psyonixSkill: "AllStar",
-          estimatedMmr: estMmr,
-        });
-      }
-      continue;
-    }
-
-    // Bracket 4: Diamond (835 – 1074 MMR) -> Element, Phoenix CS, Kira, Beast
-    if (mmr < 1075) {
-      const bot = pickFromNames(["element", "phoenix", "kira", "beast", "tensor"], "diamond");
-      if (bot) {
-        out.push({
-          kind: "rlbot",
-          gamertag: gamertags[i],
-          botName: bot.name,
-          configPath: bot.configPath,
-          estimatedMmr: estMmr,
-        });
-        continue;
-      }
-    }
-
-    // Bracket 5: Champion (1075 – 1434 MMR) -> Kilobyte[Champ I], Necto, Ducky, Willo 24k
-    if (mmr < 1435) {
-      const bot = pickFromNames(["kilobyte", "necto", "ducky", "willo"], "champ");
-      if (bot) {
-        out.push({
-          kind: "rlbot",
-          gamertag: gamertags[i],
-          botName: bot.name,
-          configPath: bot.configPath,
-          estimatedMmr: estMmr,
-        });
-        continue;
-      }
-    }
-
-    // Bracket 6: Grand Champion (1435 – 1859 MMR) -> Wisp v2-75B, Nexto, Megabyte, Rain, ChadGPT 3v3
-    if (mmr < 1860) {
-      const bot = pickFromNames(["wisp", "nexto", "megabyte", "rain", "chadgpt", "dice"], "gc");
-      if (bot) {
-        out.push({
-          kind: "rlbot",
-          gamertag: gamertags[i],
-          botName: bot.name,
-          configPath: bot.configPath,
-          estimatedMmr: estMmr,
-        });
-        continue;
-      }
-    }
-
-    // Bracket 7: Supersonic Legend (1860+ MMR) -> ChronosV2.1, GalactusV2, Ripple v1.1, Fury, SeerV6
-    const sslBot = pickFromNames(["chronos", "galactus", "ripple", "fury", "seer", "lebot"], "ssl");
-    if (sslBot) {
-      out.push({
-        kind: "rlbot",
-        gamertag: gamertags[i],
-        botName: sslBot.name,
-        configPath: sslBot.configPath,
-        estimatedMmr: estMmr,
-      });
-    } else {
-      out.push({
-        kind: "psyonix",
-        gamertag: gamertags[i],
-        botName: "Psyonix AllStar",
-        psyonixSkill: "AllStar",
-        estimatedMmr: estMmr,
-      });
+  // Fallback if user has fewer distinct bots than slots requested (rare): pull from remaining Psyonix personas
+  if (out.length < params.count) {
+    for (const c of candidates) {
+      if (out.length >= params.count) break;
+      if (usedBotIds.has(c.botId.toLowerCase())) continue;
+      usedBotIds.add(c.botId.toLowerCase());
+      out.push(c);
     }
   }
 

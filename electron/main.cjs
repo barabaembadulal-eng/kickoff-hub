@@ -1,6 +1,6 @@
 const path = require("node:path");
 const fs = require("node:fs");
-const { app, BrowserWindow, Menu, ipcMain, shell } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, shell, screen } = require("electron");
 
 // Prevent GPU/Vulkan flickering and keep background WebSocket/telemetry live when minimized
 app.commandLine.appendSwitch("disable-background-timer-throttling");
@@ -43,13 +43,118 @@ function resolveAppPaths() {
 }
 
 let mainWindow = null;
+let mercyOverlayWindow = null;
+let mercyHideTimer = null;
 let daemonHandle = null;
 let isShuttingDown = false;
 let wasFullscreenBeforeMinimize = true;
 
+function hideMercyOverlay() {
+  if (mercyHideTimer) {
+    clearTimeout(mercyHideTimer);
+    mercyHideTimer = null;
+  }
+  if (mercyOverlayWindow && !mercyOverlayWindow.isDestroyed()) {
+    try {
+      mercyOverlayWindow.destroy();
+    } catch {
+      // ignore
+    }
+  }
+  mercyOverlayWindow = null;
+}
+
+function showMercyOverlay(payload) {
+  hideMercyOverlay();
+  try {
+    const display = screen.getPrimaryDisplay();
+    const width = 720;
+    const height = 108;
+    const x = Math.round(display.bounds.x + (display.bounds.width - width) / 2);
+    const y = Math.round(display.bounds.y + 28);
+
+    const win = new BrowserWindow({
+      width,
+      height,
+      x,
+      y,
+      frame: false,
+      transparent: true,
+      alwaysOnTop: true,
+      focusable: false,
+      skipTaskbar: true,
+      resizable: false,
+      movable: false,
+      hasShadow: false,
+      show: false,
+      webPreferences: {
+        contextIsolation: true,
+        nodeIntegration: false,
+      },
+    });
+
+    win.setAlwaysOnTop(true, "screen-saver");
+    win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true });
+    win.setIgnoreMouseEvents(true);
+
+    const accent = payload?.humanLeading ? "#D9FF3F" : "#F43F5E";
+    const headline = payload?.humanLeading
+      ? `MERCY RULE WARNING · ${payload.blueScore} – ${payload.orangeScore} (+20 LEAD)`
+      : `MERCY RULE WARNING · ${payload.blueScore} – ${payload.orangeScore} (-20 DEFICIT)`;
+    const subtext = payload?.humanLeading
+      ? "If 1 more goal is scored, Rocket League will close automatically and you will WIN MMR."
+      : "If 1 more goal is scored, Rocket League will close automatically and you will LOSE MMR.";
+
+    const html = `<!doctype html>
+<html>
+<head><meta charset="utf-8" /><style>
+  html, body { margin: 0; padding: 0; background: transparent; overflow: hidden; font-family: "Segoe UI", system-ui, sans-serif; }
+  .banner {
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    padding: 14px 22px;
+    background: rgba(9, 10, 14, 0.94);
+    border: 2px solid ${accent};
+    border-radius: 10px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65);
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 5px;
+    animation: pop 180ms ease-out;
+  }
+  @keyframes pop { from { opacity: 0; transform: translateY(-10px); } to { opacity: 1; transform: translateY(0); } }
+  .tag { font-size: 11px; font-weight: 800; letter-spacing: 0.16em; text-transform: uppercase; color: ${accent}; }
+  .title { font-size: 20px; font-weight: 900; letter-spacing: -0.01em; color: #FFFFFF; line-height: 1.1; }
+  .sub { font-size: 13px; font-weight: 600; color: #D7DCE7; }
+</style></head>
+<body>
+  <div class="banner">
+    <div class="tag">KICKOFF HUB · 21-GOAL MERCY RULE</div>
+    <div class="title">${headline}</div>
+    <div class="sub">${subtext}</div>
+  </div>
+</body>
+</html>`;
+
+    win.once("ready-to-show", () => {
+      if (!win.isDestroyed()) {
+        win.showInactive();
+      }
+    });
+    win.loadURL(`data:text/html;charset=utf-8,${encodeURIComponent(html)}`);
+    mercyOverlayWindow = win;
+    mercyHideTimer = setTimeout(() => hideMercyOverlay(), 9000);
+  } catch {
+    // ignore overlay creation error
+  }
+}
+
 async function shutdownEverything() {
   if (isShuttingDown) return;
   isShuttingDown = true;
+  hideMercyOverlay();
   try {
     if (daemonHandle && typeof daemonHandle.shutdown === "function") {
       daemonHandle.shutdown();
@@ -208,6 +313,8 @@ app.whenReady().then(async () => {
         if (!mainWindow || mainWindow.isDestroyed()) return false;
         return mainWindow.isFullScreen();
       },
+      showMercyWarning: (payload) => showMercyOverlay(payload),
+      hideMercyWarning: () => hideMercyOverlay(),
       close: () => {
         shutdownEverything().finally(() => {
           if (mainWindow && !mainWindow.isDestroyed()) {

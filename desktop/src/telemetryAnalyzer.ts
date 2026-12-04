@@ -59,6 +59,34 @@ export interface WeakPointDiagnosis {
   drill: string;
 }
 
+export interface BotParticipantSpec {
+  botId: string;
+  gamertag: string;
+  botEngine: string;
+  team: 0 | 1;
+  mmrBefore: number;
+}
+
+export interface BotMmrUpdate {
+  botId: string;
+  gamertag: string;
+  botEngine: string;
+  team: 0 | 1;
+  won: boolean;
+  playlist: PlaylistId;
+  mmrBefore: number;
+  mmrAfter: number;
+  mmrDelta: number;
+}
+
+export interface MercyWarningEvent {
+  blueScore: number;
+  orangeScore: number;
+  diff: number;
+  humanLeading: boolean;
+  message: string;
+}
+
 export interface MatchTelemetrySummary {
   matchId: string;
   timestamp: number;
@@ -70,6 +98,7 @@ export interface MatchTelemetrySummary {
   orangeScore: number;
   humanTeam: 0 | 1;
   isOvertime: boolean;
+  endReason: "normal" | "overtime" | "mercy_rule";
   durationSeconds: number;
   mmrBefore: number;
   mmrAfter: number;
@@ -78,6 +107,7 @@ export interface MatchTelemetrySummary {
   opponentAvgMmr: number;
   opponents: string[];
   teammates: string[];
+  botMmrUpdates: BotMmrUpdate[];
   scoreboard: {
     score: number;
     goals: number;
@@ -104,6 +134,7 @@ export interface MatchTelemetrySummary {
     overcommitsLeadingToGoals: number;
     kickoffGoalsConceded: number;
     shotAccuracyPct: number;
+    saveRatePct: number;
   };
   pillars: {
     boost: number;
@@ -401,6 +432,30 @@ export function generateWeakPointDiagnostics(
       explanation: `You generated ${scoreboard.shots} shots on target but converted ${scoreboard.goals}, letting defenders farm easy saves.`,
       drill: "Aim top-corner or low far-post with power-slide cuts rather than shooting straight into the goalie.",
     });
+  } else if (scoreboard.shots <= 1 && concededGoals > scoreboard.goals) {
+    weakPoints.push({
+      id: "low_shot_pressure",
+      category: "shooting",
+      severity: "moderate",
+      title: "Low Shots on Goal Pressure",
+      measuredStat: `${scoreboard.shots} shot(s) on goal`,
+      targetStat: "4+ shots per match",
+      explanation: `You only put ${scoreboard.shots} shot(s) on target all match, allowing opponents to stay full boost and control midfield.`,
+      drill: "Force high-percentage shots on target from midfield turnovers instead of driving the ball into the corner.",
+    });
+  }
+
+  if (concededGoals >= 3 && scoreboard.saves === 0) {
+    weakPoints.push({
+      id: "zero_saves_under_pressure",
+      category: "defense",
+      severity: concededGoals >= 5 ? "critical" : "moderate",
+      title: "Goal-Line Defense & Saves",
+      measuredStat: `0 saves (${concededGoals} goals conceded)`,
+      targetStat: "2+ saves · > 45% save rate",
+      explanation: `You conceded ${concededGoals} goals without registering a save, indicating late backpost rotations or diving out of net too early.`,
+      drill: "Rotate to the far post inside the goal line so you can cover the whole net facing outward.",
+    });
   }
 
   if (weakPoints.length === 0) {
@@ -409,7 +464,7 @@ export function generateWeakPointDiagnostics(
       category: "positioning",
       severity: "strength",
       title: "Disciplined Boost, Spacing & Defensive Shape",
-      measuredStat: `${metrics.avgBoost.toFixed(0)} avg boost · ${metrics.avgSpeedUu} uu/s · ${scoreboard.saves} saves`,
+      measuredStat: `${metrics.avgBoost.toFixed(0)} avg boost · ${scoreboard.saves} saves · ${scoreboard.shots} shots`,
       targetStat: "Maintain & raise pace",
       explanation: "Zero critical boost-starvation, overcommit, or kickoff leaks detected in this match's telemetry.",
       drill: "Push higher-rank lobbies or practice earlier aerial challenges to keep climbing MMR.",
@@ -532,14 +587,112 @@ export interface TelemetrySessionMeta {
   opponentAvgMmr: number;
   opponents: string[];
   teammates: string[];
+  botParticipants?: BotParticipantSpec[];
   tournamentId?: string;
   tournamentMatchId?: string;
+}
+
+export const MERCY_WARNING_DIFF = 20;
+export const MERCY_CLOSE_DIFF = 21;
+
+/**
+ * Pure deterministic match-end & mercy-rule evaluator (unit-tested).
+ * Guarantees:
+ * - Never ends a match while tied (waits for Overtime to produce a single winner).
+ * - Triggers warning at exact 20-goal differential.
+ * - Immediately closes match at >= 21-goal differential with win/loss MMR recorded.
+ */
+export function evaluateMatchEndCondition(params: {
+  blueScore: number;
+  orangeScore: number;
+  matchPhase: number;
+  isOvertime: boolean;
+  samples: number;
+}): {
+  action: "continue" | "warn_mercy" | "end_mercy" | "end_normal" | "end_overtime";
+  diff: number;
+} {
+  const diff = Math.abs(params.blueScore - params.orangeScore);
+
+  if (diff >= MERCY_CLOSE_DIFF && params.samples >= 10) {
+    return { action: "end_mercy", diff };
+  }
+
+  // Strictly require a winner (never end on a tie; wait through overtime!)
+  if (params.matchPhase === 7 && params.blueScore !== params.orangeScore && params.samples >= 15) {
+    return { action: params.isOvertime ? "end_overtime" : "end_normal", diff };
+  }
+
+  if (diff === MERCY_WARNING_DIFF && params.samples >= 10) {
+    return { action: "warn_mercy", diff };
+  }
+
+  return { action: "continue", diff };
+}
+
+/**
+ * Computes fair bounded MMR gains & losses for EVERY bot participant in a completed match.
+ * When you lose to a bot, the bot gains MMR; when you or your friend beats a bot, the bot loses MMR.
+ */
+export function computeBotMmrUpdates(params: {
+  botParticipants: BotParticipantSpec[];
+  blueScore: number;
+  orangeScore: number;
+  humanTeam: 0 | 1;
+  humanMmr: number;
+  playlist: PlaylistId;
+  isOvertime: boolean;
+}): BotMmrUpdate[] {
+  const { botParticipants, blueScore, orangeScore, humanTeam, humanMmr, playlist, isOvertime } = params;
+  if (!botParticipants || botParticipants.length === 0) return [];
+  const isCasual = playlist.startsWith("casual");
+
+  const blueMmrs = [
+    ...(humanTeam === 0 ? [humanMmr] : []),
+    ...botParticipants.filter((b) => b.team === 0).map((b) => b.mmrBefore),
+  ];
+  const orangeMmrs = [
+    ...(humanTeam === 1 ? [humanMmr] : []),
+    ...botParticipants.filter((b) => b.team === 1).map((b) => b.mmrBefore),
+  ];
+  const avgBlue = blueMmrs.length > 0 ? Math.round(blueMmrs.reduce((a, b) => a + b, 0) / blueMmrs.length) : humanMmr;
+  const avgOrange =
+    orangeMmrs.length > 0 ? Math.round(orangeMmrs.reduce((a, b) => a + b, 0) / orangeMmrs.length) : humanMmr;
+
+  return botParticipants.map((bot) => {
+    const botWon = (bot.team === 0 && blueScore > orangeScore) || (bot.team === 1 && orangeScore > blueScore);
+    const goalsFor = bot.team === 0 ? blueScore : orangeScore;
+    const goalsAgainst = bot.team === 0 ? orangeScore : blueScore;
+    const oppAvgMmr = bot.team === 0 ? avgOrange : avgBlue;
+    const res = calculateMmrDelta({
+      playerMmr: bot.mmrBefore,
+      opponentMmr: oppAvgMmr,
+      won: botWon,
+      goalsFor,
+      goalsAgainst,
+      isCasual,
+      matchesPlayed: 20,
+      isOvertime,
+    });
+    return {
+      botId: bot.botId,
+      gamertag: bot.gamertag,
+      botEngine: bot.botEngine,
+      team: bot.team,
+      won: botWon,
+      playlist,
+      mmrBefore: bot.mmrBefore,
+      mmrAfter: res.newMmr,
+      mmrDelta: res.delta,
+    };
+  });
 }
 
 /**
  * Passive, read-only RLBot v5 TCP GamePacket observer.
  * Collects 100% real live physics & scoreboard telemetry while the user plays Rocket League,
- * and triggers exact post-match MMR & Weak-Point Coach reporting when MatchPhase === Ended (7).
+ * enforces the 20-goal warning & 21-goal mercy rule, waits cleanly through Overtime for a single winner,
+ * and triggers exact post-match Human + Bot MMR & Weak-Point Coach reporting.
  */
 export class LiveMatchTelemetryObserver {
   private sock: net.Socket | null = null;
@@ -548,6 +701,8 @@ export class LiveMatchTelemetryObserver {
   private finished = false;
   private meta: TelemetrySessionMeta | null = null;
   private onMatchCompleted?: (summary: MatchTelemetrySummary, career: CareerProfile) => void;
+  private onMercyWarning?: (event: MercyWarningEvent) => void;
+  private onMercyCleared?: () => void;
 
   // Live accumulators
   private lastSampleTs = 0;
@@ -571,15 +726,32 @@ export class LiveMatchTelemetryObserver {
   private overcommitsLeadingToGoals = 0;
   private kickoffGoalsConceded = 0;
   private lastHumanState: { y: number; team: 0 | 1; boost: number } | null = null;
+  private peakHumanScoreboard = {
+    score: 0,
+    goals: 0,
+    assists: 0,
+    saves: 0,
+    shots: 0,
+    demos: 0,
+    ownGoals: 0,
+  };
+  private mercyWarningActive = false;
+  private otGoldenGoalTimer: ReturnType<typeof setTimeout> | null = null;
   private latestPacket: DecodedGamePacket | null = null;
 
   start(
     meta: TelemetrySessionMeta,
-    onMatchCompleted: (summary: MatchTelemetrySummary, career: CareerProfile) => void
+    onMatchCompleted: (summary: MatchTelemetrySummary, career: CareerProfile) => void,
+    hooks?: {
+      onMercyWarning?: (event: MercyWarningEvent) => void;
+      onMercyCleared?: () => void;
+    }
   ) {
     this.stop();
     this.meta = meta;
     this.onMatchCompleted = onMatchCompleted;
+    this.onMercyWarning = hooks?.onMercyWarning;
+    this.onMercyCleared = hooks?.onMercyCleared;
     this.active = true;
     this.finished = false;
     this.resetAccumulators();
@@ -632,19 +804,36 @@ export class LiveMatchTelemetryObserver {
     this.overcommitsLeadingToGoals = 0;
     this.kickoffGoalsConceded = 0;
     this.lastHumanState = null;
+    this.peakHumanScoreboard = { score: 0, goals: 0, assists: 0, saves: 0, shots: 0, demos: 0, ownGoals: 0 };
+    this.mercyWarningActive = false;
+    if (this.otGoldenGoalTimer) {
+      clearTimeout(this.otGoldenGoalTimer);
+      this.otGoldenGoalTimer = null;
+    }
     this.latestPacket = null;
   }
 
   private ingestPacket(gp: DecodedGamePacket) {
     this.latestPacket = gp;
     const human = gp.players.find((p) => !p.isBot) || null;
+    const humanTeam: 0 | 1 = human && human.team === 1 ? 1 : this.lastHumanState?.team ?? 0;
 
     if (gp.matchPhase === 2) {
       this.lastKickoffSec = gp.secondsElapsed;
     }
 
     if (human) {
-      const humanTeam: 0 | 1 = human.team === 1 ? 1 : 0;
+      // Preserve peak seen scoreboard stats so Rocket League's final post-match tick never zeroes Saves/Shots!
+      this.peakHumanScoreboard = {
+        score: Math.max(this.peakHumanScoreboard.score, human.score),
+        goals: Math.max(this.peakHumanScoreboard.goals, human.goals),
+        assists: Math.max(this.peakHumanScoreboard.assists, human.assists),
+        saves: Math.max(this.peakHumanScoreboard.saves, human.saves),
+        shots: Math.max(this.peakHumanScoreboard.shots, human.shots),
+        demos: Math.max(this.peakHumanScoreboard.demos, human.demolitions),
+        ownGoals: Math.max(this.peakHumanScoreboard.ownGoals, human.ownGoals),
+      };
+
       const oppScore = humanTeam === 0 ? gp.orangeScore : gp.blueScore;
 
       // Detect opponent goal conceded
@@ -703,18 +892,80 @@ export class LiveMatchTelemetryObserver {
       }
     }
 
-    // MatchPhase.Ended === 7 (and require at least 15 real gameplay samples so bootstrap matches never count!)
-    if (gp.matchPhase === 7 && this.samples >= 15 && !this.finished) {
-      this.finalizeMatch(gp);
+    const evalRes = evaluateMatchEndCondition({
+      blueScore: gp.blueScore,
+      orangeScore: gp.orangeScore,
+      matchPhase: gp.matchPhase,
+      isOvertime: gp.isOvertime,
+      samples: this.samples,
+    });
+
+    if (evalRes.action === "warn_mercy") {
+      if (!this.mercyWarningActive) {
+        this.mercyWarningActive = true;
+        const myScore = humanTeam === 0 ? gp.blueScore : gp.orangeScore;
+        const oppScore = humanTeam === 0 ? gp.orangeScore : gp.blueScore;
+        const humanLeading = myScore > oppScore;
+        this.onMercyWarning?.({
+          blueScore: gp.blueScore,
+          orangeScore: gp.orangeScore,
+          diff: evalRes.diff,
+          humanLeading,
+          message: humanLeading
+            ? `20-goal lead (${gp.blueScore}–${gp.orangeScore})! If 1 more goal is scored, the match will close and you will WIN MMR.`
+            : `20-goal deficit (${gp.blueScore}–${gp.orangeScore})! If 1 more goal is scored, the match will close and you will LOSE MMR.`,
+        });
+      }
+      return;
+    }
+
+    if (evalRes.diff < MERCY_WARNING_DIFF && this.mercyWarningActive) {
+      this.mercyWarningActive = false;
+      this.onMercyCleared?.();
+    }
+
+    if (evalRes.action === "end_mercy" && !this.finished) {
+      this.finalizeMatch(gp, "mercy_rule");
+      return;
+    }
+
+    if ((evalRes.action === "end_normal" || evalRes.action === "end_overtime") && !this.finished) {
+      this.finalizeMatch(gp, evalRes.action === "end_overtime" ? "overtime" : "normal");
+      return;
+    }
+
+    // Safety net for Overtime golden goal: once OT has a winner (blueScore !== orangeScore),
+    // wait for Rocket League's natural MatchPhase.Ended (7) — or finalize after 4.5s if RL stalls on podium.
+    if (
+      gp.isOvertime &&
+      gp.blueScore !== gp.orangeScore &&
+      this.samples >= 15 &&
+      !this.finished &&
+      !this.otGoldenGoalTimer
+    ) {
+      const snapshot = gp;
+      this.otGoldenGoalTimer = setTimeout(() => {
+        if (!this.finished && this.active) {
+          this.finalizeMatch(this.latestPacket || snapshot, "overtime");
+        }
+      }, 4500);
     }
   }
 
-  private finalizeMatch(gp: DecodedGamePacket) {
+  private finalizeMatch(gp: DecodedGamePacket, endReason: "normal" | "overtime" | "mercy_rule") {
     if (!this.meta || this.finished) return;
     this.finished = true;
+    if (this.otGoldenGoalTimer) {
+      clearTimeout(this.otGoldenGoalTimer);
+      this.otGoldenGoalTimer = null;
+    }
+    if (this.mercyWarningActive) {
+      this.mercyWarningActive = false;
+      this.onMercyCleared?.();
+    }
 
     const human = gp.players.find((p) => !p.isBot) || null;
-    const humanTeam: 0 | 1 = human && human.team === 1 ? 1 : 0;
+    const humanTeam: 0 | 1 = human && human.team === 1 ? 1 : this.lastHumanState?.team ?? 0;
     const myScore = humanTeam === 0 ? gp.blueScore : gp.orangeScore;
     const oppScore = humanTeam === 0 ? gp.orangeScore : gp.blueScore;
     const won = myScore > oppScore;
@@ -732,22 +983,36 @@ export class LiveMatchTelemetryObserver {
       goalsAgainst: oppScore,
       isCasual,
       matchesPlayed: plBefore?.matchesPlayed ?? 0,
-      isOvertime: gp.isOvertime,
+      isOvertime: gp.isOvertime || endReason === "overtime",
+    });
+
+    const botMmrUpdates = computeBotMmrUpdates({
+      botParticipants: this.meta.botParticipants || [],
+      blueScore: gp.blueScore,
+      orangeScore: gp.orangeScore,
+      humanTeam,
+      humanMmr: mmrBefore,
+      playlist: this.meta.playlist,
+      isOvertime: gp.isOvertime || endReason === "overtime",
     });
 
     const n = Math.max(1, this.samples);
     const scoreboard = {
-      score: human?.score ?? 0,
-      goals: human?.goals ?? 0,
-      assists: human?.assists ?? 0,
-      saves: human?.saves ?? 0,
-      shots: human?.shots ?? 0,
-      demos: human?.demolitions ?? 0,
-      ownGoals: human?.ownGoals ?? 0,
+      score: Math.max(this.peakHumanScoreboard.score, human?.score ?? 0),
+      goals: Math.max(this.peakHumanScoreboard.goals, human?.goals ?? 0),
+      assists: Math.max(this.peakHumanScoreboard.assists, human?.assists ?? 0),
+      saves: Math.max(this.peakHumanScoreboard.saves, human?.saves ?? 0),
+      shots: Math.max(this.peakHumanScoreboard.shots, human?.shots ?? 0),
+      demos: Math.max(this.peakHumanScoreboard.demos, human?.demolitions ?? 0),
+      ownGoals: Math.max(this.peakHumanScoreboard.ownGoals, human?.ownGoals ?? 0),
     };
 
     const shotAccuracyPct =
       scoreboard.shots > 0 ? Math.min(100, (scoreboard.goals / scoreboard.shots) * 100) : 0;
+    const saveRatePct =
+      scoreboard.saves + oppScore > 0
+        ? Math.min(100, (scoreboard.saves / (scoreboard.saves + oppScore)) * 100)
+        : 100;
 
     const metrics: MatchTelemetrySummary["metrics"] = {
       samplesCollected: this.samples,
@@ -766,6 +1031,7 @@ export class LiveMatchTelemetryObserver {
       overcommitsLeadingToGoals: this.overcommitsLeadingToGoals,
       kickoffGoalsConceded: this.kickoffGoalsConceded,
       shotAccuracyPct: Math.round(shotAccuracyPct * 10) / 10,
+      saveRatePct: Math.round(saveRatePct * 10) / 10,
     };
 
     const { weakPoints, pillars } = generateWeakPointDiagnostics(
@@ -774,6 +1040,13 @@ export class LiveMatchTelemetryObserver {
       oppScore,
       this.hadTeammates
     );
+
+    const finalReason =
+      endReason === "mercy_rule"
+        ? won
+          ? `21-goal Mercy Rule win (${gp.blueScore}–${gp.orangeScore})`
+          : `21-goal Mercy Rule defeat (${gp.blueScore}–${gp.orangeScore})`
+        : mmrRes.reason;
 
     const summary: MatchTelemetrySummary = {
       matchId: `m-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
@@ -785,15 +1058,17 @@ export class LiveMatchTelemetryObserver {
       blueScore: gp.blueScore,
       orangeScore: gp.orangeScore,
       humanTeam,
-      isOvertime: gp.isOvertime,
+      isOvertime: gp.isOvertime || endReason === "overtime",
+      endReason,
       durationSeconds: Math.max(1, Math.round(gp.secondsElapsed)),
       mmrBefore,
       mmrAfter: mmrRes.newMmr,
       mmrDelta: mmrRes.delta,
-      mmrReason: mmrRes.reason,
+      mmrReason: finalReason,
       opponentAvgMmr: this.meta.opponentAvgMmr,
       opponents: this.meta.opponents,
       teammates: this.meta.teammates,
+      botMmrUpdates,
       scoreboard,
       metrics,
       pillars,
@@ -813,6 +1088,10 @@ export class LiveMatchTelemetryObserver {
 
   stop() {
     this.active = false;
+    if (this.otGoldenGoalTimer) {
+      clearTimeout(this.otGoldenGoalTimer);
+      this.otGoldenGoalTimer = null;
+    }
     if (this.sock) {
       try {
         this.sock.write(encodeDisconnectSignal());

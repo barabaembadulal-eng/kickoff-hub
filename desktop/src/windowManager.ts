@@ -3,12 +3,22 @@ import { promisify } from "node:util";
 
 const execFileAsync = promisify(execFile);
 
+export interface MercyPopupPayload {
+  blueScore: number;
+  orangeScore: number;
+  diff: number;
+  humanLeading: boolean;
+  message: string;
+}
+
 export interface NativeWindowController {
   minimize: () => void;
   restore: () => void;
   close: () => void;
   toggleFullscreen: () => boolean;
   isFullscreen: () => boolean;
+  showMercyWarning?: (payload: MercyPopupPayload) => void;
+  hideMercyWarning?: () => void;
 }
 
 let trackedHubPid: number | null = null;
@@ -27,6 +37,26 @@ export function toggleHubFullscreen(): boolean {
     return nativeWindowController.toggleFullscreen();
   }
   return false;
+}
+
+export function showMercyWarningPopup(payload: MercyPopupPayload): void {
+  if (nativeWindowController?.showMercyWarning) {
+    try {
+      nativeWindowController.showMercyWarning(payload);
+    } catch {
+      // ignore overlay error
+    }
+  }
+}
+
+export function hideMercyWarningPopup(): void {
+  if (nativeWindowController?.hideMercyWarning) {
+    try {
+      nativeWindowController.hideMercyWarning();
+    } catch {
+      // ignore overlay error
+    }
+  }
 }
 
 /**

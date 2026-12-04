@@ -310,6 +310,35 @@ export async function terminateOnlineAndEacProcesses(): Promise<{ closedPids: nu
   return { closedPids };
 }
 
+/**
+ * Cleanly closes offline RocketLeague.exe when a match ends (natural end, overtime finish,
+ * or 21-goal mercy rule) so the user returns straight to Kickoff Hub automatically.
+ */
+export async function terminateOfflineRocketLeague(): Promise<{ closedPids: number[] }> {
+  if (os.platform() !== "win32") return { closedPids: [] };
+  const closedPids: number[] = [];
+  try {
+    const report = await inspectProcessSafety();
+    if (report.offlinePid) {
+      await execFileAsync("taskkill.exe", ["/PID", String(report.offlinePid), "/F", "/T"], {
+        windowsHide: true,
+        timeout: 5000,
+      }).catch(() => {});
+      closedPids.push(report.offlinePid);
+    } else {
+      // Fallback: close RocketLeague.exe if launched via Steam/Epic -rlbot wrapper
+      await execFileAsync("taskkill.exe", ["/IM", "RocketLeague.exe", "/F"], {
+        windowsHide: true,
+        timeout: 5000,
+      }).catch(() => {});
+    }
+  } catch {
+    // Rocket League may already be closed
+  }
+  await new Promise((r) => setTimeout(r, 350));
+  return { closedPids };
+}
+
 async function isSteamProcessRunning(): Promise<boolean> {
   try {
     const { stdout } = await execFileAsync(

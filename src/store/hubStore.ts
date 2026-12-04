@@ -720,12 +720,19 @@ export const useHubStore = create<HubStore>((set, get) => ({
         }
 
         try {
+          const liveBotMmrs: Record<string, number> = {};
+          for (const row of st.leaderboard) {
+            if (!row.isBot) continue;
+            liveBotMmrs[row.userId] =
+              mode === "1v1" ? row.mmr1v1 : mode === "2v2" ? row.mmr2v2 : row.mmr3v3;
+          }
           const result = await desktopApi.launchQueuedMatch({
             platform: st.selectedPlatform,
             playlist,
             mode,
             mapUpk: st.selectedArena,
             playerMmr: targetMmr,
+            liveBotMmrs,
             isSquad: isMulti,
             squadBlueHumans,
             squadOrangeHumans: 0,
@@ -994,6 +1001,14 @@ export const useHubStore = create<HubStore>((set, get) => ({
             );
           }
         });
+        sseSource.addEventListener("mercy-warning", (e) => {
+          const ev = JSON.parse((e as MessageEvent).data) as {
+            blueScore: number;
+            orangeScore: number;
+            message: string;
+          };
+          toast.warning(ev.message, { duration: 8000 });
+        });
         sseSource.addEventListener("match-completed", (e) => {
           const data = JSON.parse((e as MessageEvent).data) as {
             summary: MatchTelemetrySummary;
@@ -1009,6 +1024,18 @@ export const useHubStore = create<HubStore>((set, get) => ({
             activeTab: "coach",
           });
           get().syncCareerToLeaderboard();
+          if (
+            data.summary.botMmrUpdates &&
+            data.summary.botMmrUpdates.length > 0 &&
+            signalingWs?.readyState === WebSocket.OPEN
+          ) {
+            signalingWs.send(
+              JSON.stringify({
+                type: "REPORT_BOT_MATCH_RESULTS",
+                updates: data.summary.botMmrUpdates,
+              })
+            );
+          }
           if (data.summary.tournamentId && data.summary.tournamentMatchId) {
             const trn = get().tournaments.find((t) => t.tournamentId === data.summary.tournamentId);
             const tm = trn?.matches.find((m) => m.matchId === data.summary.tournamentMatchId);
@@ -1019,10 +1046,16 @@ export const useHubStore = create<HubStore>((set, get) => ({
               get().reportTournamentResult(trn.tournamentId, tm.matchId, sA, sB, winId);
             }
           }
+          const reasonTag =
+            data.summary.endReason === "mercy_rule"
+              ? " [21-GOAL MERCY]"
+              : data.summary.isOvertime
+                ? " [OT]"
+                : "";
           toast.success(
-            `${data.summary.won ? "VICTORY" : "MATCH COMPLETE"} (${data.summary.blueScore}–${data.summary.orangeScore}) · ${
+            `${data.summary.won ? "VICTORY" : "DEFEAT"}${reasonTag} (${data.summary.blueScore}–${data.summary.orangeScore}) · ${
               data.summary.mmrDelta >= 0 ? "+" : ""
-            }${data.summary.mmrDelta} MMR — Coaching Report Ready!`
+            }${data.summary.mmrDelta} MMR · ${data.summary.scoreboard.saves} Saves · ${data.summary.scoreboard.shots} Shots`
           );
         });
       } catch {
