@@ -1,25 +1,23 @@
 import { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
-  Bot,
   Check,
   Crown,
   Dices,
-  Eye,
+  Download,
   Lock,
   Minus,
   Play,
   Plus,
+  RefreshCw,
   Search,
   SlidersHorizontal,
-  Sparkles,
-  UserPlus,
   Users,
   Vote,
   X,
 } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
-import { ARENA_PRESETS, computeMatchLineup, DIFFICULTY_PROFILES } from "../lib/catalog";
+import { ARENA_PRESETS, computeMatchLineup } from "../lib/catalog";
 import {
   formatMode,
   parseModeSizes,
@@ -31,18 +29,20 @@ import {
 
 const QUICK_MODES: GameMode[] = ["1v1", "2v2", "3v3", "1v3", "1v4", "3v2"];
 
-const RANK_PILLS: Array<{
-  id: string;
+const RANKS: Array<{
+  id: "diamond" | "champ" | "gc" | "ssl";
+  short: string;
   label: string;
   difficulty: DifficultyTier;
   hardSubTier: HardSubTier;
-  dot: string;
 }> = [
-  { id: "diamond", label: "DIAMOND", difficulty: "easy", hardSubTier: "gc", dot: "#38BDF8" },
-  { id: "champ", label: "CHAMP", difficulty: "medium", hardSubTier: "gc", dot: "#A855F7" },
-  { id: "gc", label: "GC", difficulty: "hard", hardSubTier: "gc", dot: "#FB923C" },
-  { id: "ssl", label: "SSL", difficulty: "hard", hardSubTier: "ssl", dot: "#F43F5E" },
+  { id: "diamond", short: "DIA", label: "Diamond", difficulty: "easy", hardSubTier: "gc" },
+  { id: "champ", short: "CHP", label: "Champ", difficulty: "medium", hardSubTier: "gc" },
+  { id: "gc", short: "GC", label: "Grand Champ", difficulty: "hard", hardSubTier: "gc" },
+  { id: "ssl", short: "SSL", label: "SSL", difficulty: "hard", hardSubTier: "ssl" },
 ];
+
+type RankFilter = "all" | "ssl" | "gc" | "champ" | "diamond";
 
 export function MatchArenaView() {
   const {
@@ -50,12 +50,12 @@ export function MatchArenaView() {
     profile,
     displayName,
     carLoadout,
+    daemonConnected,
     selectedMode,
     selectedDifficulty,
     selectedHardSubTier,
     selectedArena,
     selectedTransport,
-    selectedPreferredBot,
     fillTeammateBots,
     customBlueBots,
     customOrangeBots,
@@ -67,6 +67,9 @@ export function MatchArenaView() {
     setSelectedRocketHostServer,
     rocketHostBots,
     localBots,
+    loadingCloud,
+    refreshCloudServers,
+    refreshStatus,
     launching,
     launchMessage,
     inOfflineMatch,
@@ -78,12 +81,14 @@ export function MatchArenaView() {
     setSquadPlayingPlayers,
     setSquadPrivacy,
     setFriendsDrawerOpen,
+    setSetupModalOpen,
     createSquad,
   } = useHubStore();
 
   const [mutatorsOpen, setMutatorsOpen] = useState(false);
-  const [slotPicker, setSlotPicker] = useState<{ side: "blue" | "orange"; index: number } | null>(null);
+  const [rankFilter, setRankFilter] = useState<RankFilter>("all");
   const [botQuery, setBotQuery] = useState("");
+  const [targetSlot, setTargetSlot] = useState<{ side: "blue" | "orange"; index: number } | "all_orange">("all_orange");
 
   const { blueSize, orangeSize } = parseModeSizes(selectedMode);
   const isSquad = Boolean(squad);
@@ -112,7 +117,7 @@ export function MatchArenaView() {
             {
               userId: profile?.userId || "local",
               displayName,
-              avatarColor: "#38BDF8",
+              avatarColor: "#3B82F6",
               team: "blue" as TeamSlot,
             },
           ],
@@ -147,7 +152,7 @@ export function MatchArenaView() {
     ]
   );
 
-  const availableBots = useMemo(() => {
+  const allBots = useMemo(() => {
     const raw =
       selectedTransport === "rockethost"
         ? rocketHostBots.map((b) => ({
@@ -155,6 +160,7 @@ export function MatchArenaView() {
             displayName: b.displayName || b.name,
             subTier: b.subTier,
             mechanics: b.mechanics || [],
+            developer: b.developer || "",
           }))
         : localBots
             .filter((b) => !b.excludedFromDefaults)
@@ -163,45 +169,55 @@ export function MatchArenaView() {
               displayName: b.name,
               subTier: b.subTier,
               mechanics: b.mechanics || [],
+              developer: b.developer || "",
             }));
     const order = { ssl: 0, gc: 1, champ: 2, diamond: 3 };
     return raw.sort((a, b) => (order[a.subTier] ?? 9) - (order[b.subTier] ?? 9));
   }, [selectedTransport, rocketHostBots, localBots]);
 
-  const filteredPickerBots = useMemo(() => {
+  const filteredBots = useMemo(() => {
     const q = botQuery.trim().toLowerCase();
-    if (!q) return availableBots;
-    return availableBots.filter(
-      (b) =>
+    return allBots.filter((b) => {
+      if (rankFilter !== "all" && b.subTier !== rankFilter) return false;
+      if (!q) return true;
+      return (
         b.displayName.toLowerCase().includes(q) ||
+        b.name.toLowerCase().includes(q) ||
         b.subTier.toLowerCase().includes(q) ||
         b.mechanics.some((m) => m.toLowerCase().includes(q))
-    );
-  }, [availableBots, botQuery]);
+      );
+    });
+  }, [allBots, rankFilter, botQuery]);
 
   const updateTeamCounts = (nextBlue: number, nextOrange: number) => {
+    setTargetSlot("all_orange");
     setMatchConfig({ mode: formatMode(nextBlue, nextOrange) });
   };
 
-  const assignBotToSlot = (side: "blue" | "orange", index: number, botName: string) => {
-    if (side === "blue") {
+  const assignBot = (botName: string) => {
+    if (targetSlot === "all_orange") {
+      setMatchConfig({ preferredBot: botName });
+      return;
+    }
+    if (!isLeader) return;
+    if (targetSlot.side === "blue") {
       const next = [...lineup.blueBots];
-      next[index] = botName;
-      setMatchConfig({ customBlueBots: next });
+      if (targetSlot.index < next.length) {
+        next[targetSlot.index] = botName;
+        setMatchConfig({ customBlueBots: next });
+      }
     } else {
       const next = [...lineup.orangeBots];
-      next[index] = botName;
-      setMatchConfig({ customOrangeBots: next });
+      if (targetSlot.index < next.length) {
+        next[targetSlot.index] = botName;
+        setMatchConfig({ customOrangeBots: next });
+      }
     }
-    setSlotPicker(null);
-    setBotQuery("");
   };
 
   const toggleMemberPlaying = (memberId: string) => {
     if (!squad || !isLeader) return;
-    const currentPlaying = squad.members
-      .filter((m) => m.team !== "spectator")
-      .map((m) => m.userId);
+    const currentPlaying = squad.members.filter((m) => m.team !== "spectator").map((m) => m.userId);
     const isPlaying = currentPlaying.includes(memberId);
     const next = isPlaying
       ? currentPlaying.filter((id) => id !== memberId)
@@ -210,265 +226,231 @@ export function MatchArenaView() {
     setSquadPlayingPlayers(next);
   };
 
-  const activeServerObj = rocketHostServers.find((s) => s.address === selectedRocketHostServer);
-  const rankBadgeLabel =
-    selectedDifficulty === "easy"
-      ? "DIAMOND"
-      : selectedDifficulty === "medium"
-        ? "CHAMP"
-        : selectedHardSubTier.toUpperCase();
+  const activeServer = rocketHostServers.find((s) => s.address === selectedRocketHostServer);
+  const rankTag = activeRankId.toUpperCase();
 
   return (
-    <div className="h-full w-full grid grid-cols-1 lg:grid-cols-[380px_1fr] overflow-hidden">
-      {/* LEFT COMMAND RAIL — Clean, Minimalist Match Builder */}
-      <aside className="h-full border-r border-white/[0.07] bg-[#080B13]/80 backdrop-blur-md flex flex-col overflow-hidden">
-        <div className="flex-1 overflow-y-auto px-5 py-5 space-y-5">
-          {/* 1. Custom Asymmetric Matchup Builder */}
-          <section>
-            <div className="flex items-center justify-between mb-2.5">
-              <span className="text-[10px] font-semibold tracking-[0.2em] uppercase text-slate-400">
-                MATCHUP FORMAT
+    <div className="h-full w-full grid grid-cols-1 lg:grid-cols-[336px_1fr] overflow-hidden bg-[#090A0D]">
+      {/* LEFT CONTROL RAIL — Stark Matte Architecture */}
+      <aside className="h-full border-r border-[#1E222E] bg-[#0E1015] flex flex-col overflow-hidden">
+        <div className="flex-1 overflow-y-auto divide-y divide-[#1A1E29]">
+          {/* 1. Teams 1-4 vs 1-4 */}
+          <div className="p-5 space-y-4">
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
+                Match Format
               </span>
-              <span className="text-[11px] font-mono-num text-slate-500">
-                ANY 1–4 VS 1–4
-              </span>
+              <span className="font-mono-num text-[11px] text-[#586073]">1–4 vs 1–4</span>
             </div>
 
-            {/* Huge FC27 Steppers */}
-            <div className="rounded-2xl bg-white/[0.03] border border-white/[0.08] p-3.5">
-              <div className="grid grid-cols-[1fr_auto_1fr] items-center gap-2">
-                {/* Blue Stepper */}
-                <div className="flex flex-col items-center">
-                  <span className="text-[10px] font-bold tracking-[0.18em] uppercase text-sky-400 mb-1.5">
-                    BLUE
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={!isLeader || blueSize <= 1}
-                      onClick={() => updateTeamCounts(blueSize - 1, orangeSize)}
-                      className="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-30 flex items-center justify-center text-white press-scale"
-                      aria-label="Decrease Blue team size"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="font-fc text-3xl text-white w-7 text-center tabular-nums">
-                      {blueSize}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!isLeader || blueSize >= 4}
-                      onClick={() => updateTeamCounts(blueSize + 1, orangeSize)}
-                      className="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-30 flex items-center justify-center text-white press-scale"
-                      aria-label="Increase Blue team size"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+            <div className="grid grid-cols-[1fr_24px_1fr] items-center gap-2">
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-sky-400 mb-2">
+                  Blue
                 </div>
-
-                <div className="font-fc text-sm text-slate-500 px-1 pt-4">VS</div>
-
-                {/* Orange Stepper */}
-                <div className="flex flex-col items-center">
-                  <span className="text-[10px] font-bold tracking-[0.18em] uppercase text-orange-400 mb-1.5">
-                    ORANGE BOTS
-                  </span>
-                  <div className="flex items-center gap-2">
-                    <button
-                      type="button"
-                      disabled={!isLeader || orangeSize <= 1}
-                      onClick={() => updateTeamCounts(blueSize, orangeSize - 1)}
-                      className="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-30 flex items-center justify-center text-white press-scale"
-                      aria-label="Decrease Orange bots"
-                    >
-                      <Minus className="w-3.5 h-3.5" />
-                    </button>
-                    <span className="font-fc text-3xl text-white w-7 text-center tabular-nums">
-                      {orangeSize}
-                    </span>
-                    <button
-                      type="button"
-                      disabled={!isLeader || orangeSize >= 4}
-                      onClick={() => updateTeamCounts(blueSize, orangeSize + 1)}
-                      className="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] disabled:opacity-30 flex items-center justify-center text-white press-scale"
-                      aria-label="Increase Orange bots"
-                    >
-                      <Plus className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
+                <div className="flex items-center justify-between bg-[#151821] border border-[#242937] rounded px-1.5 py-1">
+                  <button
+                    type="button"
+                    disabled={!isLeader || blueSize <= 1}
+                    onClick={() => updateTeamCounts(blueSize - 1, orangeSize)}
+                    className="w-7 h-7 rounded hover:bg-[#222736] disabled:opacity-30 flex items-center justify-center text-white press-scale"
+                    aria-label="Decrease Blue"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-fc text-2xl text-white tabular-nums">{blueSize}</span>
+                  <button
+                    type="button"
+                    disabled={!isLeader || blueSize >= 4}
+                    onClick={() => updateTeamCounts(blueSize + 1, orangeSize)}
+                    className="w-7 h-7 rounded hover:bg-[#222736] disabled:opacity-30 flex items-center justify-center text-white press-scale"
+                    aria-label="Increase Blue"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
                 </div>
               </div>
 
-              {/* Quick Asymmetric & Standard Presets */}
-              <div className="grid grid-cols-6 gap-1.5 mt-3.5 pt-3 border-t border-white/[0.07]">
-                {QUICK_MODES.map((m) => {
-                  const active = selectedMode === m;
-                  return (
-                    <button
-                      key={m}
-                      type="button"
-                      disabled={!isLeader}
-                      onClick={() => setMatchConfig({ mode: m })}
-                      className={`py-1.5 rounded-lg text-[11px] font-fc tracking-wide transition-colors press-scale ${
-                        active
-                          ? "bg-[#D9FF3F] text-[#06080E]"
-                          : "bg-white/[0.04] text-slate-300 hover:bg-white/[0.09] hover:text-white"
-                      }`}
-                    >
-                      {m.toUpperCase()}
-                    </button>
-                  );
-                })}
-              </div>
+              <div className="text-center font-fc text-xs text-[#586073] pt-5">VS</div>
 
-              {/* Fill Empty Blue Slots toggle (only relevant when blueSize > playing humans) */}
-              {blueSize > lineup.blueHumans.length && (
-                <label className="mt-3 pt-2.5 border-t border-white/[0.06] flex items-center justify-between text-xs text-slate-300 cursor-pointer">
-                  <span>Fill empty Blue slots with AI</span>
-                  <input
-                    type="checkbox"
-                    checked={fillTeammateBots}
+              <div>
+                <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-2">
+                  Orange Bots
+                </div>
+                <div className="flex items-center justify-between bg-[#151821] border border-[#242937] rounded px-1.5 py-1">
+                  <button
+                    type="button"
+                    disabled={!isLeader || orangeSize <= 1}
+                    onClick={() => updateTeamCounts(blueSize, orangeSize - 1)}
+                    className="w-7 h-7 rounded hover:bg-[#222736] disabled:opacity-30 flex items-center justify-center text-white press-scale"
+                    aria-label="Decrease Orange"
+                  >
+                    <Minus className="w-3.5 h-3.5" />
+                  </button>
+                  <span className="font-fc text-2xl text-white tabular-nums">{orangeSize}</span>
+                  <button
+                    type="button"
+                    disabled={!isLeader || orangeSize >= 4}
+                    onClick={() => updateTeamCounts(blueSize, orangeSize + 1)}
+                    className="w-7 h-7 rounded hover:bg-[#222736] disabled:opacity-30 flex items-center justify-center text-white press-scale"
+                    aria-label="Increase Orange"
+                  >
+                    <Plus className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            <div className="grid grid-cols-6 gap-1">
+              {QUICK_MODES.map((m) => {
+                const active = selectedMode === m;
+                return (
+                  <button
+                    key={m}
+                    type="button"
                     disabled={!isLeader}
-                    onChange={(e) => setMatchConfig({ fillTeammateBots: e.target.checked })}
-                    className="accent-[#D9FF3F] w-4 h-4 rounded"
-                  />
-                </label>
-              )}
+                    onClick={() => {
+                      setTargetSlot("all_orange");
+                      setMatchConfig({ mode: m });
+                    }}
+                    className={`h-8 rounded text-[11px] font-fc tracking-wide transition-colors press-scale ${
+                      active
+                        ? "bg-[#D9FF3F] text-[#090A0D]"
+                        : "bg-[#151821] text-[#9AA3B5] hover:bg-[#1E222E] hover:text-white"
+                    }`}
+                  >
+                    {m.toUpperCase()}
+                  </button>
+                );
+              })}
             </div>
-          </section>
 
-          {/* 2. Bot Difficulty Rank */}
-          <section>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-semibold tracking-[0.2em] uppercase text-slate-400">
-                BOT DIFFICULTY
-              </span>
-              <span className="text-[11px] text-slate-500">
-                {DIFFICULTY_PROFILES[selectedDifficulty].rating} OVR
-              </span>
+            {blueSize > lineup.blueHumans.length && (
+              <label className="flex items-center justify-between text-xs text-[#9AA3B5] cursor-pointer pt-1">
+                <span>Fill open Blue slots with AI</span>
+                <input
+                  type="checkbox"
+                  checked={fillTeammateBots}
+                  disabled={!isLeader}
+                  onChange={(e) => setMatchConfig({ fillTeammateBots: e.target.checked })}
+                  className="accent-[#D9FF3F] w-4 h-4"
+                />
+              </label>
+            )}
+          </div>
+
+          {/* 2. Bot Difficulty */}
+          <div className="p-5 space-y-3">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
+              Difficulty
             </div>
-            <div className="grid grid-cols-4 gap-1.5">
-              {RANK_PILLS.map((r) => {
+            <div className="grid grid-cols-4 gap-1">
+              {RANKS.map((r) => {
                 const active = activeRankId === r.id;
                 return (
                   <button
                     key={r.id}
                     type="button"
-                    onClick={() =>
-                      setMatchConfig({
-                        difficulty: r.difficulty,
-                        hardSubTier: r.hardSubTier,
-                      })
-                    }
-                    className={`py-2.5 px-1.5 rounded-xl border text-[11px] font-fc tracking-wide flex flex-col items-center gap-1.5 transition-colors press-scale ${
+                    onClick={() => {
+                      setMatchConfig({ difficulty: r.difficulty, hardSubTier: r.hardSubTier });
+                      setRankFilter(r.id);
+                    }}
+                    className={`h-9 rounded text-xs font-fc tracking-wide border transition-colors press-scale ${
                       active
-                        ? "bg-white/[0.11] border-white/30 text-white"
-                        : "bg-white/[0.025] border-white/[0.07] text-slate-400 hover:text-white hover:bg-white/[0.06]"
+                        ? "bg-white text-[#090A0D] border-white"
+                        : "bg-[#151821] border-[#242937] text-[#9AA3B5] hover:text-white hover:bg-[#1C202C]"
                     }`}
                   >
-                    <span
-                      className="w-2 h-2 rounded-full"
-                      style={{
-                        backgroundColor: r.dot,
-                        boxShadow: active ? `0 0 10px ${r.dot}` : "none",
-                      }}
-                    />
-                    <span>{r.label}</span>
+                    {r.short}
                   </button>
                 );
               })}
             </div>
-          </section>
+          </div>
 
-          {/* 3. Specific Opponent Bot Selector */}
-          <section>
-            <div className="flex items-center justify-between mb-2">
-              <span className="text-[10px] font-semibold tracking-[0.2em] uppercase text-slate-400">
-                OPPONENT BOT
-              </span>
-              <span className="text-[11px] text-slate-500">Or click any slot →</span>
+          {/* 3. Host Mode, Arena & Mutators */}
+          <div className="p-5 space-y-3.5">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
+              Server & Arena
             </div>
-            <select
-              value={selectedPreferredBot}
-              onChange={(e) => setMatchConfig({ preferredBot: e.target.value })}
-              className="w-full h-10 px-3 rounded-xl bg-white/[0.04] border border-white/[0.1] text-xs font-medium text-white focus:outline-none focus:border-[#D9FF3F]/60"
-            >
-              <option value="" className="bg-[#0B0F19]">
-                Auto — Best {rankBadgeLabel} Mechanical Bots
-              </option>
-              {availableBots.map((b) => (
-                <option key={b.name} value={b.name} className="bg-[#0B0F19]">
-                  {b.displayName} [{b.subTier.toUpperCase()}]
-                  {b.mechanics.length ? ` — ${b.mechanics.slice(0, 2).join(", ")}` : ""}
-                </option>
-              ))}
-            </select>
-          </section>
 
-          {/* 4. Arena, Server & Collapsible Mutators */}
-          <section className="space-y-2.5">
+            <div className="grid grid-cols-2 gap-1 p-1 rounded bg-[#151821] border border-[#222633]">
+              <button
+                type="button"
+                disabled={!isLeader}
+                onClick={() => setMatchConfig({ transport: "rockethost" })}
+                className={`h-8 rounded text-xs font-semibold transition-colors press-scale ${
+                  selectedTransport === "rockethost"
+                    ? "bg-[#242938] text-white"
+                    : "text-[#7D8599] hover:text-white"
+                }`}
+              >
+                Cloud ({rocketHostBots.length})
+              </button>
+              <button
+                type="button"
+                disabled={!isLeader}
+                onClick={() => setMatchConfig({ transport: "p2p" })}
+                className={`h-8 rounded text-xs font-semibold transition-colors press-scale ${
+                  selectedTransport === "p2p"
+                    ? "bg-[#242938] text-white"
+                    : "text-[#7D8599] hover:text-white"
+                }`}
+              >
+                Local ({localBots.length})
+              </button>
+            </div>
+
             <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="block text-[10px] font-semibold tracking-[0.18em] uppercase text-slate-500 mb-1.5">
-                  ARENA
-                </label>
+              <select
+                value={selectedArena}
+                disabled={!isLeader}
+                onChange={(e) => setMatchConfig({ arena: e.target.value })}
+                className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
+              >
+                {ARENA_PRESETS.map((a) => (
+                  <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
+                    {a.name}
+                  </option>
+                ))}
+              </select>
+
+              {selectedTransport === "rockethost" ? (
                 <select
-                  value={selectedArena}
+                  value={selectedRocketHostServer}
                   disabled={!isLeader}
-                  onChange={(e) => setMatchConfig({ arena: e.target.value })}
-                  className="w-full h-9 px-2.5 rounded-lg bg-white/[0.04] border border-white/[0.09] text-xs text-slate-100 focus:outline-none focus:border-[#D9FF3F]/50"
+                  onChange={(e) => setSelectedRocketHostServer(e.target.value)}
+                  className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
                 >
-                  {ARENA_PRESETS.map((a) => (
-                    <option key={a.upk} value={a.upk} className="bg-[#0B0F19]">
-                      {a.name}
+                  {rocketHostServers.length === 0 && (
+                    <option value="" className="bg-[#0E1015]">
+                      Auto Region
+                    </option>
+                  )}
+                  {rocketHostServers.map((srv) => (
+                    <option key={srv.address} value={srv.address} className="bg-[#0E1015]">
+                      {srv.location} {srv.latencyMs ? `${srv.latencyMs}ms` : ""}
                     </option>
                   ))}
                 </select>
-              </div>
-
-              <div>
-                <label className="block text-[10px] font-semibold tracking-[0.18em] uppercase text-slate-500 mb-1.5">
-                  {selectedTransport === "rockethost" ? "CLOUD REGION" : "HOST ENGINE"}
-                </label>
-                {selectedTransport === "rockethost" ? (
-                  <select
-                    value={selectedRocketHostServer}
-                    disabled={!isLeader}
-                    onChange={(e) => setSelectedRocketHostServer(e.target.value)}
-                    className="w-full h-9 px-2.5 rounded-lg bg-white/[0.04] border border-white/[0.09] text-xs text-slate-100 focus:outline-none focus:border-[#D9FF3F]/50"
-                  >
-                    {rocketHostServers.length === 0 && (
-                      <option value="" className="bg-[#0B0F19]">
-                        Auto Lowest Ping
-                      </option>
-                    )}
-                    {rocketHostServers.map((srv) => (
-                      <option key={srv.address} value={srv.address} className="bg-[#0B0F19]">
-                        {srv.location} {srv.latencyMs ? `(${srv.latencyMs}ms)` : ""}
-                      </option>
-                    ))}
-                  </select>
-                ) : (
-                  <div className="h-9 px-2.5 rounded-lg bg-amber-500/10 border border-amber-400/25 flex items-center text-[11px] font-semibold text-amber-200">
-                    Encrypted LAN P2P
-                  </div>
-                )}
-              </div>
+              ) : (
+                <div className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] flex items-center text-xs text-[#9AA3B5]">
+                  Local LAN P2P
+                </div>
+              )}
             </div>
 
-            {/* Minimal Collapsible Mutators */}
             <button
               type="button"
               onClick={() => setMutatorsOpen((v) => !v)}
-              className="w-full h-9 px-3 rounded-lg bg-white/[0.03] hover:bg-white/[0.06] border border-white/[0.07] flex items-center justify-between text-xs text-slate-300 transition-colors press-scale"
+              className="w-full h-8 px-2.5 rounded bg-[#151821] hover:bg-[#1C202C] border border-[#242937] flex items-center justify-between text-xs text-[#9AA3B5] hover:text-white transition-colors"
             >
               <span className="flex items-center gap-2">
-                <SlidersHorizontal className="w-3.5 h-3.5 text-slate-400" />
-                <span>Match Rules & Mutators</span>
+                <SlidersHorizontal className="w-3.5 h-3.5" />
+                <span>Mutators</span>
               </span>
-              <span className="text-[10px] font-mono-num text-slate-500">
-                {matchMutators.boostAmount === "UnlimitedBoost" ? "UNL BOOST" : "STANDARD"}
+              <span className="font-mono-num text-[10px]">
+                {matchMutators.boostAmount === "UnlimitedBoost" ? "UNL BOOST" : "DEFAULT"}
               </span>
             </button>
 
@@ -478,22 +460,22 @@ export function MatchArenaView() {
                   initial={{ height: 0, opacity: 0 }}
                   animate={{ height: "auto", opacity: 1 }}
                   exit={{ height: 0, opacity: 0 }}
-                  transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
+                  transition={{ duration: 0.16, ease: [0.23, 1, 0.32, 1] }}
                   className="overflow-hidden"
                 >
-                  <div className="p-3 rounded-xl bg-white/[0.025] border border-white/[0.07] grid grid-cols-2 gap-2 text-xs">
+                  <div className="grid grid-cols-2 gap-1.5 pt-1 text-xs">
                     <select
                       value={matchMutators.matchLength}
                       disabled={!isLeader}
                       onChange={(e) =>
                         setMatchMutators({ matchLength: e.target.value as typeof matchMutators.matchLength })
                       }
-                      className="h-8 px-2 rounded-lg bg-[#0B0F19] border border-white/10 text-slate-200"
+                      className="h-8 px-2 rounded bg-[#151821] border border-[#242937] text-white"
                     >
-                      <option value="FiveMinutes">5 Min Timer</option>
-                      <option value="TenMinutes">10 Min Timer</option>
-                      <option value="TwentyMinutes">20 Min Timer</option>
-                      <option value="Unlimited">Unlimited Time</option>
+                      <option value="FiveMinutes">5 Min</option>
+                      <option value="TenMinutes">10 Min</option>
+                      <option value="TwentyMinutes">20 Min</option>
+                      <option value="Unlimited">Unlimited</option>
                     </select>
                     <select
                       value={matchMutators.boostAmount}
@@ -501,9 +483,9 @@ export function MatchArenaView() {
                       onChange={(e) =>
                         setMatchMutators({ boostAmount: e.target.value as typeof matchMutators.boostAmount })
                       }
-                      className="h-8 px-2 rounded-lg bg-[#0B0F19] border border-white/10 text-slate-200"
+                      className="h-8 px-2 rounded bg-[#151821] border border-[#242937] text-white"
                     >
-                      <option value="NormalBoost">Standard Boost</option>
+                      <option value="NormalBoost">Normal Boost</option>
                       <option value="UnlimitedBoost">Unlimited Boost</option>
                       <option value="RapidRecharge">Rapid Recharge</option>
                       <option value="SlowRecharge">Slow Recharge</option>
@@ -514,10 +496,10 @@ export function MatchArenaView() {
                       onChange={(e) =>
                         setMatchMutators({ gameSpeed: e.target.value as typeof matchMutators.gameSpeed })
                       }
-                      className="h-8 px-2 rounded-lg bg-[#0B0F19] border border-white/10 text-slate-200"
+                      className="h-8 px-2 rounded bg-[#151821] border border-[#242937] text-white"
                     >
                       <option value="Default">Default Speed</option>
-                      <option value="SloMo">Slo-Mo Drill</option>
+                      <option value="SloMo">Slo-Mo</option>
                       <option value="TimeWarp">Time Warp</option>
                     </select>
                     <select
@@ -526,7 +508,7 @@ export function MatchArenaView() {
                       onChange={(e) =>
                         setMatchMutators({ maxScore: e.target.value as typeof matchMutators.maxScore })
                       }
-                      className="h-8 px-2 rounded-lg bg-[#0B0F19] border border-white/10 text-slate-200"
+                      className="h-8 px-2 rounded bg-[#151821] border border-[#242937] text-white"
                     >
                       <option value="Unlimited">No Goal Cap</option>
                       <option value="ThreeGoals">First to 3</option>
@@ -537,17 +519,17 @@ export function MatchArenaView() {
                 </motion.div>
               )}
             </AnimatePresence>
-          </section>
+          </div>
         </div>
 
-        {/* Sticky Primary Action Footer */}
-        <div className="p-5 border-t border-white/[0.08] bg-[#060911]/95 space-y-2.5 shrink-0">
+        {/* Bottom Primary CTA */}
+        <div className="p-5 border-t border-[#1E222E] bg-[#0B0C10] space-y-2.5 shrink-0">
           {isSquad && (
-            <div className="grid grid-cols-2 gap-2">
+            <div className="grid grid-cols-2 gap-1.5">
               <button
                 type="button"
                 onClick={castSquadVote}
-                className="h-9 rounded-xl bg-white/[0.06] hover:bg-white/[0.11] border border-white/[0.1] text-xs font-semibold text-white flex items-center justify-center gap-1.5 press-scale"
+                className="h-9 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center justify-center gap-1.5 press-scale"
               >
                 <Vote className="w-3.5 h-3.5 text-[#D9FF3F]" />
                 <span>Vote {selectedMode.toUpperCase()}</span>
@@ -555,10 +537,10 @@ export function MatchArenaView() {
               <button
                 type="button"
                 onClick={toggleReady}
-                className={`h-9 rounded-xl border text-xs font-semibold flex items-center justify-center gap-1.5 press-scale ${
+                className={`h-9 rounded border text-xs font-medium flex items-center justify-center gap-1.5 press-scale ${
                   myMember?.ready
-                    ? "bg-emerald-500/20 border-emerald-400/40 text-emerald-200"
-                    : "bg-white/[0.06] hover:bg-white/[0.11] border-white/[0.1] text-slate-200"
+                    ? "bg-emerald-500/15 border-emerald-500/40 text-emerald-300"
+                    : "bg-[#151821] hover:bg-[#1E222E] border-[#252A38] text-[#C4CBD9]"
                 }`}
               >
                 <Check className="w-3.5 h-3.5" />
@@ -571,17 +553,17 @@ export function MatchArenaView() {
             <button
               type="button"
               onClick={stopOfflineMatch}
-              className="w-full h-13 rounded-xl bg-rose-500 hover:bg-rose-400 text-white font-fc text-base tracking-wide flex items-center justify-center gap-2 shadow-lg press-scale"
+              className="w-full h-12 rounded bg-rose-600 hover:bg-rose-500 text-white font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
             >
-              <X className="w-5 h-5" />
-              <span>END PRIVATE MATCH</span>
+              <X className="w-4 h-4" />
+              <span>END MATCH</span>
             </button>
           ) : (
             <button
               type="button"
               disabled={launching || (isSquad && !isLeader)}
               onClick={launchOfflineMatch}
-              className="w-full h-13 rounded-xl bg-[#D9FF3F] hover:bg-[#e5ff70] disabled:opacity-45 text-[#06080E] font-fc text-base tracking-wide flex items-center justify-center gap-2.5 shadow-[0_12px_32px_-8px_rgba(217,255,63,0.55)] press-scale"
+              className="w-full h-12 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] disabled:opacity-40 text-[#090A0D] font-fc text-base tracking-wide flex items-center justify-center gap-2 press-scale"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>
@@ -589,414 +571,364 @@ export function MatchArenaView() {
                   ? "LAUNCHING..."
                   : isSquad && !isLeader
                     ? "WAITING FOR LEADER"
-                    : `PLAY ${selectedMode.toUpperCase()} · ${rankBadgeLabel}`}
+                    : `PLAY ${selectedMode.toUpperCase()} · ${rankTag}`}
               </span>
             </button>
           )}
 
-          <div className="flex items-center justify-between text-[10px] text-slate-500 font-medium px-0.5">
-            <span className="flex items-center gap-1 text-emerald-400/90">
-              <Lock className="w-3 h-3" />
-              <span>
-                {launching && launchMessage
-                  ? launchMessage
-                  : "12-char Password Locked · Zero EAC"}
-              </span>
+          <div className="flex items-center justify-between text-[11px] text-[#6D7588]">
+            <span className="truncate">
+              {launching && launchMessage
+                ? launchMessage
+                : "Password-locked private lobby · No-EAC"}
             </span>
-            {activeServerObj?.latencyMs && selectedTransport === "rockethost" && (
-              <span className="font-mono-num text-slate-400">{activeServerObj.latencyMs}ms</span>
+            {activeServer?.latencyMs && selectedTransport === "rockethost" && (
+              <span className="font-mono-num shrink-0 ml-2">{activeServer.latencyMs}ms</span>
             )}
           </div>
         </div>
       </aside>
 
-      {/* RIGHT MAIN STAGE — Minimalist FC 27 Tactical Pitch & Party Lineup */}
-      <section className="h-full flex flex-col overflow-hidden relative">
-        {/* Top Stage Header */}
-        <div className="px-7 pt-5 pb-3 flex items-center justify-between gap-4 shrink-0">
-          <div>
-            <div className="flex items-center gap-3">
-              <h1 className="font-fc text-3xl sm:text-4xl text-white tracking-[-0.03em]">
-                {selectedMode.toUpperCase()} ARENA
+      {/* RIGHT WORKSPACE — Top Lineup + Bottom Full Visible Bot Roster */}
+      <section className="h-full flex flex-col overflow-hidden">
+        {/* TOP HALF: Active Matchup Lineup + Party Shuffle */}
+        <div className="px-7 py-5 border-b border-[#1E222E] bg-[#0B0C10] shrink-0 space-y-4">
+          <div className="flex items-center justify-between gap-4">
+            <div className="flex items-baseline gap-4">
+              <h1 className="font-fc text-4xl text-white tracking-[-0.03em]">
+                {selectedMode.toUpperCase()}
               </h1>
-              <span className="px-2.5 py-1 rounded-md text-[11px] font-fc tracking-wider bg-white/[0.06] border border-white/[0.1] text-[#D9FF3F]">
-                {rankBadgeLabel}
-              </span>
-              {selectedPreferredBot && (
-                <span className="px-2.5 py-1 rounded-md text-[11px] font-semibold bg-orange-500/15 border border-orange-400/30 text-orange-200">
-                  vs {selectedPreferredBot}
-                </span>
+              <span className="text-xs font-medium text-[#8B94A7]">{lineup.summaryLabel}</span>
+            </div>
+
+            <div className="flex items-center gap-2">
+              {squad ? (
+                <>
+                  <button
+                    type="button"
+                    disabled={!isLeader}
+                    onClick={() =>
+                      setSquadPrivacy(
+                        squad.privacy === "invite_only" ? "friends_only" : "invite_only"
+                      )
+                    }
+                    className="h-8 px-3 rounded bg-[#151821] border border-[#252A38] text-xs font-medium text-[#D7DCE7] flex items-center gap-1.5 press-scale"
+                  >
+                    <Lock className="w-3 h-3 text-emerald-400" />
+                    <span>{squad.privacy === "friends_only" ? "Friends-Only" : "Invite-Only"}</span>
+                  </button>
+                  {isLeader && (
+                    <button
+                      type="button"
+                      onClick={() => shuffleSquadLineup(selectedMode)}
+                      className="h-8 px-3 rounded bg-[#D9FF3F] text-[#090A0D] text-xs font-fc tracking-wide flex items-center gap-1.5 press-scale"
+                    >
+                      <Dices className="w-3.5 h-3.5" />
+                      <span>SHUFFLE {Math.min(blueSize, squad.members.length)}/{squad.members.length}</span>
+                    </button>
+                  )}
+                </>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => {
+                    createSquad();
+                    setFriendsDrawerOpen(true);
+                  }}
+                  className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1C202C] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
+                >
+                  <Users className="w-3.5 h-3.5 text-[#8B94A7]" />
+                  <span>Invite Friends</span>
+                </button>
               )}
             </div>
-            <p className="text-xs text-slate-400 mt-1">{lineup.summaryLabel}</p>
           </div>
 
-          {/* Squad Privacy & Invite Controls */}
-          <div className="flex items-center gap-2">
-            {squad ? (
-              <>
-                <button
-                  type="button"
-                  disabled={!isLeader}
-                  onClick={() =>
-                    setSquadPrivacy(
-                      squad.privacy === "invite_only" ? "friends_only" : "invite_only"
-                    )
-                  }
-                  className="h-9 px-3 rounded-lg bg-emerald-500/10 border border-emerald-400/30 text-emerald-300 text-xs font-semibold flex items-center gap-1.5 press-scale"
-                  title="Only invited players can join this private squad"
-                >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>{squad.privacy === "friends_only" ? "Friends-Only" : "Invite-Only"}</span>
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFriendsDrawerOpen(true)}
-                  className="h-9 px-3 rounded-lg bg-white/[0.05] hover:bg-white/[0.1] border border-white/[0.1] text-xs font-semibold text-white flex items-center gap-1.5 press-scale"
-                >
-                  <UserPlus className="w-3.5 h-3.5 text-[#D9FF3F]" />
-                  <span>Invite ({squad.members.length}/6)</span>
-                </button>
-              </>
-            ) : (
-              <button
-                type="button"
-                onClick={() => {
-                  createSquad();
-                  setFriendsDrawerOpen(true);
-                }}
-                className="h-9 px-3.5 rounded-lg bg-white/[0.05] hover:bg-white/[0.11] border border-white/[0.1] text-xs font-semibold text-white flex items-center gap-2 press-scale"
-              >
-                <Users className="w-3.5 h-3.5 text-[#D9FF3F]" />
-                <span>Create Private Squad</span>
-              </button>
-            )}
-          </div>
-        </div>
-
-        {/* Centerpiece: Clean Tactical Pitch */}
-        <div className="flex-1 min-h-0 px-7 py-2 flex flex-col justify-center">
-          <div className="relative w-full h-full max-h-[500px] rounded-3xl border border-white/[0.09] bg-gradient-to-br from-[#0A1320]/90 via-[#080E18]/95 to-[#150E10]/90 overflow-hidden shadow-2xl flex items-center">
-            {/* Minimal geometric pitch markings */}
-            <svg
-              className="absolute inset-0 w-full h-full pointer-events-none opacity-20"
-              viewBox="0 0 1000 500"
-              preserveAspectRatio="none"
-              aria-hidden="true"
-            >
-              <rect x="28" y="28" width="944" height="444" rx="18" fill="none" stroke="white" strokeWidth="1.5" />
-              <line x1="500" y1="28" x2="500" y2="472" stroke="white" strokeWidth="1.5" />
-              <circle cx="500" cy="250" r="76" fill="none" stroke="white" strokeWidth="1.5" />
-              <circle cx="500" cy="250" r="6" fill="#D9FF3F" />
-              <rect x="28" y="145" width="90" height="210" fill="none" stroke="#38BDF8" strokeWidth="1.5" />
-              <rect x="882" y="145" width="90" height="210" fill="none" stroke="#FB923C" strokeWidth="1.5" />
-            </svg>
-
-            <div className="relative z-10 w-full h-full grid grid-cols-[1fr_auto_1fr] items-center px-6 sm:px-10 py-6 gap-4">
-              {/* BLUE TEAM COLUMN (1 to 4 dynamic slots) */}
-              <div className="flex flex-col justify-center gap-2.5 max-w-[300px] w-full mx-auto">
-                <div className="flex items-center justify-between px-1 mb-0.5">
-                  <span className="font-fc text-xs tracking-wider text-sky-400">
-                    BLUE · {lineup.blueHumans.length + lineup.blueBots.length}
-                  </span>
-                  <span className="text-[10px] text-slate-500">
-                    {lineup.blueHumans.length} Human{lineup.blueHumans.length !== 1 ? "s" : ""}
-                  </span>
-                </div>
-
-                <AnimatePresence mode="popLayout">
-                  {lineup.blueHumans.map((h) => {
-                    const isMe = h.userId === (profile?.userId || "local");
-                    const isSquadLeader = squad?.hostUserId === h.userId;
-                    return (
-                      <motion.div
-                        key={`bh-${h.userId}`}
-                        layout
-                        initial={{ opacity: 0, x: -12, scale: 0.96 }}
-                        animate={{ opacity: 1, x: 0, scale: 1 }}
-                        exit={{ opacity: 0, x: -12, scale: 0.96 }}
-                        transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-                        className="px-4 py-3 rounded-2xl bg-[#0D1A2B]/90 border border-sky-400/30 flex items-center justify-between gap-3 shadow-lg"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span
-                            className="w-9 h-9 rounded-xl flex items-center justify-center font-fc text-sm text-[#06080E] shrink-0"
-                            style={{ backgroundColor: h.avatarColor || "#38BDF8" }}
-                          >
-                            {h.displayName.slice(0, 2).toUpperCase()}
-                          </span>
-                          <div className="min-w-0">
-                            <div className="flex items-center gap-1.5">
-                              <span className="text-sm font-semibold text-white truncate">
-                                {h.displayName}
-                              </span>
-                              {isSquadLeader && <Crown className="w-3.5 h-3.5 text-[#D9FF3F] shrink-0" />}
-                            </div>
-                            {isMe && carLoadout.titleText ? (
-                              <div
-                                className="text-[9px] font-bold tracking-[0.14em] uppercase truncate mt-0.5"
-                                style={{
-                                  color: carLoadout.titleColor,
-                                  textShadow: `0 0 8px ${carLoadout.titleGlow}`,
-                                }}
-                              >
-                                {carLoadout.titleText}
-                              </div>
-                            ) : (
-                              <div className="text-[10px] text-sky-300/80 uppercase tracking-wider">
-                                PLAYER
-                              </div>
-                            )}
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-mono-num px-2 py-0.5 rounded bg-sky-500/15 text-sky-300">
-                          YOU
-                        </span>
-                      </motion.div>
-                    );
-                  })}
-
-                  {lineup.blueBots.map((botName, idx) => (
-                    <motion.button
-                      key={`bb-${idx}`}
-                      layout
-                      type="button"
-                      disabled={!isLeader}
-                      onClick={() => setSlotPicker({ side: "blue", index: idx })}
-                      initial={{ opacity: 0, x: -12, scale: 0.96 }}
-                      animate={{ opacity: 1, x: 0, scale: 1 }}
-                      exit={{ opacity: 0, x: -12, scale: 0.96 }}
-                      transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-                      className="px-4 py-3 rounded-2xl bg-[#0C1422]/80 hover:bg-[#101C30] border border-sky-400/20 hover:border-sky-300/45 flex items-center justify-between gap-3 text-left press-scale"
-                    >
-                      <div className="flex items-center gap-3 min-w-0">
-                        <span className="w-9 h-9 rounded-xl bg-sky-500/15 border border-sky-400/30 flex items-center justify-center text-sky-300 shrink-0">
-                          <Bot className="w-4 h-4" />
-                        </span>
-                        <div className="min-w-0">
-                          <div className="text-sm font-semibold text-white truncate">{botName}</div>
-                          <div className="text-[10px] text-slate-400 uppercase tracking-wider">
-                            BLUE AI · CLICK TO SWAP
-                          </div>
-                        </div>
-                      </div>
-                    </motion.button>
-                  ))}
-                </AnimatePresence>
-              </div>
-
-              {/* CENTER VS BADGE */}
-              <div className="flex flex-col items-center justify-center">
-                <div className="w-14 h-14 rounded-2xl bg-[#070A12]/95 border border-white/15 flex items-center justify-center shadow-2xl">
-                  <span className="font-fc text-lg text-[#D9FF3F]">VS</span>
-                </div>
-              </div>
-
-              {/* ORANGE BOTS COLUMN (1 to 4 dynamic slots) */}
-              <div className="flex flex-col justify-center gap-2.5 max-w-[300px] w-full mx-auto">
-                <div className="flex items-center justify-between px-1 mb-0.5">
-                  <span className="font-fc text-xs tracking-wider text-orange-400">
-                    ORANGE · {lineup.orangeBots.length + lineup.orangeHumans.length}
-                  </span>
-                  <span className="text-[10px] text-slate-500">Click slot to pick bot</span>
-                </div>
-
-                <AnimatePresence mode="popLayout">
-                  {lineup.orangeBots.map((botName, idx) => {
-                    const meta = availableBots.find((b) => b.name === botName);
-                    return (
-                      <motion.button
-                        key={`ob-${idx}`}
-                        layout
-                        type="button"
-                        disabled={!isLeader}
-                        onClick={() => setSlotPicker({ side: "orange", index: idx })}
-                        initial={{ opacity: 0, x: 12, scale: 0.96 }}
-                        animate={{ opacity: 1, x: 0, scale: 1 }}
-                        exit={{ opacity: 0, x: 12, scale: 0.96 }}
-                        transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-                        className="px-4 py-3 rounded-2xl bg-[#1E1310]/85 hover:bg-[#281813] border border-orange-400/25 hover:border-orange-300/55 flex items-center justify-between gap-3 text-left shadow-lg press-scale"
-                      >
-                        <div className="flex items-center gap-3 min-w-0">
-                          <span className="w-9 h-9 rounded-xl bg-orange-500/15 border border-orange-400/30 flex items-center justify-center text-orange-300 shrink-0">
-                            <Bot className="w-4 h-4" />
-                          </span>
-                          <div className="min-w-0">
-                            <div className="text-sm font-semibold text-white truncate">{botName}</div>
-                            <div className="text-[10px] text-orange-300/80 truncate">
-                              {meta?.mechanics.slice(0, 2).join(" · ") || `${rankBadgeLabel} Mechanical Bot`}
-                            </div>
-                          </div>
-                        </div>
-                        <span className="text-[10px] font-fc px-2 py-0.5 rounded bg-orange-500/15 text-orange-200 shrink-0">
-                          {(meta?.subTier || rankBadgeLabel).toUpperCase()}
-                        </span>
-                      </motion.button>
-                    );
-                  })}
-                </AnimatePresence>
-              </div>
+          {/* Squad Play / Spec Member Bar */}
+          {squad && (
+            <div className="flex items-center gap-2 flex-wrap">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6D7588] mr-1">
+                Roster:
+              </span>
+              {squad.members.map((m) => {
+                const playing = m.team !== "spectator";
+                return (
+                  <button
+                    key={m.userId}
+                    type="button"
+                    disabled={!isLeader}
+                    onClick={() => toggleMemberPlaying(m.userId)}
+                    className={`h-7 px-2.5 rounded border text-xs flex items-center gap-1.5 press-scale ${
+                      playing
+                        ? "bg-[#172133] border-sky-500/40 text-white"
+                        : "bg-[#12151D] border-[#232734] text-[#7D8599]"
+                    }`}
+                  >
+                    <span>{m.displayName}</span>
+                    <span className="font-fc text-[9px] text-[#D9FF3F]">
+                      {playing ? "PLAY" : "SPEC"}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
-          </div>
-        </div>
+          )}
 
-        {/* Bottom Party Lineup & Random Shuffle Strip */}
-        <div className="px-7 pb-5 pt-2 shrink-0">
-          {squad ? (
-            <div className="rounded-2xl bg-white/[0.03] border border-white/[0.08] px-4 py-3 flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5 flex-wrap">
-                <span className="text-[10px] font-fc tracking-wider text-slate-400 mr-1">
-                  PARTY LINEUP ({lineup.blueHumans.length}/{squad.members.length} PLAYING)
-                </span>
-                {squad.members.map((m) => {
-                  const playing = m.team !== "spectator";
+          {/* Clean 2-Column Lineup Grid (Blue vs Orange) */}
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+            {/* Blue Side */}
+            <div className="space-y-1.5">
+              <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-sky-400">
+                Blue Team ({lineup.blueHumans.length + lineup.blueBots.length})
+              </div>
+              <div className="space-y-1.5">
+                {lineup.blueHumans.map((h) => {
+                  const isMe = h.userId === (profile?.userId || "local");
+                  const isSquadLeader = squad?.hostUserId === h.userId;
+                  return (
+                    <div
+                      key={`bh-${h.userId}`}
+                      className="h-11 px-3.5 rounded bg-[#12151D] border border-[#222736] border-l-2 border-l-sky-400 flex items-center justify-between"
+                    >
+                      <div className="flex items-center gap-2.5 min-w-0">
+                        <span className="text-sm font-semibold text-white truncate">
+                          {h.displayName}
+                        </span>
+                        {isSquadLeader && <Crown className="w-3.5 h-3.5 text-[#D9FF3F] shrink-0" />}
+                        {isMe && carLoadout.titleText && (
+                          <span
+                            className="text-[10px] font-semibold uppercase tracking-wider truncate hidden xl:inline"
+                            style={{ color: carLoadout.titleColor }}
+                          >
+                            {carLoadout.titleText}
+                          </span>
+                        )}
+                      </div>
+                      <span className="text-[10px] font-mono-num uppercase text-sky-400">
+                        Player
+                      </span>
+                    </div>
+                  );
+                })}
+                {lineup.blueBots.map((botName, idx) => {
+                  const selected =
+                    typeof targetSlot === "object" &&
+                    targetSlot.side === "blue" &&
+                    targetSlot.index === idx;
                   return (
                     <button
-                      key={m.userId}
+                      key={`bb-${idx}`}
                       type="button"
-                      disabled={!isLeader}
-                      onClick={() => toggleMemberPlaying(m.userId)}
-                      className={`h-8 px-2.5 rounded-lg border text-xs font-medium flex items-center gap-1.5 transition-colors press-scale ${
-                        playing
-                          ? "bg-sky-500/15 border-sky-400/35 text-white"
-                          : "bg-white/[0.03] border-white/[0.08] text-slate-400"
+                      onClick={() => setTargetSlot({ side: "blue", index: idx })}
+                      className={`w-full h-11 px-3.5 rounded bg-[#12151D] border border-l-2 border-l-sky-500/70 flex items-center justify-between text-left press-scale ${
+                        selected ? "border-[#D9FF3F] bg-[#181C27]" : "border-[#222736] hover:bg-[#171B25]"
                       }`}
-                      title={
-                        isLeader
-                          ? `Click to toggle ${m.displayName} between Playing and Spectating`
-                          : undefined
-                      }
                     >
-                      <span
-                        className="w-2 h-2 rounded-full"
-                        style={{ backgroundColor: playing ? "#38BDF8" : "#64748B" }}
-                      />
-                      <span>{m.displayName}</span>
-                      <span className="text-[9px] font-fc uppercase opacity-75">
-                        {playing ? "PLAY" : "SPEC"}
+                      <span className="text-sm font-medium text-white truncate">{botName}</span>
+                      <span className="text-[10px] font-mono-num text-[#7D8599]">
+                        {selected ? "PICK BELOW" : "BLUE AI"}
                       </span>
                     </button>
                   );
                 })}
               </div>
-
-              <div className="flex items-center gap-2">
-                {lineup.spectators.length > 0 && (
-                  <span className="text-[11px] text-slate-400 flex items-center gap-1 mr-1">
-                    <Eye className="w-3.5 h-3.5" />
-                    <span>{lineup.spectators.length} Auto-Spec</span>
-                  </span>
-                )}
-                {isLeader && (
-                  <button
-                    type="button"
-                    onClick={() => shuffleSquadLineup(selectedMode)}
-                    className="h-8 px-3.5 rounded-lg bg-[#D9FF3F]/15 hover:bg-[#D9FF3F]/25 border border-[#D9FF3F]/40 text-[#D9FF3F] text-xs font-fc tracking-wide flex items-center gap-1.5 press-scale"
-                  >
-                    <Dices className="w-3.5 h-3.5" />
-                    <span>
-                      SHUFFLE {Math.min(blueSize, squad.members.length)} OF {squad.members.length}
-                    </span>
-                  </button>
-                )}
-              </div>
             </div>
-          ) : (
-            <div className="rounded-2xl bg-white/[0.02] border border-white/[0.06] px-4 py-2.5 flex items-center justify-between text-xs text-slate-400">
-              <span className="flex items-center gap-2">
-                <Sparkles className="w-3.5 h-3.5 text-[#D9FF3F]" />
-                <span>
-                  Solo ready — or create a <strong className="text-slate-200">Private Invite-Only Squad</strong> to shuffle 1–4 friends into any matchup.
+
+            {/* Orange Bots Side */}
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between">
+                <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400">
+                  Orange Bots ({lineup.orangeBots.length})
                 </span>
-              </span>
-              <span className="font-mono-num text-[11px] text-slate-500 hidden sm:inline">
-                Click any bot card to customize
-              </span>
-            </div>
-          )}
-        </div>
-
-        {/* Inline Slide-Over Bot Picker Popover (when clicking any pitch slot) */}
-        <AnimatePresence>
-          {slotPicker && (
-            <motion.div
-              initial={{ opacity: 0 }}
-              animate={{ opacity: 1 }}
-              exit={{ opacity: 0 }}
-              transition={{ duration: 0.14 }}
-              className="absolute inset-0 z-30 bg-black/60 backdrop-blur-xs flex items-center justify-end p-4"
-              onClick={() => setSlotPicker(null)}
-            >
-              <motion.div
-                initial={{ x: 24, opacity: 0, scale: 0.98 }}
-                animate={{ x: 0, opacity: 1, scale: 1 }}
-                exit={{ x: 24, opacity: 0, scale: 0.98 }}
-                transition={{ duration: 0.18, ease: [0.23, 1, 0.32, 1] }}
-                onClick={(e) => e.stopPropagation()}
-                className="w-full max-w-sm h-full max-h-[540px] rounded-2xl bg-[#0B101B] border border-white/15 shadow-2xl flex flex-col overflow-hidden"
-              >
-                <div className="px-4 py-3.5 border-b border-white/[0.08] flex items-center justify-between">
-                  <div>
-                    <div className="font-fc text-sm text-white">
-                      PICK {slotPicker.side.toUpperCase()} BOT #{slotPicker.index + 1}
-                    </div>
-                    <div className="text-[11px] text-slate-400">
-                      Live verified {selectedTransport === "rockethost" ? "Cloud" : "Local"} roster
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => setSlotPicker(null)}
-                    className="w-8 h-8 rounded-lg bg-white/[0.06] hover:bg-white/[0.12] flex items-center justify-center text-slate-300"
-                  >
-                    <X className="w-4 h-4" />
-                  </button>
-                </div>
-
-                <div className="p-3 border-b border-white/[0.07]">
-                  <div className="relative">
-                    <Search className="w-3.5 h-3.5 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      type="text"
-                      value={botQuery}
-                      onChange={(e) => setBotQuery(e.target.value)}
-                      placeholder="Search Chronos, Vortex, SSL, Flip Reset..."
-                      className="w-full h-9 pl-8 pr-3 rounded-lg bg-white/[0.05] border border-white/10 text-xs text-white placeholder:text-slate-500 focus:outline-none focus:border-[#D9FF3F]/50"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex-1 overflow-y-auto p-2 space-y-1">
-                  {filteredPickerBots.map((b) => (
+                <button
+                  type="button"
+                  onClick={() => setTargetSlot("all_orange")}
+                  className={`text-[10px] font-semibold uppercase tracking-wider ${
+                    targetSlot === "all_orange" ? "text-[#D9FF3F]" : "text-[#6D7588] hover:text-white"
+                  }`}
+                >
+                  {targetSlot === "all_orange" ? "Editing: All Slots" : "Edit All Slots"}
+                </button>
+              </div>
+              <div className="space-y-1.5">
+                {lineup.orangeBots.map((botName, idx) => {
+                  const selected =
+                    typeof targetSlot === "object" &&
+                    targetSlot.side === "orange" &&
+                    targetSlot.index === idx;
+                  return (
                     <button
-                      key={b.name}
+                      key={`ob-${idx}`}
                       type="button"
-                      onClick={() => assignBotToSlot(slotPicker.side, slotPicker.index, b.name)}
-                      className="w-full px-3 py-2.5 rounded-xl hover:bg-white/[0.07] flex items-center justify-between gap-2 text-left transition-colors press-scale"
+                      onClick={() => setTargetSlot({ side: "orange", index: idx })}
+                      className={`w-full h-11 px-3.5 rounded bg-[#12151D] border border-l-2 border-l-orange-500 flex items-center justify-between text-left press-scale ${
+                        selected ? "border-[#D9FF3F] bg-[#181C27]" : "border-[#222736] hover:bg-[#171B25]"
+                      }`}
                     >
-                      <div className="min-w-0">
-                        <div className="text-xs font-semibold text-white truncate">
-                          {b.displayName}
-                        </div>
-                        <div className="text-[10px] text-slate-400 truncate">
-                          {b.mechanics.join(" · ") || "Soccar Verified"}
-                        </div>
-                      </div>
-                      <span className="text-[10px] font-fc px-2 py-0.5 rounded bg-white/[0.07] text-[#D9FF3F] shrink-0">
-                        {b.subTier.toUpperCase()}
+                      <span className="text-sm font-semibold text-white truncate">{botName}</span>
+                      <span className="text-[10px] font-mono-num text-[#8B94A7]">
+                        {selected ? "PICK BELOW" : `SLOT #${idx + 1}`}
                       </span>
                     </button>
-                  ))}
-                  {filteredPickerBots.length === 0 && (
-                    <div className="py-10 text-center text-xs text-slate-500">
-                      No matching bots found.
-                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* BOTTOM HALF: FULL BROWSABLE BOT ROSTER (All 28 Cloud / 31 Local Bots Always Visible!) */}
+        <div className="flex-1 min-h-0 flex flex-col overflow-hidden px-7 py-4">
+          <div className="flex flex-wrap items-center justify-between gap-3 mb-3 shrink-0">
+            <div className="flex items-center gap-3">
+              <h2 className="font-fc text-sm text-white tracking-wide">
+                {selectedTransport === "rockethost" ? "CLOUD BOTS" : "LOCAL BOTS"}{" "}
+                <span className="text-[#6D7588] font-mono-num">({filteredBots.length})</span>
+              </h2>
+
+              <div className="flex items-center gap-1">
+                {(["all", "ssl", "gc", "champ", "diamond"] as RankFilter[]).map((rf) => (
+                  <button
+                    key={rf}
+                    type="button"
+                    onClick={() => setRankFilter(rf)}
+                    className={`h-7 px-2.5 rounded text-[10px] font-fc tracking-wider transition-colors ${
+                      rankFilter === rf
+                        ? "bg-white text-[#090A0D]"
+                        : "bg-[#151821] text-[#8B94A7] hover:text-white"
+                    }`}
+                  >
+                    {rf.toUpperCase()}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2">
+              <div className="relative">
+                <Search className="w-3.5 h-3.5 text-[#6D7588] absolute left-2.5 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={botQuery}
+                  onChange={(e) => setBotQuery(e.target.value)}
+                  placeholder="Search bots..."
+                  className="h-8 w-44 sm:w-52 pl-8 pr-2.5 rounded bg-[#12151D] border border-[#242937] text-xs text-white placeholder:text-[#586073] focus:outline-none focus:border-[#D9FF3F]"
+                />
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  refreshStatus();
+                  refreshCloudServers();
+                }}
+                className="h-8 w-8 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#242937] flex items-center justify-center text-[#9AA3B5] hover:text-white press-scale"
+                title="Refresh live bots"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${loadingCloud ? "animate-spin" : ""}`} />
+              </button>
+            </div>
+          </div>
+
+          <div className="flex-1 min-h-0 overflow-y-auto pr-1">
+            {!daemonConnected ? (
+              <div className="h-full flex flex-col items-center justify-center text-center p-8 rounded bg-[#0E1015] border border-[#1E222E]">
+                <div className="font-fc text-base text-white">LOCAL CONTROLLER NOT CONNECTED</div>
+                <p className="text-xs text-[#8B94A7] max-w-md mt-1.5">
+                  Launch Kickoff Hub directly via the desktop shortcut (signed node.exe) — do not run as Administrator.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => {
+                    refreshStatus();
+                    refreshCloudServers();
+                  }}
+                  className="mt-4 h-9 px-4 rounded bg-[#D9FF3F] text-[#090A0D] font-fc text-xs tracking-wide press-scale"
+                >
+                  RETRY CONNECTION
+                </button>
+              </div>
+            ) : filteredBots.length === 0 ? (
+              <div className="h-full flex flex-col items-center justify-center text-center p-8 rounded bg-[#0E1015] border border-[#1E222E]">
+                <div className="font-fc text-base text-white">
+                  {selectedTransport === "p2p" && localBots.length === 0
+                    ? "LOCAL BOTPACK NOT INSTALLED"
+                    : "NO BOTS MATCH THIS FILTER"}
+                </div>
+                <p className="text-xs text-[#8B94A7] max-w-md mt-1.5">
+                  {selectedTransport === "p2p" && localBots.length === 0
+                    ? "Download the RLBot v5 Official Botpack in Packages, or switch to Cloud Bots above."
+                    : "Clear the search or click Refresh to fetch the latest server roster."}
+                </p>
+                <div className="mt-4 flex items-center gap-2">
+                  {selectedTransport === "p2p" && localBots.length === 0 ? (
+                    <button
+                      type="button"
+                      onClick={() => setSetupModalOpen(true)}
+                      className="h-9 px-4 rounded bg-[#D9FF3F] text-[#090A0D] font-fc text-xs tracking-wide flex items-center gap-1.5 press-scale"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      <span>OPEN PACKAGES</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRankFilter("all");
+                        setBotQuery("");
+                        refreshCloudServers();
+                      }}
+                      className="h-9 px-4 rounded bg-[#151821] border border-[#252A38] text-xs font-semibold text-white press-scale"
+                    >
+                      Show All Bots
+                    </button>
                   )}
                 </div>
-              </motion.div>
-            </motion.div>
-          )}
-        </AnimatePresence>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2 pb-2">
+                {filteredBots.map((bot) => {
+                  const inLineup =
+                    lineup.orangeBots.includes(bot.name) || lineup.blueBots.includes(bot.name);
+                  return (
+                    <button
+                      key={bot.name}
+                      type="button"
+                      onClick={() => assignBot(bot.name)}
+                      className={`px-3.5 py-2.5 rounded border text-left transition-colors press-scale ${
+                        inLineup
+                          ? "bg-[#171B26] border-[#D9FF3F]/60"
+                          : "bg-[#101218] border-[#1E222E] hover:bg-[#151822] hover:border-[#2E3446]"
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-xs font-semibold text-white truncate">
+                          {bot.displayName}
+                        </span>
+                        <span
+                          className={`text-[10px] font-fc shrink-0 ${
+                            bot.subTier === "ssl"
+                              ? "text-[#D9FF3F]"
+                              : bot.subTier === "gc"
+                                ? "text-orange-400"
+                                : bot.subTier === "champ"
+                                  ? "text-purple-400"
+                                  : "text-sky-400"
+                          }`}
+                        >
+                          {bot.subTier.toUpperCase()}
+                        </span>
+                      </div>
+                      <div className="text-[11px] text-[#7D8599] truncate mt-0.5">
+                        {bot.mechanics.slice(0, 2).join(" · ") || "Verified Soccar Bot"}
+                      </div>
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
       </section>
     </div>
   );

@@ -41,50 +41,20 @@ const kickoffCmd = `@echo off
 setlocal
 title Kickoff Hub
 cd /d "%~dp0"
-
-set "NODE_BIN=%~dp0runtime\\node.exe"
-set "DAEMON_JS=%~dp0app\\daemon.cjs"
 set "KICKOFF_DIST_DIR=%~dp0app\\dist"
 set "KICKOFF_APP_PORT=43120"
-
-:: Cleanly stop any stale Kickoff Hub daemon before starting this build
-powershell -NoProfile -WindowStyle Hidden -Command "try{Invoke-WebRequest -UseBasicParsing -Method POST http://127.0.0.1:43120/api/shutdown -TimeoutSec 1 | Out-Null; Start-Sleep -Milliseconds 350}catch{}"
-
-:: Start signed OpenJS Node.js backend hidden (no extra console window)
-powershell -NoProfile -WindowStyle Hidden -Command "Start-Process -WindowStyle Hidden -FilePath $env:NODE_BIN -ArgumentList ('\\"' + $env:DAEMON_JS + '\\"')"
-
-:: Wait up to 8s for local controller to come ready
-powershell -NoProfile -WindowStyle Hidden -Command "for($i=0;$i -lt 32;$i++){try{$r=Invoke-WebRequest -UseBasicParsing http://127.0.0.1:43120/api/safety -TimeoutSec 1;if($r.StatusCode -eq 200){exit 0}}catch{};Start-Sleep -Milliseconds 250}"
-
-set "EDGE_EXE=C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe"
-if not exist "%EDGE_EXE%" set "EDGE_EXE=C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe"
-
-if exist "%EDGE_EXE%" (
-  :: Launch dedicated chromeless native Edge App window & wait until closed
-  "%EDGE_EXE%" --app=http://127.0.0.1:43120 --window-size=1360,840 --user-data-dir="%LOCALAPPDATA%\\KickoffHub\\app-profile" --no-first-run --disable-features=msEdgeSidebarV2
-  :: Cleanly shut down background daemon + RLBotServer when window closes (0 MB residue)
-  powershell -NoProfile -WindowStyle Hidden -Command "try{Invoke-WebRequest -UseBasicParsing -Method POST http://127.0.0.1:43120/api/shutdown -TimeoutSec 2 | Out-Null}catch{}"
-) else (
-  start "" "http://127.0.0.1:43120"
-)
+"%~dp0runtime\\node.exe" "%~dp0app\\daemon.cjs" --open
 endlocal
 exit /b 0
-`;
-
-const silentVbs = `Set WshShell = CreateObject("WScript.Shell")
-Set fso = CreateObject("Scripting.FileSystemObject")
-appDir = fso.GetParentFolderName(WScript.ScriptFullName)
-rootDir = fso.GetParentFolderName(appDir)
-WshShell.Run Chr(34) & rootDir & "\\KickoffHub.cmd" & Chr(34), 0, False
 `;
 
 const shortcutCmd = `@echo off
 setlocal
 set "APP_DIR=%~dp0"
 set "APP_DIR=%APP_DIR:~0,-1%"
-powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Kickoff Hub.lnk'); $s.TargetPath = 'wscript.exe'; $s.Arguments = '\"%APP_DIR%\\app\\KickoffHub-Silent.vbs\"'; $s.WorkingDirectory = '%APP_DIR%'; $s.IconLocation = '%APP_DIR%\\app\\icon.ico'; $s.Description = 'Kickoff Hub — Offline Rocket League & RLBot Multiplayer'; $s.Save()"
+powershell -NoProfile -Command "$ws = New-Object -ComObject WScript.Shell; $s = $ws.CreateShortcut([Environment]::GetFolderPath('Desktop') + '\\Kickoff Hub.lnk'); $s.TargetPath = '%APP_DIR%\\runtime\\node.exe'; $s.Arguments = '\"%APP_DIR%\\app\\daemon.cjs\" --open'; $s.WorkingDirectory = '%APP_DIR%'; $s.WindowStyle = 7; $s.IconLocation = '%APP_DIR%\\app\\icon.ico'; $s.Description = 'Kickoff Hub — Offline Rocket League & RLBot Multiplayer'; $s.Save()"
 echo.
-echo [Kickoff Hub] Desktop shortcut created! You can now launch Kickoff Hub straight from your Desktop.
+echo [Kickoff Hub] Desktop shortcut created! Launches directly via signed node.exe (no cmd/admin needed).
 timeout /t 3 >nul
 exit /b 0
 `;
@@ -124,7 +94,6 @@ SAFETY GUARANTEE:
 `;
 
 fs.writeFileSync(path.join(PORTABLE_DIR, "KickoffHub.cmd"), kickoffCmd, "utf8");
-fs.writeFileSync(path.join(PORTABLE_DIR, "app", "KickoffHub-Silent.vbs"), silentVbs, "utf8");
 fs.writeFileSync(path.join(PORTABLE_DIR, "Create-Desktop-Shortcut.cmd"), shortcutCmd, "utf8");
 fs.writeFileSync(path.join(PORTABLE_DIR, "HOW-TO-PLAY.txt"), howToTxt, "utf8");
 

@@ -1,87 +1,77 @@
-import { Gamepad2, Keyboard, Zap } from "lucide-react";
+import { RefreshCw } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 
 export function BottomControlBar() {
   const {
-    inputMode,
     lowPowerMode,
     setLowPowerMode,
-    hardware,
     signalingConnected,
     daemonConnected,
+    localBots,
+    rocketHostBots,
+    selectedTransport,
     inOfflineMatch,
     stopOfflineMatch,
+    bootstrap,
   } = useHubStore();
 
-  const hints =
-    inputMode === "keyboard"
-      ? [
-          { key: "1 / 2", label: "Match / Garage" },
-          { key: "Tab", label: "Squad & Friends" },
-          { key: "Esc", label: "Close Overlay" },
-        ]
-      : inputMode === "dualsense"
-        ? [
-            { key: "L1 / R1", label: "Match / Garage" },
-            { key: "△", label: "Squad" },
-            { key: "○", label: "Back" },
-          ]
-        : [
-            { key: "LB / RB", label: "Match / Garage" },
-            { key: "Y", label: "Squad" },
-            { key: "B", label: "Back" },
-          ];
+  const botCount = selectedTransport === "rockethost" ? rocketHostBots.length : localBots.length;
 
   return (
-    <footer className="h-9 px-6 border-t border-white/[0.07] bg-[#05070C]/90 flex items-center justify-between text-[11px] text-slate-400 shrink-0 z-30">
+    <footer className="h-8 px-6 border-t border-[#1A1D27] bg-[#090A0D] flex items-center justify-between text-[11px] text-[#6D7588] shrink-0 z-30">
       <div className="flex items-center gap-4">
-        <span className="text-slate-500">
-          {inputMode === "keyboard" ? (
-            <Keyboard className="w-3.5 h-3.5" />
-          ) : (
-            <Gamepad2 className="w-3.5 h-3.5 text-[#D9FF3F]" />
-          )}
-        </span>
-        {hints.map((h) => (
-          <span key={h.label} className="flex items-center gap-1.5">
-            <kbd className="px-1.5 py-0.5 text-[10px] font-mono-num font-semibold rounded bg-white/[0.08] text-slate-200 border border-white/[0.1]">
-              {h.key}
-            </kbd>
-            <span>{h.label}</span>
+        <span className="flex items-center gap-1.5">
+          <span
+            className={`w-1.5 h-1.5 rounded-full ${
+              daemonConnected ? "bg-emerald-400" : "bg-rose-500"
+            }`}
+          />
+          <span className={daemonConnected ? "text-[#9AA3B5]" : "text-rose-400 font-medium"}>
+            {daemonConnected ? "Controller Online" : "Controller Disconnected"}
           </span>
-        ))}
+        </span>
+
+        {!daemonConnected && (
+          <button
+            type="button"
+            onClick={() => bootstrap()}
+            className="flex items-center gap-1 text-[#D9FF3F] hover:underline"
+          >
+            <RefreshCw className="w-3 h-3" />
+            <span>Retry</span>
+          </button>
+        )}
+
+        <span className="text-[#2D3242]">|</span>
+        <span className="font-mono-num">
+          {botCount} {selectedTransport === "rockethost" ? "Cloud" : "Local"} Bots Ready
+        </span>
+        <span className="text-[#2D3242] hidden sm:inline">|</span>
+        <span className="hidden sm:inline">
+          {signalingConnected ? "Squad Server Connected" : "Offline Solo"}
+        </span>
       </div>
 
-      <div className="flex items-center gap-3.5">
+      <div className="flex items-center gap-3">
         {inOfflineMatch && (
           <button
             type="button"
             onClick={stopOfflineMatch}
-            className="px-2.5 py-0.5 rounded bg-rose-500/20 border border-rose-400/40 text-rose-200 hover:bg-rose-500/30 font-semibold transition-colors press-scale"
+            className="text-rose-400 hover:text-rose-300 font-semibold"
           >
             End Match
           </button>
         )}
 
-        <span className="hidden md:flex items-center gap-1.5 font-mono-num text-[11px] text-slate-500">
-          <span className={`w-1.5 h-1.5 rounded-full ${daemonConnected ? "bg-emerald-400" : "bg-amber-400"}`} />
-          <span>{hardware ? `${hardware.processMemoryMb} MB` : daemonConnected ? "Engine Ready" : "Preview"}</span>
-          <span>•</span>
-          <span>{signalingConnected ? "Cloud Squad Online" : "Solo Mode"}</span>
-        </span>
-
         <button
           type="button"
           onClick={() => setLowPowerMode(!lowPowerMode)}
-          className={`px-2.5 py-0.5 rounded-full flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wider border transition-colors press-scale ${
-            lowPowerMode
-              ? "bg-emerald-500/15 border-emerald-400/35 text-emerald-300"
-              : "bg-white/[0.04] border-white/[0.09] text-slate-400 hover:text-white"
+          className={`text-[11px] font-medium transition-colors ${
+            lowPowerMode ? "text-[#D9FF3F]" : "text-[#6D7588] hover:text-white"
           }`}
-          title="Strips UI blur & animations for 0% GPU impact while in Rocket League"
+          title="Reduce UI animations while Rocket League is running"
         >
-          <Zap className="w-3 h-3" />
-          <span>{lowPowerMode ? "Eco ON" : "Eco"}</span>
+          Eco Mode: {lowPowerMode ? "ON" : "OFF"}
         </button>
       </div>
     </footer>

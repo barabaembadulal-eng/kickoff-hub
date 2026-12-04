@@ -34,9 +34,7 @@ export function App() {
   }, [bootstrap]);
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden relative stadium-backdrop">
-      <div className="pointer-events-none fixed inset-0 stadium-floor-lines" aria-hidden="true" />
-
+    <div className="h-screen w-screen flex flex-col overflow-hidden relative bg-[#090A0D]">
       <TopBroadcastBar />
 
       <main className="flex-1 min-h-0 relative z-10 overflow-hidden">

@@ -779,9 +779,30 @@ export async function startDesktopDaemon() {
     }
   });
 
-  await new Promise<void>((resolve) => {
-    server.listen(APP_PORT, "127.0.0.1", () => resolve());
-  });
+  const listenOnce = () =>
+    new Promise<void>((resolve, reject) => {
+      server.once("error", reject);
+      server.listen(APP_PORT, "127.0.0.1", () => {
+        server.removeListener("error", reject);
+        resolve();
+      });
+    });
+
+  try {
+    await listenOnce();
+  } catch (err: any) {
+    if (err?.code === "EADDRINUSE") {
+      // Politely shut down any stale Kickoff Hub daemon holding this port, then bind cleanly
+      await fetch(`http://127.0.0.1:${APP_PORT}/api/shutdown`, {
+        method: "POST",
+        signal: AbortSignal.timeout(1500),
+      }).catch(() => {});
+      await new Promise((r) => setTimeout(r, 450));
+      await listenOnce();
+    } else {
+      throw err;
+    }
+  }
 
   console.log(`[Kickoff Hub] Native Desktop Controller listening on http://127.0.0.1:${APP_PORT}`);
 
@@ -795,13 +816,49 @@ export async function startDesktopDaemon() {
   process.once("SIGINT", shutdown);
   process.once("SIGTERM", shutdown);
 
+  // Native --open mode: launched directly via signed node.exe (ZERO PowerShell / ZERO cmd / ZERO Smart App Control hops!)
+  if (process.argv.includes("--open")) {
+    const appUrl = `http://127.0.0.1:${APP_PORT}`;
+    const edgeCandidates = [
+      "C:\\Program Files (x86)\\Microsoft\\Edge\\Application\\msedge.exe",
+      "C:\\Program Files\\Microsoft\\Edge\\Application\\msedge.exe",
+    ];
+    const edgeExe = edgeCandidates.find((p) => fs.existsSync(p));
+    const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+    const profileDir = path.join(localAppData, "KickoffHub", "app-profile");
+
+    if (edgeExe) {
+      const startedAt = Date.now();
+      const edgeProc = spawn(
+        edgeExe,
+        [
+          `--app=${appUrl}`,
+          "--window-size=1380,860",
+          `--user-data-dir=${profileDir}`,
+          "--no-first-run",
+          "--disable-features=msEdgeSidebarV2",
+        ],
+        { stdio: "ignore", windowsHide: false }
+      );
+      edgeProc.once("exit", () => {
+        // Only auto-shutdown if Edge actually owned the window session (>1.5s)
+        if (Date.now() - startedAt > 1500) {
+          shutdown();
+        }
+      });
+    } else {
+      spawn("cmd.exe", ["/c", "start", "", appUrl], { detached: true, stdio: "ignore", windowsHide: true }).unref();
+    }
+  }
+
   return { server, port: APP_PORT };
 }
 
 const isMainModule =
   (typeof require !== "undefined" && typeof module !== "undefined" && require.main === module) ||
   (Boolean(process.argv[1]) &&
-    path.resolve(process.argv[1]).toLowerCase().endsWith("daemon.ts"));
+    (path.resolve(process.argv[1]).toLowerCase().endsWith("daemon.ts") ||
+      path.resolve(process.argv[1]).toLowerCase().endsWith("daemon.cjs")));
 
 if (isMainModule) {
   startDesktopDaemon();

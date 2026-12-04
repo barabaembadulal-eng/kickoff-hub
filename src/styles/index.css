@@ -2,18 +2,19 @@
 
 :root {
   color-scheme: dark;
-  --bg-void: #06080e;
-  --bg-surface: #0c1018;
-  --bg-elevated: #121826;
-  --bg-panel: rgba(13, 18, 28, 0.84);
-  --border-hairline: rgba(255, 255, 255, 0.08);
-  --border-highlight: rgba(255, 255, 255, 0.15);
+  --bg-canvas: #090a0d;
+  --bg-panel: #0f1117;
+  --bg-surface: #151821;
+  --bg-hover: #1c202c;
+  --border-subtle: #1e222e;
+  --border-strong: #2b3040;
+  --text-primary: #f5f7fa;
+  --text-secondary: #8b94a7;
+  --text-muted: #586073;
   --accent-volt: #d9ff3f;
-  --accent-blue: #38bdf8;
-  --accent-orange: #fb923c;
-  --accent-safe: #10b981;
-  --ease-out-snappy: cubic-bezier(0.23, 1, 0.32, 1);
-  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --accent-blue: #3b82f6;
+  --accent-orange: #f97316;
+  --ease-snappy: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 * {
@@ -23,13 +24,13 @@
 body {
   margin: 0;
   font-family: "Inter", system-ui, -apple-system, BlinkMacSystemFont, sans-serif;
-  background-color: var(--bg-void);
-  color: #f8fafc;
+  background-color: var(--bg-canvas);
+  color: var(--text-primary);
   user-select: none;
   -webkit-font-smoothing: antialiased;
 }
 
-/* Thick FC 27 Broadcast Heavy Display Typeface */
+/* Heavy FC 27 Broadcast Display Typeface */
 .font-fc {
   font-family: "Archivo Black", "Barlow Condensed", system-ui, sans-serif;
   letter-spacing: -0.025em;
@@ -51,52 +52,14 @@ body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Minimalist Stadium Studio Backdrop — calm, ultra-clean obsidian depth */
-.stadium-backdrop {
-  background:
-    radial-gradient(ellipse 65% 48% at 22% 0%, rgba(56, 189, 248, 0.09) 0%, transparent 65%),
-    radial-gradient(ellipse 58% 46% at 84% 4%, rgba(217, 255, 63, 0.05) 0%, transparent 62%),
-    linear-gradient(180deg, #06080e 0%, #090d16 55%, #06080e 100%);
-}
-
-.stadium-floor-lines {
-  background-image:
-    linear-gradient(rgba(255, 255, 255, 0.018) 1px, transparent 1px),
-    linear-gradient(90deg, rgba(255, 255, 255, 0.018) 1px, transparent 1px);
-  background-size: 80px 80px;
-  mask-image: linear-gradient(180deg, transparent 52%, rgba(0, 0, 0, 0.65) 100%);
-}
-
-.glass-panel {
-  background: var(--bg-panel);
-  border: 1px solid var(--border-hairline);
-  border-top-color: var(--border-highlight);
-  backdrop-filter: blur(14px);
-  box-shadow: 0 1px 2px rgba(0, 0, 0, 0.25), 0 16px 40px -16px rgba(0, 0, 0, 0.65);
-}
-
-.surface-card {
-  background: rgba(15, 20, 31, 0.72);
-  border: 1px solid rgba(255, 255, 255, 0.075);
-  transition: border-color 150ms ease, background-color 150ms ease, transform 150ms var(--ease-out-snappy);
-}
-.surface-card:hover {
-  border-color: rgba(255, 255, 255, 0.16);
-}
-
 .press-scale {
-  transition: transform 120ms var(--ease-out-snappy), opacity 120ms ease, background-color 150ms ease, border-color 150ms ease;
+  transition: transform 110ms var(--ease-snappy), background-color 130ms ease, border-color 130ms ease, color 130ms ease;
 }
 .press-scale:active:not(:disabled) {
-  transform: scale(0.97);
+  transform: scale(0.975);
 }
 
-/* Low-Power Eco Game Mode: 0% UI GPU overhead during Rocket League matches */
-html[data-low-power="true"] .glass-panel {
-  backdrop-filter: none !important;
-  background: #0d121d !important;
-  box-shadow: none !important;
-}
+/* Low-Power Eco Game Mode: zero animation/GPU overhead while Rocket League runs */
 html[data-low-power="true"] *,
 html[data-low-power="true"] *::before,
 html[data-low-power="true"] *::after {
@@ -113,16 +76,16 @@ html[data-low-power="true"] *::after {
 }
 
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 ::-webkit-scrollbar-track {
   background: transparent;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(148, 163, 184, 0.18);
-  border-radius: 9999px;
+  background: #232734;
+  border-radius: 3px;
 }
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(148, 163, 184, 0.36);
+  background: #343a4d;
 }

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CheckCircle2, Cloud, Download, Loader2, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { Check, Download, Loader2, RefreshCw, X } from "lucide-react";
 import { desktopApi } from "../lib/api";
 import { useHubStore } from "../store/hubStore";
 import type { ComponentStatus } from "../types/hub";
@@ -8,13 +8,58 @@ type LatestMap = Partial<
   Record<ComponentStatus["id"], { latestVersion: string | null; publishedAt: string | null; error?: string }>
 >;
 
+const FALLBACK_COMPONENTS: ComponentStatus[] = [
+  {
+    id: "rlbot_server",
+    name: "RLBot v5 Server Core",
+    installed: false,
+    version: null,
+    installPath: "%LOCALAPPDATA%\\RLBot5\\bin\\RLBotServer.exe",
+    sizeHintMb: 6,
+    requiredFor: "all",
+    description: "Required (~6 MB). Launches Steam/Epic Rocket League in No-EAC offline mode and connects to matches.",
+  },
+  {
+    id: "pytorch_archive",
+    name: "Shared CPU PyTorch Runtime",
+    installed: false,
+    version: null,
+    installPath: "%LOCALAPPDATA%\\RLBot5\\bots\\torch-archive",
+    sizeHintMb: 105,
+    requiredFor: "local_host",
+    description: "Required for running local ML bots on your PC (Chronos, Wisp, Nexto, Necto, Ripple).",
+  },
+  {
+    id: "botpack",
+    name: "RLBot v5 Official Botpack",
+    installed: false,
+    version: null,
+    installPath: "%LOCALAPPDATA%\\RLBot5\\bots\\botpack",
+    sizeHintMb: 922,
+    requiredFor: "local_host",
+    description: "31 local Diamond, Champ, GC, and SSL bots for offline solo and encrypted LAN hosting.",
+  },
+  {
+    id: "bakkesmod",
+    name: "BakkesMod (Offline Non-EAC)",
+    installed: false,
+    version: null,
+    installPath: "%APPDATA%\\bakkesmod\\bakkesmod",
+    sizeHintMb: 31,
+    requiredFor: "optional",
+    description: "Required for applying your custom Garage car loadout (decal, wheels, boost, paint) in-game.",
+  },
+];
+
 export function SetupModal() {
   const {
     setupModalOpen,
     setSetupModalOpen,
+    daemonConnected,
     provisioning,
     provisionProgress,
     installDep,
+    refreshStatus,
   } = useHubStore();
 
   const [latestMap, setLatestMap] = useState<LatestMap>({});
@@ -24,10 +69,11 @@ export function SetupModal() {
   const checkLatest = async () => {
     setCheckingLatest(true);
     try {
+      await refreshStatus();
       const res = await desktopApi.checkLatestComponents();
       setLatestMap(res.latest || {});
     } catch {
-      // Offline or GitHub rate-limited
+      // Offline or controller unavailable
     } finally {
       setCheckingLatest(false);
     }
@@ -41,18 +87,17 @@ export function SetupModal() {
 
   if (!setupModalOpen) return null;
 
-  const components = provisioning?.components ?? [];
-
-  const handleInstall = (id: ComponentStatus["id"]) => {
-    installDep(id);
-  };
+  const components =
+    provisioning?.components && provisioning.components.length > 0
+      ? provisioning.components
+      : FALLBACK_COMPONENTS;
 
   const handleInstallOrUpdateAll = async () => {
     setInstallingAll(true);
     try {
       for (const c of components) {
         const latestVer = latestMap[c.id]?.latestVersion;
-        const needsUpdate = !c.installed || (latestVer && c.version && c.version !== latestVer);
+        const needsUpdate = !c.installed || Boolean(latestVer && c.version && c.version !== latestVer);
         if (needsUpdate) {
           await installDep(c.id);
         }
@@ -68,24 +113,27 @@ export function SetupModal() {
   });
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/70 backdrop-blur-xs">
-      <div className="w-full max-w-2xl rounded-2xl bg-[#0D1322] border border-white/15 shadow-2xl overflow-hidden">
-        <div className="px-6 py-5 border-b border-white/10 flex items-center justify-between gap-3">
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/75"
+      onClick={() => setSetupModalOpen(false)}
+    >
+      <div
+        onClick={(e) => e.stopPropagation()}
+        className="w-full max-w-2xl rounded-lg bg-[#0E1015] border border-[#242937] shadow-2xl overflow-hidden"
+      >
+        <div className="px-6 py-4 border-b border-[#1E222E] flex items-center justify-between gap-3">
           <div>
-            <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-[#D9FF3F]">
-              <ShieldCheck className="w-4 h-4" />
-              <span>One-Click Offline Dependency Provisioner</span>
-            </div>
-            <h2 className="font-display text-3xl font-bold uppercase text-white mt-0.5">
-              Latest RLBot v5, Botpack & BakkesMod
-            </h2>
+            <h2 className="font-fc text-xl text-white">PACKAGES & DOWNLOADS</h2>
+            <p className="text-xs text-[#7D8599] mt-0.5">
+              Install or update individual official RLBot v5 packages (SHA-256 verified)
+            </p>
           </div>
           <div className="flex items-center gap-2">
             <button
               type="button"
               disabled={checkingLatest}
               onClick={checkLatest}
-              className="h-9 px-3 rounded-lg bg-white/8 hover:bg-white/14 text-xs font-semibold text-white flex items-center gap-1.5 press-scale disabled:opacity-60"
+              className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale disabled:opacity-50"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${checkingLatest ? "animate-spin" : ""}`} />
               <span>Check Latest</span>
@@ -93,38 +141,42 @@ export function SetupModal() {
             <button
               type="button"
               onClick={() => setSetupModalOpen(false)}
-              className="w-9 h-9 rounded-full bg-white/5 hover:bg-white/12 flex items-center justify-center text-slate-300"
+              className="w-8 h-8 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] flex items-center justify-center text-[#9AA3B5] hover:text-white"
+              aria-label="Close Packages"
             >
               <X className="w-4 h-4" />
             </button>
           </div>
         </div>
 
-        <div className="p-6 space-y-4 max-h-[70vh] overflow-y-auto">
-          {/* Ultra-Lightweight Tip Banner */}
-          <div className="rounded-xl p-4 bg-sky-500/10 border border-sky-400/25 flex items-start justify-between gap-3">
-            <div className="flex items-start gap-3">
-              <Cloud className="w-5 h-5 text-sky-400 shrink-0 mt-0.5" />
-              <div className="text-xs text-slate-200 leading-relaxed">
-                <strong className="text-white">Zero-EAC Private RLBot Matches:</strong>{" "}
-                <span className="text-[#D9FF3F] font-semibold">RLBot v5 Server Core (~6 MB)</span>{" "}
-                alone lets you play private multiplayer on{" "}
-                <strong className="text-white">RocketHost Cloud (0% CPU)</strong>. Install PyTorch +
-                Botpack too if you want to host local private RLBot matches on your PC.
-              </div>
+        <div className="p-6 space-y-3 max-h-[70vh] overflow-y-auto">
+          {!daemonConnected && (
+            <div className="p-3.5 rounded bg-rose-500/10 border border-rose-500/30 flex items-center justify-between gap-3 text-xs text-rose-200">
+              <span>
+                Local controller is offline — launch Kickoff Hub via the Desktop shortcut (signed node.exe, no Admin) so packages can download.
+              </span>
+              <button
+                type="button"
+                onClick={checkLatest}
+                className="px-3 h-7 rounded bg-rose-600 text-white font-semibold shrink-0"
+              >
+                Retry
+              </button>
+            </div>
+          )}
+
+          <div className="p-3.5 rounded bg-[#13161F] border border-[#222736] flex items-center justify-between gap-4">
+            <div className="text-xs text-[#9AA3B5]">
+              Download individually below or install everything needed for Cloud, Local LAN, and Garage sync in one click.
             </div>
             <button
               type="button"
-              disabled={installingAll || !anyNeedsInstallOrUpdate}
+              disabled={!daemonConnected || installingAll || !anyNeedsInstallOrUpdate}
               onClick={handleInstallOrUpdateAll}
-              className="px-3.5 h-9 rounded-lg bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#070A11] text-xs font-bold shrink-0 flex items-center gap-1.5 press-scale disabled:opacity-50"
+              className="px-4 h-9 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-xs tracking-wide shrink-0 flex items-center gap-1.5 press-scale disabled:opacity-40"
             >
-              {installingAll ? (
-                <Loader2 className="w-3.5 h-3.5 animate-spin" />
-              ) : (
-                <Download className="w-3.5 h-3.5" />
-              )}
-              <span>{anyNeedsInstallOrUpdate ? "Install / Update All" : "All Up to Date"}</span>
+              {installingAll ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <Download className="w-3.5 h-3.5" />}
+              <span>{anyNeedsInstallOrUpdate ? "INSTALL / UPDATE ALL" : "ALL UP TO DATE"}</span>
             </button>
           </div>
 
@@ -137,56 +189,38 @@ export function SetupModal() {
             return (
               <div
                 key={c.id}
-                className="rounded-xl p-4 bg-white/[0.035] border border-white/10 space-y-3"
+                className="rounded p-4 bg-[#12151D] border border-[#212533] space-y-2.5"
               >
                 <div className="flex items-start justify-between gap-4">
                   <div className="min-w-0">
-                    <div className="flex items-center gap-2 flex-wrap">
+                    <div className="flex items-center gap-2.5 flex-wrap">
                       <span className="font-semibold text-sm text-white">{c.name}</span>
-                      <span
-                        className={`text-[10px] font-bold uppercase px-2 py-0.5 rounded-full ${
-                          c.requiredFor === "all"
-                            ? "bg-[#D9FF3F]/20 text-[#D9FF3F]"
-                            : c.requiredFor === "local_host"
-                              ? "bg-violet-500/20 text-violet-300"
-                              : "bg-white/10 text-slate-300"
-                        }`}
-                      >
-                        {c.requiredFor === "all"
-                          ? "Required (~6 MB)"
-                          : c.requiredFor === "local_host"
-                            ? `Local Host (~${c.sizeHintMb} MB)`
-                            : `Optional (~${c.sizeHintMb} MB)`}
+                      <span className="font-mono-num text-[11px] text-[#6D7588]">
+                        ~{c.sizeHintMb} MB
                       </span>
-                      {c.version && (
-                        <span className="text-[11px] font-mono-num text-emerald-300">
-                          {c.version}
+                      {c.installed && (
+                        <span className="font-mono-num text-[11px] text-emerald-400">
+                          {c.version || "installed"}
                         </span>
                       )}
-                      {latestVer && (
-                        <span
-                          className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded ${
-                            hasUpdate
-                              ? "bg-amber-500/20 text-amber-300 border border-amber-400/35"
-                              : "bg-emerald-500/15 text-emerald-300"
-                          }`}
-                        >
-                          {hasUpdate ? `Update → ${latestVer}` : `Latest ${latestVer}`}
+                      {hasUpdate && latestVer && (
+                        <span className="font-mono-num text-[11px] text-amber-400">
+                          → {latestVer} available
                         </span>
                       )}
                     </div>
-                    <p className="text-xs text-slate-400 mt-1 leading-relaxed">{c.description}</p>
+                    <p className="text-xs text-[#8B94A7] mt-1">{c.description}</p>
                   </div>
 
                   <button
                     type="button"
-                    disabled={isBusy || installingAll}
-                    onClick={() => handleInstall(c.id)}
-                    className={`px-4 h-9 rounded-lg text-xs font-semibold flex items-center gap-1.5 shrink-0 press-scale ${
-                      hasUpdate || !c.installed
-                        ? "bg-[#D9FF3F] text-[#070A11] hover:bg-[#e5ff70]"
-                        : "bg-emerald-500/15 border border-emerald-400/35 text-emerald-300 hover:bg-emerald-500/25"
-                    } disabled:opacity-60`}
+                    disabled={!daemonConnected || isBusy || installingAll}
+                    onClick={() => installDep(c.id)}
+                    className={`px-3.5 h-8 rounded text-xs font-semibold flex items-center gap-1.5 shrink-0 press-scale disabled:opacity-40 ${
+                      !c.installed || hasUpdate
+                        ? "bg-[#D9FF3F] text-[#090A0D] hover:bg-[#e5ff70]"
+                        : "bg-[#1A1E2B] border border-[#2A3042] text-[#D7DCE7] hover:bg-[#23283A]"
+                    }`}
                   >
                     {isBusy ? (
                       <>
@@ -200,13 +234,13 @@ export function SetupModal() {
                       </>
                     ) : c.installed ? (
                       <>
-                        <CheckCircle2 className="w-3.5 h-3.5" />
-                        <span>Re-verify</span>
+                        <Check className="w-3.5 h-3.5 text-emerald-400" />
+                        <span>Re-install</span>
                       </>
                     ) : (
                       <>
                         <Download className="w-3.5 h-3.5" />
-                        <span>Install</span>
+                        <span>Download</span>
                       </>
                     )}
                   </button>
@@ -214,11 +248,11 @@ export function SetupModal() {
 
                 {prog && prog.stage !== "complete" && (
                   <div className="space-y-1">
-                    <div className="flex justify-between text-[11px] font-mono-num text-slate-300">
+                    <div className="flex justify-between text-[11px] font-mono-num text-[#9AA3B5]">
                       <span>{prog.message}</span>
                       <span>{prog.percent}%</span>
                     </div>
-                    <div className="h-1.5 rounded-full bg-white/10 overflow-hidden">
+                    <div className="h-1 bg-[#1E222E] overflow-hidden">
                       <div
                         className={`h-full transition-all duration-150 ${
                           prog.stage === "error" ? "bg-rose-500" : "bg-[#D9FF3F]"
@@ -233,16 +267,16 @@ export function SetupModal() {
           })}
         </div>
 
-        <div className="px-6 py-4 border-t border-white/10 bg-[#080C16] flex items-center justify-between">
-          <span className="text-xs text-slate-400 font-mono-num truncate">
-            SHA-256 verified official GitHub releases → {provisioning?.rlbotRoot || "%LOCALAPPDATA%\\RLBot5"}
+        <div className="px-6 py-3.5 border-t border-[#1E222E] bg-[#0B0C10] flex items-center justify-between text-xs text-[#6D7588]">
+          <span className="font-mono-num truncate">
+            {provisioning?.rlbotRoot || "%LOCALAPPDATA%\\RLBot5"}
           </span>
           <button
             type="button"
             onClick={() => setSetupModalOpen(false)}
-            className="px-4 py-2 rounded-lg bg-white/10 hover:bg-white/18 text-xs font-semibold text-white"
+            className="px-4 py-1.5 rounded bg-[#181C27] hover:bg-[#222736] text-white font-medium"
           >
-            Done
+            Close
           </button>
         </div>
       </div>
