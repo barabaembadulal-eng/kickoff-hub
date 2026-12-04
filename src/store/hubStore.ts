@@ -28,6 +28,7 @@ import {
   parseModeSizes,
   type AccountPlatform,
   type BotPlaystyle,
+  type BotVoteVerdict,
   type CareerProfile,
   type ComponentStatus,
   DetectedInstall,
@@ -247,6 +248,13 @@ interface HubStore {
   setGlobalBotPlaystyle: (style: BotPlaystyle) => void;
   botPlaystyles: Record<string, BotPlaystyle>;
   setBotPlaystyle: (botId: string, style: BotPlaystyle) => void;
+  submitBotVote: (payload: {
+    botId: string;
+    botEngine: string;
+    gamertag: string;
+    mode: string;
+    verdict: BotVoteVerdict;
+  }) => Promise<void>;
   leaderboard: LeaderboardEntry[];
   tournaments: TournamentRecord[];
   queueState: {
@@ -768,6 +776,28 @@ export const useHubStore = create<HubStore>((set, get) => ({
     set({ botPlaystyles: next });
     sendSignalingReliable({ type: "SET_BOT_PLAYSTYLE", botId, playstyle: style });
     toast.success(`Updated bot playstyle to ${style}`);
+  },
+  submitBotVote: async (payload) => {
+    try {
+      await desktopApi.voteBotPerformance(payload);
+    } catch {
+      // optional when daemon offline
+    }
+    sendSignalingReliable({
+      type: "REPORT_BOT_FEEDBACK",
+      ...payload,
+    });
+    if (payload.verdict === "afk_broken") {
+      toast.warning(
+        `${payload.gamertag} (${payload.botEngine}) marked AFK/Broken in ${payload.mode.toUpperCase()} — won't spawn in this mode again!`
+      );
+    } else if (payload.verdict === "fair") {
+      toast.success(`Rated ${payload.gamertag} as Fair / Good!`);
+    } else if (payload.verdict === "too_easy") {
+      toast.info(`Rated ${payload.gamertag} as Too Easy for this rank.`);
+    } else {
+      toast.info(`Rated ${payload.gamertag} as Too Hard for this rank.`);
+    }
   },
   leaderboard: [],
   tournaments: [],

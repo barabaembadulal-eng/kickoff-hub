@@ -19,6 +19,7 @@ import {
   type PlaylistId,
   type RankTierFamily,
 } from "../../src/lib/mmrEngine.ts";
+import { recordBotFeedback } from "./botHealth.ts";
 
 export interface DecodedPlayerFrame {
   name: string;
@@ -95,6 +96,7 @@ export interface BotMmrUpdate {
   arena?: string;
   matchScore?: string;
   opponentLabel?: string;
+  stoodStill?: boolean;
 }
 
 export interface MercyWarningEvent {
@@ -929,6 +931,7 @@ export class LiveMatchTelemetryObserver {
     string,
     { score: number; goals: number; assists: number; saves: number; shots: number }
   >();
+  private botMovementMap = new Map<string, { lastX: number; lastY: number; totalDist: number }>();
   private mercyWarningActive = false;
   private otGoldenGoalTimer: ReturnType<typeof setTimeout> | null = null;
   private leaveWatchdogTimer: ReturnType<typeof setInterval> | null = null;
@@ -1072,6 +1075,7 @@ export class LiveMatchTelemetryObserver {
     this.lastHumanState = null;
     this.peakHumanScoreboard = { score: 0, goals: 0, assists: 0, saves: 0, shots: 0, demos: 0, ownGoals: 0 };
     this.peakBotScoreboards.clear();
+    this.botMovementMap.clear();
     this.mercyWarningActive = false;
     this.hadActivePlay = false;
     this.inactiveSinceMs = null;
@@ -1208,6 +1212,20 @@ export class LiveMatchTelemetryObserver {
         saves: Math.max(prev.saves, p.saves),
         shots: Math.max(prev.shots, p.shots),
       });
+      if (gp.matchPhase === 3) {
+        const mv = this.botMovementMap.get(key);
+        if (!mv) {
+          this.botMovementMap.set(key, { lastX: p.locX, lastY: p.locY, totalDist: 0 });
+        } else {
+          const step = Math.hypot(p.locX - mv.lastX, p.locY - mv.lastY);
+          // Ignore kickoff teleports (>1500 uu in one frame)
+          if (step > 2 && step < 1500) {
+            mv.totalDist += step;
+          }
+          mv.lastX = p.locX;
+          mv.lastY = p.locY;
+        }
+      }
     }
 
     // Apply subtle rank-accurate human consistency modulation to AI bot cars only
@@ -1444,7 +1462,20 @@ export class LiveMatchTelemetryObserver {
     });
 
     const botMmrUpdates: BotMmrUpdate[] = rawBotUpdates.map((b) => {
-      const stats = this.peakBotScoreboards.get(b.gamertag.toLowerCase());
+      const key = b.gamertag.toLowerCase();
+      const stats = this.peakBotScoreboards.get(key);
+      const mv = this.botMovementMap.get(key);
+      const stoodStill = Boolean(this.activePlaySeconds >= 15 && mv && mv.totalDist < 220);
+      if (stoodStill && this.meta) {
+        recordBotFeedback({
+          botId: b.botId,
+          botEngine: b.botEngine,
+          gamertag: b.gamertag,
+          mode: this.meta.mode,
+          verdict: "afk_broken",
+          autoDetected: true,
+        });
+      }
       const oppScoreStr = b.team === 0 ? `${gp.blueScore}-${gp.orangeScore}` : `${gp.orangeScore}-${gp.blueScore}`;
       return {
         ...b,
@@ -1456,6 +1487,7 @@ export class LiveMatchTelemetryObserver {
         arena: this.meta?.arena || "Stadium_P",
         matchScore: oppScoreStr,
         opponentLabel: b.team === humanTeam ? this.meta?.opponents?.[0] || "Opponents" : human?.name || "Player",
+        stoodStill,
       };
     });
 

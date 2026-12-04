@@ -1,4 +1,5 @@
 import type {
+  BotVoteVerdict,
   CareerProfile,
   ComponentStatus,
   DetectedInstall,
@@ -75,6 +76,18 @@ export const desktopApi = {
       >;
     }>("/api/provision/latest"),
   getLocalBots: () => apiFetch<{ bots: DiscoveredBot[] }>("/api/bots/local"),
+  voteBotPerformance: (payload: {
+    botId: string;
+    botEngine: string;
+    gamertag: string;
+    mode: string;
+    verdict: BotVoteVerdict;
+    stars?: number;
+  }) =>
+    apiFetch<{ ok: true }>("/api/bots/vote", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   getRocketHostServers: () => apiFetch<{ servers: RocketHostServer[] }>("/api/rockethost/servers"),
   getRocketHostBots: (server: string) =>
     apiFetch<{ bots: RocketHostBot[] }>(

@@ -1086,3 +1086,54 @@ test("v1.6.0 2D spatial controller navigation picks accurate Up/Down/Left/Right 
   // From play -> Up returns to 2v2
   assert.equal(findBestSpatialTarget(cards[3].rect, cards.slice(0, 3), "up"), "2v2");
 });
+
+test("v1.7.0 selectMmrMatchedBots strictly excludes 1v1-only bots in 2v2/3v3, 3v3-only bots in 1v1, and AFK-flagged bots", () => {
+  const mockInstalled = [
+    { name: "Element", agentId: "rlbot/element", configPath: "C:\\bots\\element.toml", tier: "easy" as const, subTier: "diamond" as const, supportedModes: ["1v1" as const] },
+    { name: "TensorBot", agentId: "rlbot/tensor", configPath: "C:\\bots\\tensor.toml", tier: "easy" as const, subTier: "diamond" as const, supportedModes: ["1v1" as const] },
+    { name: "Phoenix CS", agentId: "rlbot/phoenix", configPath: "C:\\bots\\phoenix.toml", tier: "easy" as const, subTier: "diamond" as const, supportedModes: ["1v1" as const, "2v2" as const, "3v3" as const] },
+    { name: "Kilobyte[Champ I]", agentId: "rlbot/kilobyte", configPath: "C:\\bots\\kilobyte.toml", tier: "medium" as const, subTier: "champ" as const, supportedModes: ["1v1" as const, "2v2" as const, "3v3" as const] },
+    { name: "ChadGPT 3v3", agentId: "rlbot/chadgpt", configPath: "C:\\bots\\chadgpt.toml", tier: "hard" as const, subTier: "gc" as const, supportedModes: ["3v3" as const] },
+    { name: "Wisp v2-75B", agentId: "rlbot/wisp", configPath: "C:\\bots\\wisp.toml", tier: "hard" as const, subTier: "gc" as const, supportedModes: ["1v1" as const, "2v2" as const, "3v3" as const] },
+  ];
+
+  // In 2v2 at Gold/Diamond MMR -> MUST NEVER pick 1v1-only Element or TensorBot!
+  for (let i = 0; i < 10; i++) {
+    const picked2s = selectMmrMatchedBots({
+      targetMmr: 650,
+      count: 2,
+      mode: "2v2",
+      installedBots: mockInstalled,
+    });
+    assert.equal(picked2s.length, 2);
+    assert.ok(
+      picked2s.every((b) => !b.configPath.includes("element") && !b.configPath.includes("tensor")),
+      "2v2 MUST never spawn 1v1-only bots that stand still!"
+    );
+  }
+
+  // In 1v1 at GC MMR -> MUST NEVER pick 3v3-only ChadGPT!
+  for (let i = 0; i < 10; i++) {
+    const picked1s = selectMmrMatchedBots({
+      targetMmr: 1700,
+      count: 1,
+      mode: "1v1",
+      installedBots: mockInstalled,
+    });
+    assert.equal(picked1s.length, 1);
+    assert.ok(!picked1s[0].configPath.includes("chadgpt"), "1v1 MUST never spawn 3v3-only ChadGPT!");
+  }
+
+  // If Phoenix CS is flagged AFK/broken in 2v2 via user vote or auto-detection -> MUST skip Phoenix in 2v2!
+  const pickedWithBlacklist = selectMmrMatchedBots({
+    targetMmr: 650,
+    count: 2,
+    mode: "2v2",
+    installedBots: mockInstalled,
+    brokenBotModes: { phoenixcs: ["2v2"] },
+  });
+  assert.ok(
+    pickedWithBlacklist.every((b) => !b.configPath.includes("phoenix")),
+    "AFK-flagged bot must never be selected for that broken mode!"
+  );
+});

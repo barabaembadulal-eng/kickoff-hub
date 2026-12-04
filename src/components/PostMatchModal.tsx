@@ -1,11 +1,26 @@
-import { Award, BarChart3, Play, ShieldAlert, TrendingDown, TrendingUp, Trophy, X } from "lucide-react";
+import { useState } from "react";
+import {
+  AlertOctagon,
+  Award,
+  BarChart3,
+  Check,
+  Play,
+  ShieldAlert,
+  ThumbsDown,
+  ThumbsUp,
+  TrendingDown,
+  TrendingUp,
+  Trophy,
+  X,
+} from "lucide-react";
 import {
   computeCompetitorRating,
   describeRankDivisionDelta,
   type PlaylistId,
 } from "../lib/mmrEngine";
+import { useHubStore } from "../store/hubStore";
 import { RankEmblem } from "./RankEmblem";
-import type { MatchTelemetrySummary } from "../types/hub";
+import type { BotVoteVerdict, MatchTelemetrySummary } from "../types/hub";
 
 interface PostMatchModalProps {
   summary: MatchTelemetrySummary;
@@ -22,6 +37,9 @@ export function PostMatchModal({
   onOpenMyStats,
   onOpenCoach,
 }: PostMatchModalProps) {
+  const submitBotVote = useHubStore((s) => s.submitBotVote);
+  const [votedBots, setVotedBots] = useState<Record<string, BotVoteVerdict>>({});
+
   const deltaRank = describeRankDivisionDelta(summary.mmrBefore, summary.mmrAfter);
   const rankAfter = deltaRank.after;
   const promoted = deltaRank.kind === "rank_up";
@@ -63,7 +81,7 @@ export function PostMatchModal({
       onClick={onClose}
     >
       <div
-        className={`relative w-full max-w-2xl rounded-xl border ${accentBorder} bg-[#0B0E16] shadow-[0_28px_90px_rgba(0,0,0,0.85)] overflow-hidden`}
+        className={`relative w-full max-w-2xl max-h-[90vh] overflow-y-auto rounded-xl border ${accentBorder} bg-[#0B0E16] shadow-[0_28px_90px_rgba(0,0,0,0.85)]`}
         onClick={(e) => e.stopPropagation()}
       >
         {/* Top Accent Strip */}
@@ -264,6 +282,99 @@ export function PostMatchModal({
               </div>
             )}
           </div>
+
+          {/* Post-Match Bot Performance Voting (Helps auto-remove AFK/broken bots & tune fairness) */}
+          {summary.botMmrUpdates && summary.botMmrUpdates.length > 0 && (
+            <div className="rounded-lg border border-[#1E2434] bg-[#10141F] p-3.5 space-y-2.5">
+              <div className="flex items-center justify-between gap-2 flex-wrap">
+                <div className="text-[10px] font-semibold uppercase tracking-widest text-[#D9FF3F] flex items-center gap-1.5">
+                  <ThumbsUp className="w-3.5 h-3.5" />
+                  <span>VOTE BOT PERFORMANCE ({mode.toUpperCase()})</span>
+                </div>
+                <span className="text-[10px] text-[#7D8599]">
+                  Voting &ldquo;AFK / Still&rdquo; permanently blocks that bot from {mode.toUpperCase()}
+                </span>
+              </div>
+
+              <div className="space-y-2">
+                {summary.botMmrUpdates.map((b) => {
+                  const chosen = votedBots[b.botId];
+                  const handleVote = (verdict: BotVoteVerdict) => {
+                    setVotedBots((prev) => ({ ...prev, [b.botId]: verdict }));
+                    submitBotVote({
+                      botId: b.botId,
+                      botEngine: b.botEngine,
+                      gamertag: b.gamertag,
+                      mode,
+                      verdict,
+                    });
+                  };
+                  return (
+                    <div
+                      key={`${b.botId}-${b.team}`}
+                      className="p-2.5 rounded-lg bg-[#0B0E16] border border-[#1E2536] flex items-center justify-between gap-2.5 flex-wrap"
+                    >
+                      <div className="min-w-0 flex items-center gap-2">
+                        <span
+                          className={`text-[9px] font-fc px-1.5 py-0.5 rounded ${
+                            b.team === 0
+                              ? "bg-sky-500/20 text-sky-300"
+                              : "bg-orange-500/20 text-orange-300"
+                          }`}
+                        >
+                          {b.team === 0 ? "BLUE" : "ORG"}
+                        </span>
+                        <div className="min-w-0">
+                          <div className="text-xs font-semibold text-white truncate flex items-center gap-1.5">
+                            <span>{b.gamertag}</span>
+                            <span className="text-[10px] font-normal text-[#7D8599]">({b.botEngine})</span>
+                            {b.stoodStill && (
+                              <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded bg-rose-500/20 border border-rose-500/40 text-rose-300 font-fc text-[9px]">
+                                <AlertOctagon className="w-2.5 h-2.5" />
+                                <span>AUTO-AFK BLOCKED</span>
+                              </span>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1 flex-wrap">
+                        {(
+                          [
+                            ["fair", "FAIR", "bg-emerald-500/20 border-emerald-400/50 text-emerald-300"],
+                            ["too_easy", "TOO EASY", "bg-sky-500/20 border-sky-400/50 text-sky-300"],
+                            ["too_hard", "TOO HARD", "bg-amber-500/20 border-amber-400/50 text-amber-300"],
+                            ["afk_broken", "AFK / STILL", "bg-rose-500/20 border-rose-400/50 text-rose-300"],
+                          ] as Array<[BotVoteVerdict, string, string]>
+                        ).map(([verdict, label, activeCls]) => {
+                          const isSelected = chosen === verdict;
+                          return (
+                            <button
+                              key={verdict}
+                              type="button"
+                              onClick={() => handleVote(verdict)}
+                              className={`h-7 px-2 rounded border font-fc text-[10px] tracking-wider flex items-center gap-1 transition-colors press-scale ${
+                                isSelected
+                                  ? activeCls
+                                  : "bg-[#141926] border-[#252D40] text-[#9AA3B5] hover:text-white hover:border-[#3A4664]"
+                              }`}
+                            >
+                              {isSelected ? (
+                                <Check className="w-2.5 h-2.5" />
+                              ) : verdict === "afk_broken" ? (
+                                <ThumbsDown className="w-2.5 h-2.5" />
+                              ) : null}
+                              <span>{label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
 
           {/* Primary Actions */}
           <div className="flex flex-col sm:flex-row items-center gap-2.5 pt-1">

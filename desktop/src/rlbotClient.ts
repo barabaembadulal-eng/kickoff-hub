@@ -401,15 +401,40 @@ function classifyBot(
     hay.includes("toxic") ||
     hay.includes("kickoffonly");
 
-  const supportedModes: Array<"1v1" | "2v2" | "3v3"> = [];
-  if (lowTags.includes("1v1")) supportedModes.push("1v1");
-  if (lowTags.includes("2v2") || lowTags.includes("teamplay") || lowTags.includes("teamwork")) {
-    supportedModes.push("2v2");
+  let supportedModes: Array<"1v1" | "2v2" | "3v3"> = [];
+  // Ground-verified mode overrides for RLBot v5 bots whose neural tensors ONLY support specific team sizes:
+  if (hay.includes("chadgpt")) {
+    // ChadGPT 3v3 is strictly a 3v3 hivemind — stands still in 1v1/2v2!
+    supportedModes = ["3v3"];
+  } else if (hay.includes("dice")) {
+    // Dice was trained exclusively for 1v1 and 2v2 — avoid in 3v3!
+    supportedModes = ["1v1", "2v2"];
+  } else if (hay.includes("willo")) {
+    // Willo 24k is teamwork/3v3-trained — never spawn in 1v1!
+    supportedModes = ["2v2", "3v3"];
+  } else if (
+    hay.includes("element") ||
+    hay.includes("tensor") ||
+    hay.includes("beast") ||
+    hay.includes("kira")
+  ) {
+    // Strictly 1v1 bots — stand completely still in 2v2 & 3v3!
+    supportedModes = ["1v1"];
+  } else {
+    if (lowTags.includes("1v1")) supportedModes.push("1v1");
+    if (lowTags.includes("2v2") || lowTags.includes("teamplay") || lowTags.includes("teamwork")) {
+      supportedModes.push("2v2");
+    }
+    if (
+      lowTags.includes("3v3") ||
+      lowTags.includes("teamplay") ||
+      lowTags.includes("teamwork") ||
+      lowDesc.includes("3v3")
+    ) {
+      supportedModes.push("3v3");
+    }
+    if (supportedModes.length === 0) supportedModes.push("1v1", "2v2", "3v3");
   }
-  if (lowTags.includes("3v3") || lowTags.includes("teamplay") || lowTags.includes("teamwork") || lowDesc.includes("3v3")) {
-    supportedModes.push("3v3");
-  }
-  if (supportedModes.length === 0) supportedModes.push("1v1", "2v2", "3v3");
 
   // Easy — Diamond tier
   if (

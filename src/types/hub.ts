@@ -425,6 +425,8 @@ export interface WeakPointDiagnosis {
   drill: string;
 }
 
+export type BotVoteVerdict = "fair" | "too_easy" | "too_hard" | "afk_broken";
+
 export interface BotMmrUpdate {
   botId: string;
   gamertag: string;
@@ -438,6 +440,7 @@ export interface BotMmrUpdate {
   role?: string;
   playstyle?: BotPlaystyle;
   consistency?: number;
+  stoodStill?: boolean;
 }
 
 export interface MatchTelemetrySummary {

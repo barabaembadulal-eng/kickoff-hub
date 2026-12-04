@@ -538,10 +538,33 @@ export function selectMmrMatchedBots(params: {
   excludeBotIds?: string[];
   liveBotMmrs?: Record<string, number>;
   preferredPlaystyle?: string;
+  brokenBotModes?: Record<string, Array<"1v1" | "2v2" | "3v3">>;
 }): RealisticBotAssignment[] {
   if (params.count <= 0) return [];
-  const cleanBots = params.installedBots.filter((b) => !b.excludedFromDefaults);
-  if (cleanBots.length === 0) return [];
+  const modeTag: "1v1" | "2v2" | "3v3" =
+    params.mode === "1v1" ? "1v1" : params.mode === "2v2" || params.mode === "2v1" || params.mode === "1v2" ? "2v2" : "3v3";
+
+  const normKey = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "");
+  const brokenMap = params.brokenBotModes || {};
+  const isBrokenInMode = (bot: DiscoveredBot): boolean => {
+    const k1 = normKey(bot.name);
+    const k2 = normKey(bot.agentId);
+    return Boolean(brokenMap[k1]?.includes(modeTag) || brokenMap[k2]?.includes(modeTag));
+  };
+  const supportsMode = (bot: DiscoveredBot): boolean => {
+    if (!bot.supportedModes || bot.supportedModes.length === 0) return true;
+    return bot.supportedModes.includes(modeTag);
+  };
+
+  const allCleanBots = params.installedBots.filter((b) => !b.excludedFromDefaults);
+  if (allCleanBots.length === 0) return [];
+
+  // STRICT MODE + HEALTH FILTER: NEVER pick 1v1-only bots (Element/TensorBot/Beast/Kira) in 2v2/3v3,
+  // NEVER pick 3v3-only bots (ChadGPT/Willo) in 1v1, and NEVER pick AFK-flagged bots in that mode!
+  const healthyModeBots = allCleanBots.filter((b) => supportsMode(b) && !isBrokenInMode(b));
+  const modeBots = allCleanBots.filter((b) => supportsMode(b));
+  const cleanBots = healthyModeBots.length > 0 ? healthyModeBots : modeBots.length > 0 ? modeBots : allCleanBots;
+
   const usedBotIds = new Set<string>((params.excludeBotIds || []).map((s) => s.toLowerCase()));
   const usedTags = new Set<string>((params.excludeGamertags || []).map((s) => s.toLowerCase()));
   const liveMmrs = params.liveBotMmrs || {};

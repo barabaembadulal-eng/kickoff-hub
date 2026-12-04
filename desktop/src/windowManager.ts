@@ -60,7 +60,8 @@ export function hideMercyWarningPopup(): void {
 }
 
 /**
- * Brings RocketLeague.exe to the foreground via Win32 SetForegroundWindow.
+ * Reliably brings RocketLeague.exe to the active Windows foreground using AttachThreadInput
+ * + BringWindowToTop + SetForegroundWindow so controller & keyboard input immediately go to the game!
  */
 async function focusRocketLeagueWindow(): Promise<void> {
   const ps = `
@@ -70,23 +71,48 @@ using System.Runtime.InteropServices;
 public class KHWin32RL {
   [DllImport("user32.dll")] public static extern bool ShowWindow(IntPtr hWnd, int nCmdShow);
   [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr lpdwProcessId);
+  [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+  [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr hWnd);
+  [DllImport("user32.dll")] public static extern bool AllowSetForegroundWindow(int dwProcessId);
+  [DllImport("user32.dll")] public static extern void keybd_event(byte bVk, byte bScan, uint dwFlags, UIntPtr dwExtraInfo);
 }
 "@
 $rl = Get-Process -Name RocketLeague -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
 if ($rl) {
-  [KHWin32RL]::ShowWindow($rl.MainWindowHandle, 9) | Out-Null
-  [KHWin32RL]::SetForegroundWindow($rl.MainWindowHandle) | Out-Null
+  $target = $rl.MainWindowHandle
+  $fg = [KHWin32RL]::GetForegroundWindow()
+  if ($fg -ne $target) {
+    [KHWin32RL]::AllowSetForegroundWindow(-1) | Out-Null
+    if ([KHWin32RL]::IsIconic($target)) {
+      [KHWin32RL]::ShowWindow($target, 9) | Out-Null
+    }
+    $fgThread = [KHWin32RL]::GetWindowThreadProcessId($fg, [IntPtr]::Zero)
+    $rlThread = [KHWin32RL]::GetWindowThreadProcessId($target, [IntPtr]::Zero)
+    if ($fgThread -ne 0 -and $rlThread -ne 0 -and $fgThread -ne $rlThread) {
+      [KHWin32RL]::AttachThreadInput($fgThread, $rlThread, $true) | Out-Null
+    }
+    # Tap synthetic Alt release so Windows permits SetForegroundWindow without merely flashing taskbar
+    [KHWin32RL]::keybd_event(0x12, 0, 0x0002, [UIntPtr]::Zero)
+    [KHWin32RL]::BringWindowToTop($target) | Out-Null
+    [KHWin32RL]::SetForegroundWindow($target) | Out-Null
+    if ($fgThread -ne 0 -and $rlThread -ne 0 -and $fgThread -ne $rlThread) {
+      [KHWin32RL]::AttachThreadInput($fgThread, $rlThread, $false) | Out-Null
+    }
+  }
 }
 `;
   await execFileAsync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", ps], {
     windowsHide: true,
-    timeout: 4000,
+    timeout: 4500,
   }).catch(() => {});
 }
 
 /**
  * Minimizes Kickoff Hub's native fullscreen window to the background and brings RocketLeague.exe
- * to the foreground so Kickoff Hub NEVER covers Rocket League during a match.
+ * to the foreground (with a follow-up pulse 1.6s later) so your controller works instantly in-game!
  */
 export async function minimizeHubAndFocusRocketLeague(): Promise<void> {
   if (nativeWindowController) {
@@ -96,6 +122,9 @@ export async function minimizeHubAndFocusRocketLeague(): Promise<void> {
       // ignore native minimize error
     }
     await focusRocketLeagueWindow();
+    setTimeout(() => {
+      focusRocketLeagueWindow().catch(() => {});
+    }, 1600);
     return;
   }
 

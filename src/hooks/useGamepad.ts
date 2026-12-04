@@ -256,6 +256,15 @@ export function useGamepadAndShortcuts() {
       const buttons = pad.buttons || [];
       const axes = pad.axes || [];
 
+      // CRITICAL: While a Rocket League match is active OR Kickoff Hub is in the background,
+      // yield 100% of controller input to Rocket League so in-game buttons never click Hub UI!
+      if (store.inOfflineMatch || !document.hasFocus()) {
+        prevButtons.current = buttons.map((b) => Boolean(b.pressed));
+        heldDir.current = null;
+        rafId = window.requestAnimationFrame(tick);
+        return;
+      }
+
       const isPressed = (idx: number) => Boolean(buttons[idx]?.pressed);
       const justPressed = (idx: number) => isPressed(idx) && !prevButtons.current[idx];
 

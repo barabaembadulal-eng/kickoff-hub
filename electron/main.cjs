@@ -290,6 +290,7 @@ app.whenReady().then(async () => {
         if (wasFullscreenBeforeMinimize) {
           mainWindow.setFullScreen(false);
         }
+        mainWindow.blur();
         mainWindow.minimize();
       },
       restore: () => {
@@ -301,12 +302,14 @@ app.whenReady().then(async () => {
         // Pulse always-on-top briefly so Kickoff Hub reliably surfaces over borderless/fullscreen Rocket League
         mainWindow.setAlwaysOnTop(true, "screen-saver");
         mainWindow.focus();
+        mainWindow.webContents.focus();
         if (wasFullscreenBeforeMinimize && !mainWindow.isFullScreen()) {
           mainWindow.setFullScreen(true);
         }
         setTimeout(() => {
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.setAlwaysOnTop(false);
+            mainWindow.focus();
           }
         }, 1200);
       },

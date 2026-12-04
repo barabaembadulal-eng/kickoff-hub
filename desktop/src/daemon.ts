@@ -38,6 +38,13 @@ import {
 } from "./telemetryAnalyzer.ts";
 import { detectLocalPlatformAccounts } from "./accountDetector.ts";
 import {
+  getBrokenBotModesMap,
+  loadBotHealthStore,
+  normalizeBotEngineKey,
+  recordBotFeedback,
+  type BotVoteVerdict,
+} from "./botHealth.ts";
+import {
   closeHubWindow,
   hideMercyWarningPopup,
   minimizeHubAndFocusRocketLeague,
@@ -179,8 +186,15 @@ function pickLocalBotsForTier(
   }
 
   // Never auto-pick broken/stand-still/heatseeker/hoops/meme bots
+  const brokenMap = getBrokenBotModesMap();
+  const isBrokenHere = (b: DiscoveredBot) =>
+    Boolean(
+      brokenMap[normalizeBotEngineKey(b.name)]?.includes(modeTag) ||
+        brokenMap[normalizeBotEngineKey(b.agentId)]?.includes(modeTag)
+    );
   const eligible = installed.filter((b) => !b.excludedFromDefaults);
-  const safePool = eligible.length > 0 ? eligible : installed;
+  const modeHealthy = eligible.filter((b) => b.supportedModes.includes(modeTag) && !isBrokenHere(b));
+  const safePool = modeHealthy.length > 0 ? modeHealthy : eligible.length > 0 ? eligible : installed;
 
   if (explicitNames && explicitNames.length > 0) {
     const picked: DiscoveredBot[] = [];
@@ -190,7 +204,19 @@ function pickLocalBotsForTier(
         safePool.find((b) => b.name.toLowerCase() === low) ||
         installed.find((b) => b.name.toLowerCase() === low) ||
         safePool.find((b) => b.agentId.toLowerCase().includes(low));
-      if (found) picked.push(found);
+      if (found) {
+        // Protect against 1v1-only bots standing still in 2v2/3v3!
+        if (!found.supportedModes.includes(modeTag) && modeHealthy.length > 0) {
+          const replacement =
+            modeHealthy.find((b) => b.subTier === found.subTier) || modeHealthy[0];
+          picked.push(replacement);
+          warnings.push(
+            `${found.name} only supports ${found.supportedModes.join("/")} — swapped to ${replacement.name} so all bots drive in ${modeTag}.`
+          );
+        } else {
+          picked.push(found);
+        }
+      }
     }
     if (picked.length > 0) {
       while (picked.length < count) picked.push(picked[picked.length - 1]);
@@ -198,17 +224,21 @@ function pickLocalBotsForTier(
     }
   }
 
-  // Curated rank-accurate priority order (2v2/3v3 prefers multi-mode bots; SSL showcases aerial/flip-reset bots!)
+  // Curated rank-accurate priority order (2v2/3v3 strictly uses verified multi-mode bots!)
   const preferredOrder =
     difficulty === "easy"
       ? modeTag === "1v1"
         ? ["element", "phoenix", "beast", "tensor", "kira"]
-        : ["phoenix", "kilobyte", "ducky", "element"]
+        : ["phoenix", "kilobyte", "ducky", "necto"]
       : difficulty === "medium"
-        ? ["kilobyte", "necto", "ducky", "willo"]
+        ? modeTag === "1v1"
+          ? ["kilobyte", "necto", "ducky", "phoenix"]
+          : ["kilobyte", "necto", "ducky", "willo"]
         : hardSubTier === "ssl"
           ? ["chronos", "galactus", "ripple", "fury", "lebot", "seer", "questionmark"]
-          : ["wisp", "nexto", "megabyte", "rain", "chadgpt", "dice"];
+          : modeTag === "3v3"
+            ? ["wisp", "nexto", "megabyte", "rain", "chadgpt"]
+            : ["wisp", "nexto", "megabyte", "rain", "dice"];
 
   const matched: DiscoveredBot[] = [];
   for (const key of preferredOrder) {
@@ -278,7 +308,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.6.0",
+          appVersion: "1.7.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -342,6 +372,28 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const fresh = createDefaultCareerProfile(600);
         saveCareerProfile(fresh);
         sendJson(res, 200, { ok: true, career: fresh });
+        return;
+      }
+
+      if (pathname === "/api/bots/health" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, health: loadBotHealthStore() });
+        return;
+      }
+
+      if (pathname === "/api/bots/vote" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const verdict = String(body.verdict || "fair") as BotVoteVerdict;
+        const allowedVerdicts: BotVoteVerdict[] = ["fair", "too_easy", "too_hard", "afk_broken"];
+        const safeVerdict: BotVoteVerdict = allowedVerdicts.includes(verdict) ? verdict : "fair";
+        const updated = recordBotFeedback({
+          botId: String(body.botId || ""),
+          botEngine: String(body.botEngine || body.gamertag || ""),
+          gamertag: String(body.gamertag || body.botEngine || "Bot"),
+          mode: String(body.mode || "2v2"),
+          verdict: safeVerdict,
+          stars: typeof body.stars === "number" ? body.stars : undefined,
+        });
+        sendJson(res, 200, { ok: true, health: updated });
         return;
       }
 
@@ -493,6 +545,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           );
         }
 
+        const brokenBotModes = getBrokenBotModesMap();
         const blueAssigned = selectMmrMatchedBots({
           targetMmr: playerMmr,
           count: needBlueBots,
@@ -500,6 +553,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           installedBots,
           liveBotMmrs,
           preferredPlaystyle: globalBotPlaystyle || undefined,
+          brokenBotModes,
         });
         const orangeAssigned = selectMmrMatchedBots({
           targetMmr: playerMmr,
@@ -510,6 +564,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           excludeBotIds: blueAssigned.map((b) => b.botId),
           liveBotMmrs,
           preferredPlaystyle: globalBotPlaystyle || undefined,
+          brokenBotModes,
         });
 
         const customCars: TomlCarSpec[] = [

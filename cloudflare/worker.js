@@ -298,6 +298,16 @@ export class KickoffHubDO extends DurableObject {
           data_json TEXT NOT NULL,
           created_at INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS bot_feedback (
+          id TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL,
+          bot_id TEXT NOT NULL,
+          bot_engine TEXT NOT NULL,
+          gamertag TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          verdict TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
       `);
 
       // Safe schema upgrade for existing Durable Object SQLite tables
@@ -2367,6 +2377,29 @@ export class KickoffHubDO extends DurableObject {
       case "REPORT_BOT_MATCH_RESULTS": {
         this.applyBotMatchResults(msg.updates || []);
         this.broadcastLeaderboard();
+        break;
+      }
+
+      case "REPORT_BOT_FEEDBACK": {
+        const verdict = String(msg.verdict || "fair").slice(0, 24);
+        const botId = String(msg.botId || "").slice(0, 64);
+        const botEngine = String(msg.botEngine || "").slice(0, 64);
+        const gamertag = String(msg.gamertag || "").slice(0, 32);
+        const mode = normalizeMode(msg.mode || "2v2", "2v2");
+        if (botId || botEngine) {
+          this.ctx.storage.sql.exec(
+            `INSERT INTO bot_feedback (id, user_id, bot_id, bot_engine, gamertag, mode, verdict, created_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            `bf-${crypto.randomUUID().slice(0, 10)}`,
+            me.userId,
+            botId,
+            botEngine,
+            gamertag,
+            mode,
+            verdict,
+            Date.now()
+          );
+        }
         break;
       }
 
