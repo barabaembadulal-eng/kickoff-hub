@@ -2,10 +2,10 @@ import { useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
-  Cloud,
   Crown,
   Dices,
   Download,
+  Eye,
   Lock,
   Minus,
   Play,
@@ -13,6 +13,7 @@ import {
   RefreshCw,
   Search,
   SlidersHorizontal,
+  Swords,
   Users,
   Vote,
   X,
@@ -82,19 +83,7 @@ const RANKS: Array<{
   },
 ];
 
-type SourceFilter = "all" | "rockethost" | "p2p";
 type RankFilter = "all" | "ssl" | "gc" | "champ" | "diamond";
-
-interface UnifiedBotCard {
-  key: string;
-  name: string;
-  displayName: string;
-  developer: string;
-  description: string;
-  subTier: "diamond" | "champ" | "gc" | "ssl";
-  mechanics: string[];
-  source: "rockethost" | "p2p";
-}
 
 export function MatchArenaView() {
   const {
@@ -103,34 +92,30 @@ export function MatchArenaView() {
     displayName,
     carLoadout,
     daemonConnected,
+    soloTeam,
+    setSoloTeam,
     selectedMode,
     selectedDifficulty,
     selectedHardSubTier,
     selectedArena,
-    selectedTransport,
     fillTeammateBots,
     customBlueBots,
     customOrangeBots,
     matchMutators,
     setMatchConfig,
     setMatchMutators,
-    rocketHostServers,
-    selectedRocketHostServer,
-    setSelectedRocketHostServer,
-    rocketHostBots,
     localBots,
-    loadingCloud,
-    refreshCloudServers,
     refreshStatus,
     launching,
+    launchPercent,
     launchMessage,
     inOfflineMatch,
     launchOfflineMatch,
     stopOfflineMatch,
     castSquadVote,
     toggleReady,
+    setMemberTeam,
     shuffleSquadLineup,
-    setSquadPlayingPlayers,
     setSquadPrivacy,
     setFriendsDrawerOpen,
     setSetupModalOpen,
@@ -138,13 +123,13 @@ export function MatchArenaView() {
   } = useHubStore();
 
   const [mutatorsOpen, setMutatorsOpen] = useState(false);
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("p2p");
   const [rankFilter, setRankFilter] = useState<RankFilter>("all");
   const [botQuery, setBotQuery] = useState("");
   const [targetSlot, setTargetSlot] = useState<{ side: "blue" | "orange"; index: number } | "all_orange">("all_orange");
 
   const { blueSize, orangeSize } = parseModeSizes(selectedMode);
   const isSquad = Boolean(squad);
+  const isMultiSquad = Boolean(squad && squad.members.length > 1);
   const isLeader = !squad || squad.hostUserId === profile?.userId;
   const myMember = squad?.members.find((m) => m.userId === profile?.userId);
 
@@ -173,56 +158,39 @@ export function MatchArenaView() {
               userId: profile?.userId || "local",
               displayName,
               avatarColor: "#3B82F6",
-              team: "blue" as TeamSlot,
+              team: soloTeam,
             },
           ],
-    [squad, profile, displayName]
+    [squad, profile, displayName, soloTeam]
   );
 
+  // PLAY tab is strictly 100% Private Host ("p2p") — zero public cloud servers!
   const lineup = useMemo(
     () =>
       computeMatchLineup({
         mode: selectedMode,
         difficulty: selectedDifficulty,
         hardSubTier: selectedHardSubTier,
-        transport: selectedTransport,
+        transport: "p2p",
         humans,
         fillTeammateBots,
         customBlueBots: customBlueBots.length ? customBlueBots : undefined,
         customOrangeBots: customOrangeBots.length ? customOrangeBots : undefined,
-        liveCloudBots: rocketHostBots,
         liveLocalBots: localBots,
       }),
     [
       selectedMode,
       selectedDifficulty,
       selectedHardSubTier,
-      selectedTransport,
       humans,
       fillTeammateBots,
       customBlueBots,
       customOrangeBots,
-      rocketHostBots,
       localBots,
     ]
   );
 
-  const cloudCards = useMemo<UnifiedBotCard[]>(
-    () =>
-      rocketHostBots.map((b) => ({
-        key: `cloud:${b.name}`,
-        name: b.name,
-        displayName: b.displayName || b.name,
-        developer: b.developer || "RLBot Community",
-        description: b.description || "Verified cloud-hosted RLBot agent (0% local CPU).",
-        subTier: b.subTier,
-        mechanics: b.mechanics || [],
-        source: "rockethost",
-      })),
-    [rocketHostBots]
-  );
-
-  const localCards = useMemo<UnifiedBotCard[]>(
+  const privateBotCards = useMemo(
     () =>
       localBots
         .filter((b) => !b.excludedFromDefaults)
@@ -231,26 +199,17 @@ export function MatchArenaView() {
           name: b.name,
           displayName: b.name,
           developer: b.developer || "RLBot Community",
-          description: b.description || "Installed local RLBot v5 botpack agent.",
+          description: b.description || "Installed local RLBot v5 private bot.",
           subTier: b.subTier,
           mechanics: b.mechanics || [],
-          source: "p2p",
         })),
     [localBots]
   );
 
-  const totalBotCount = cloudCards.length + localCards.length;
-
   const filteredBots = useMemo(() => {
-    const pool =
-      sourceFilter === "rockethost"
-        ? cloudCards
-        : sourceFilter === "p2p"
-          ? localCards
-          : [...cloudCards, ...localCards];
     const order = { ssl: 0, gc: 1, champ: 2, diamond: 3 };
     const q = botQuery.trim().toLowerCase();
-    return pool
+    return privateBotCards
       .filter((b) => {
         if (rankFilter !== "all" && b.subTier !== rankFilter) return false;
         if (!q) return true;
@@ -266,22 +225,19 @@ export function MatchArenaView() {
         const rd = (order[a.subTier] ?? 9) - (order[b.subTier] ?? 9);
         return rd !== 0 ? rd : a.displayName.localeCompare(b.displayName);
       });
-  }, [cloudCards, localCards, sourceFilter, rankFilter, botQuery]);
+  }, [privateBotCards, rankFilter, botQuery]);
 
   const updateTeamCounts = (nextBlue: number, nextOrange: number) => {
     setTargetSlot("all_orange");
-    setMatchConfig({ mode: formatMode(nextBlue, nextOrange) });
+    setMatchConfig({ mode: formatMode(nextBlue, nextOrange), transport: "p2p" });
   };
 
-  const assignBot = (bot: UnifiedBotCard) => {
-    // Automatically align transport with the chosen bot's source so there's never a mismatch
-    const transportPatch = bot.source !== selectedTransport ? { transport: bot.source } : {};
-
+  const assignPrivateBot = (botName: string) => {
     if (targetSlot === "all_orange") {
       setMatchConfig({
-        ...transportPatch,
-        preferredBot: bot.name,
-        customOrangeBots: Array.from({ length: orangeSize }, () => bot.name),
+        transport: "p2p",
+        preferredBot: botName,
+        customOrangeBots: Array.from({ length: lineup.orangeBots.length || orangeSize }, () => botName),
       });
       return;
     }
@@ -289,41 +245,52 @@ export function MatchArenaView() {
     if (targetSlot.side === "blue") {
       const next = [...lineup.blueBots];
       if (targetSlot.index < next.length) {
-        next[targetSlot.index] = bot.name;
-        setMatchConfig({ ...transportPatch, customBlueBots: next });
+        next[targetSlot.index] = botName;
+        setMatchConfig({ transport: "p2p", customBlueBots: next });
       }
     } else {
       const next = [...lineup.orangeBots];
       if (targetSlot.index < next.length) {
-        next[targetSlot.index] = bot.name;
-        setMatchConfig({ ...transportPatch, customOrangeBots: next });
+        next[targetSlot.index] = botName;
+        setMatchConfig({ transport: "p2p", customOrangeBots: next });
       }
     }
   };
 
-  const toggleMemberPlaying = (memberId: string) => {
-    if (!squad || !isLeader) return;
-    const currentPlaying = squad.members.filter((m) => m.team !== "spectator").map((m) => m.userId);
-    const isPlaying = currentPlaying.includes(memberId);
-    const next = isPlaying
-      ? currentPlaying.filter((id) => id !== memberId)
-      : [...currentPlaying, memberId];
-    if (next.length === 0) return;
-    setSquadPlayingPlayers(next);
+  const setHumanTeam = (userId: string, nextTeam: TeamSlot) => {
+    if (squad) {
+      if (!isLeader && userId !== profile?.userId) return;
+      setMemberTeam(nextTeam, userId);
+    } else {
+      setSoloTeam(nextTeam);
+    }
   };
 
-  const activeServer = rocketHostServers.find((s) => s.address === selectedRocketHostServer);
+  // Synchronized 0% -> 100% progress state: ONLY flips to END MATCH when EVERYONE is loaded!
+  const squadLoad = isMultiSquad ? squad?.matchLoad ?? null : null;
+  const isWaitingForSquad = Boolean(
+    isMultiSquad &&
+      ((squad?.status === "launching" || squad?.status === "in_match") &&
+        squadLoad &&
+        !squadLoad.allLoaded)
+  );
+  const isLoadingPhase = launching || isWaitingForSquad;
+  const displayPercent = isMultiSquad && squadLoad ? squadLoad.overallPercent : launchPercent;
+  const everyoneInGame =
+    inOfflineMatch && !isLoadingPhase && (!isMultiSquad || !squadLoad || squadLoad.allLoaded);
+
+  const isPurePvp = lineup.blueBots.length === 0 && lineup.orangeBots.length === 0;
 
   return (
     <div className="h-full w-full grid grid-cols-1 lg:grid-cols-[344px_1fr] overflow-hidden bg-[#090A0D]">
-      {/* LEFT CONTROL RAIL */}
+      {/* LEFT CONTROL RAIL — 100% PRIVATE HOST CONTROLS */}
       <aside className="h-full border-r border-[#1E222E] bg-[#0E1015] flex flex-col overflow-hidden">
         <div className="flex-1 overflow-y-auto divide-y divide-[#1A1E29]">
           {/* 1. Custom 1-4 vs 1-4 Teams */}
           <div className="p-5 space-y-3.5">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
-                Match Format
+                Private Match Format
               </span>
               <span className="font-mono-num text-[11px] text-[#586073]">1–4 vs 1–4</span>
             </div>
@@ -360,7 +327,7 @@ export function MatchArenaView() {
 
               <div>
                 <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400 mb-1.5">
-                  Orange Bots
+                  Orange
                 </div>
                 <div className="flex items-center justify-between bg-[#151821] border border-[#242937] rounded px-1.5 py-1">
                   <button
@@ -394,7 +361,7 @@ export function MatchArenaView() {
                   disabled={!isLeader}
                   onClick={() => {
                     setTargetSlot("all_orange");
-                    setMatchConfig({ mode: m });
+                    setMatchConfig({ mode: m, transport: "p2p" });
                   }}
                   className={`h-8 rounded text-[11px] font-fc tracking-wide transition-colors press-scale ${
                     selectedMode === m
@@ -409,12 +376,12 @@ export function MatchArenaView() {
 
             {blueSize > lineup.blueHumans.length && (
               <label className="flex items-center justify-between text-xs text-[#9AA3B5] cursor-pointer pt-0.5">
-                <span>Fill open Blue slots with AI</span>
+                <span>Fill open Blue slots with Private Bots</span>
                 <input
                   type="checkbox"
                   checked={fillTeammateBots}
                   disabled={!isLeader}
-                  onChange={(e) => setMatchConfig({ fillTeammateBots: e.target.checked })}
+                  onChange={(e) => setMatchConfig({ fillTeammateBots: e.target.checked, transport: "p2p" })}
                   className="accent-[#D9FF3F] w-4 h-4"
                 />
               </label>
@@ -425,7 +392,7 @@ export function MatchArenaView() {
           <div className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
-                Bot Rank & Rating
+                Private Bot Rank
               </span>
               <span className="font-fc text-sm text-[#D9FF3F] tabular-nums">
                 {activeRank.ovr} OVR
@@ -440,7 +407,7 @@ export function MatchArenaView() {
                     key={r.id}
                     type="button"
                     onClick={() => {
-                      setMatchConfig({ difficulty: r.difficulty, hardSubTier: r.hardSubTier });
+                      setMatchConfig({ difficulty: r.difficulty, hardSubTier: r.hardSubTier, transport: "p2p" });
                       setRankFilter(r.id);
                     }}
                     className={`py-2 rounded border transition-colors press-scale flex flex-col items-center ${
@@ -458,7 +425,6 @@ export function MatchArenaView() {
               })}
             </div>
 
-            {/* Clean Monochrome 6-Stat FC Attribute Bar */}
             <div className="rounded bg-[#13161F] border border-[#212533] p-3 space-y-2.5">
               <div className="grid grid-cols-6 gap-1 text-center">
                 {(Object.entries(activeRank.stats) as Array<[string, number]>).map(([k, val]) => (
@@ -478,115 +444,34 @@ export function MatchArenaView() {
             </div>
           </div>
 
-          {/* 3. Server, Arena & Mutators */}
+          {/* 3. Locked Private Lobby, Arena & Mutators */}
           <div className="p-5 space-y-3">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
-                Host Engine & Arena
+                Private Arena &amp; Security
               </span>
-              <span
-                className={`text-[10px] font-semibold uppercase tracking-wider ${
-                  selectedTransport === "p2p" ? "text-emerald-400" : "text-amber-400"
-                }`}
-              >
-                {selectedTransport === "p2p" ? "100% Locked" : "Public List"}
-              </span>
-            </div>
-
-            <div className="grid grid-cols-2 gap-1 p-1 rounded bg-[#151821] border border-[#222633]">
-              <button
-                type="button"
-                disabled={!isLeader}
-                onClick={() => {
-                  setMatchConfig({ transport: "p2p" });
-                  setSourceFilter("p2p");
-                }}
-                className={`h-8 rounded text-xs font-semibold transition-colors press-scale flex items-center justify-center gap-1.5 ${
-                  selectedTransport === "p2p"
-                    ? "bg-emerald-500/20 text-emerald-200 border border-emerald-500/40"
-                    : "text-[#7D8599] hover:text-white"
-                }`}
-              >
+              <span className="text-[10px] font-semibold uppercase tracking-wider text-emerald-400 flex items-center gap-1">
                 <Lock className="w-3 h-3" />
-                <span>Private ({localCards.length})</span>
-              </button>
-              <button
-                type="button"
-                disabled={!isLeader}
-                onClick={() => {
-                  setMatchConfig({ transport: "rockethost" });
-                  setSourceFilter("rockethost");
-                }}
-                className={`h-8 rounded text-xs font-semibold transition-colors press-scale flex items-center justify-center gap-1.5 ${
-                  selectedTransport === "rockethost"
-                    ? "bg-amber-500/15 text-amber-200 border border-amber-500/40"
-                    : "text-[#7D8599] hover:text-white"
-                }`}
-              >
-                <Cloud className="w-3 h-3" />
-                <span>Cloud ({cloudCards.length})</span>
-              </button>
+                <span>100% Locked</span>
+              </span>
             </div>
 
-            {selectedTransport === "rockethost" ? (
-              <div className="rounded bg-amber-500/10 border border-amber-500/30 px-2.5 py-2 text-[11px] text-amber-200/90 leading-snug">
-                <span className="font-semibold text-amber-300">Public BakkesMod Server:</span> RocketHost lists every match on RLLobby so strangers can join. Switch to{" "}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMatchConfig({ transport: "p2p" });
-                    setSourceFilter("p2p");
-                  }}
-                  className="underline font-semibold text-white hover:text-[#D9FF3F]"
-                >
-                  Private
-                </button>{" "}
-                for 100% locked matches.
-              </div>
-            ) : (
-              <div className="rounded bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-2 text-[11px] text-emerald-200/90 leading-snug">
-                Hosted on your PC via encrypted tunnel. Hidden from BakkesMod &amp; RLLobby — only invited squad friends can join.
-              </div>
-            )}
-
-            <div className="grid grid-cols-2 gap-2">
-              <select
-                value={selectedArena}
-                disabled={!isLeader}
-                onChange={(e) => setMatchConfig({ arena: e.target.value })}
-                className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
-              >
-                {ARENA_PRESETS.map((a) => (
-                  <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-
-              {selectedTransport === "rockethost" ? (
-                <select
-                  value={selectedRocketHostServer}
-                  disabled={!isLeader}
-                  onChange={(e) => setSelectedRocketHostServer(e.target.value)}
-                  className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
-                >
-                  {rocketHostServers.length === 0 && (
-                    <option value="" className="bg-[#0E1015]">
-                      Auto Region
-                    </option>
-                  )}
-                  {rocketHostServers.map((srv) => (
-                    <option key={srv.address} value={srv.address} className="bg-[#0E1015]">
-                      {srv.location} {srv.latencyMs ? `${srv.latencyMs}ms` : ""}
-                    </option>
-                  ))}
-                </select>
-              ) : (
-                <div className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] flex items-center text-xs text-emerald-300 font-medium">
-                  Encrypted P2P
-                </div>
-              )}
+            <div className="rounded bg-emerald-500/10 border border-emerald-500/25 px-3 py-2 text-[11px] text-emerald-200/90 leading-snug">
+              Hosted privately on your PC via encrypted tunnel. Zero Cloud servers, hidden from BakkesMod &amp; RLLobby — only invited party members can join.
             </div>
+
+            <select
+              value={selectedArena}
+              disabled={!isLeader}
+              onChange={(e) => setMatchConfig({ arena: e.target.value, transport: "p2p" })}
+              className="w-full h-9 px-2.5 rounded bg-[#151821] border border-[#242937] text-xs text-white focus:outline-none focus:border-[#D9FF3F]"
+            >
+              {ARENA_PRESETS.map((a) => (
+                <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
+                  {a.name}
+                </option>
+              ))}
+            </select>
 
             <button
               type="button"
@@ -670,7 +555,7 @@ export function MatchArenaView() {
           </div>
         </div>
 
-        {/* Sticky Primary Launch Footer (Never Cut Off) */}
+        {/* Sticky Primary Launch Footer with Real Left-to-Right 0% -> 100% Loader */}
         <div className="p-5 border-t border-[#1E222E] bg-[#0B0C10] space-y-2.5 shrink-0">
           {isSquad && (
             <div className="grid grid-cols-2 gap-1.5">
@@ -697,7 +582,61 @@ export function MatchArenaView() {
             </div>
           )}
 
-          {inOfflineMatch ? (
+          {isLoadingPhase ? (
+            <div className="space-y-1.5">
+              {/* Left-to-Right 0% -> 100% Progress Loader Button */}
+              <div
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={displayPercent}
+                className="relative w-full h-12 rounded bg-[#151821] border border-[#2A3042] overflow-hidden select-none"
+              >
+                <div
+                  className="absolute inset-y-0 left-0 bg-[#D9FF3F] transition-[width] duration-300 ease-out"
+                  style={{ width: `${Math.max(3, displayPercent)}%` }}
+                />
+                <div className="relative z-10 h-full flex items-center justify-between px-4 font-fc text-sm tracking-wide">
+                  <span className={displayPercent > 48 ? "text-[#090A0D]" : "text-white"}>
+                    {isMultiSquad && squadLoad
+                      ? `LOADING ${squadLoad.loadedCount}/${squadLoad.totalCount} IN GAME`
+                      : "LOADING MATCH..."}
+                  </span>
+                  <span
+                    className={`font-mono-num text-sm font-bold ${
+                      displayPercent > 80 ? "text-[#090A0D]" : "text-[#D9FF3F]"
+                    }`}
+                  >
+                    {displayPercent}%
+                  </span>
+                </div>
+              </div>
+
+              {isMultiSquad && squadLoad && (
+                <div className="flex items-center justify-between gap-2 text-[10px] text-[#8B94A7] flex-wrap">
+                  <div className="flex items-center gap-2 flex-wrap">
+                    {squadLoad.perMember.map((m) => (
+                      <span
+                        key={m.userId}
+                        className={`font-mono-num ${m.loaded ? "text-emerald-400" : "text-[#9AA3B5]"}`}
+                      >
+                        {m.displayName} {m.progress}%
+                      </span>
+                    ))}
+                  </div>
+                  {isLeader && (
+                    <button
+                      type="button"
+                      onClick={stopOfflineMatch}
+                      className="text-[#6D7588] hover:text-rose-400 underline"
+                    >
+                      Cancel
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+          ) : everyoneInGame ? (
             <button
               type="button"
               onClick={stopOfflineMatch}
@@ -709,16 +648,16 @@ export function MatchArenaView() {
           ) : (
             <button
               type="button"
-              disabled={launching || (isSquad && !isLeader)}
+              disabled={isSquad && !isLeader}
               onClick={launchOfflineMatch}
               className="w-full h-12 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] disabled:opacity-40 text-[#090A0D] font-fc text-base tracking-wide flex items-center justify-center gap-2 press-scale"
             >
               <Play className="w-4 h-4 fill-current" />
               <span>
-                {launching
-                  ? "LAUNCHING..."
-                  : isSquad && !isLeader
-                    ? "WAITING FOR LEADER"
+                {isSquad && !isLeader
+                  ? "WAITING FOR LEADER"
+                  : isPurePvp
+                    ? `PLAY ${selectedMode.toUpperCase()} · PRIVATE PVP`
                     : `PLAY ${selectedMode.toUpperCase()} · ${activeRank.short}`}
               </span>
             </button>
@@ -726,24 +665,23 @@ export function MatchArenaView() {
 
           <div className="flex items-center justify-between text-[11px] text-[#6D7588]">
             <span className="truncate">
-              {launching && launchMessage
+              {isLoadingPhase && launchMessage
                 ? launchMessage
-                : selectedTransport === "p2p"
-                  ? "100% Private · Hidden from BakkesMod · No-EAC"
-                  : "Public RocketHost · Visible in BakkesMod · No-EAC"}
+                : everyoneInGame
+                  ? isMultiSquad
+                    ? "All party members loaded in Private Match"
+                    : "In 100% Private Match · No-EAC"
+                  : "100% Private · Hidden from BakkesMod · No-EAC"}
             </span>
-            {activeServer?.latencyMs && selectedTransport === "rockethost" && (
-              <span className="font-mono-num shrink-0 ml-2">{activeServer.latencyMs}ms</span>
-            )}
           </div>
         </div>
       </aside>
 
-      {/* RIGHT MAIN STAGE — Top Active Lineup + Full 59-Bot Roster Cards */}
+      {/* RIGHT MAIN STAGE — Active Lineup (Blue / Orange / Spectate) + Private Bot Roster ONLY */}
       <section className="h-full flex flex-col overflow-hidden">
-        {/* TOP STRIP: Active Blue vs Orange Lineup & Party Shuffle */}
+        {/* TOP STRIP: Active Blue vs Orange Lineup & Human Team / Spectate Assignment */}
         <div className="px-6 py-4 border-b border-[#1E222E] bg-[#0B0C10] shrink-0 space-y-3">
-          <div className="flex items-center justify-between gap-4">
+          <div className="flex items-center justify-between gap-4 flex-wrap">
             <div className="flex items-baseline gap-3.5">
               <h1 className="font-fc text-3xl text-white tracking-[-0.03em]">
                 {selectedMode.toUpperCase()}
@@ -751,7 +689,7 @@ export function MatchArenaView() {
               <span className="text-xs font-medium text-[#8B94A7]">{lineup.summaryLabel}</span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               {squad ? (
                 <>
                   <button
@@ -767,10 +705,21 @@ export function MatchArenaView() {
                     <Lock className="w-3 h-3 text-emerald-400" />
                     <span>{squad.privacy === "friends_only" ? "Friends-Only" : "Invite-Only"}</span>
                   </button>
+                  {isLeader && squad.members.length >= 2 && (
+                    <button
+                      type="button"
+                      onClick={() => shuffleSquadLineup("1v1", true)}
+                      className="h-8 px-3 rounded bg-[#181C27] hover:bg-[#23293A] border border-[#2A3042] text-white text-xs font-fc tracking-wide flex items-center gap-1.5 press-scale"
+                      title="Pick 1 Blue vs 1 Orange human and move all other players to Spectate"
+                    >
+                      <Swords className="w-3.5 h-3.5 text-[#D9FF3F]" />
+                      <span>1V1 PVP</span>
+                    </button>
+                  )}
                   {isLeader && (
                     <button
                       type="button"
-                      onClick={() => shuffleSquadLineup(selectedMode)}
+                      onClick={() => shuffleSquadLineup(selectedMode, false)}
                       className="h-8 px-3 rounded bg-[#D9FF3F] text-[#090A0D] text-xs font-fc tracking-wide flex items-center gap-1.5 press-scale"
                     >
                       <Dices className="w-3.5 h-3.5" />
@@ -794,37 +743,52 @@ export function MatchArenaView() {
             </div>
           </div>
 
-          {squad && (
-            <div className="flex items-center gap-2 flex-wrap">
-              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6D7588] mr-1">
-                Party:
-              </span>
-              {squad.members.map((m) => {
-                const playing = m.team !== "spectator";
-                return (
-                  <button
-                    key={m.userId}
-                    type="button"
-                    disabled={!isLeader}
-                    onClick={() => toggleMemberPlaying(m.userId)}
-                    className={`h-7 px-2.5 rounded border text-xs flex items-center gap-1.5 press-scale ${
-                      playing
-                        ? "bg-[#172133] border-sky-500/40 text-white"
-                        : "bg-[#12151D] border-[#232734] text-[#7D8599]"
-                    }`}
-                  >
-                    <span>{m.displayName}</span>
-                    <span className="font-fc text-[9px] text-[#D9FF3F]">
-                      {playing ? "PLAY" : "SPEC"}
-                    </span>
-                  </button>
-                );
-              })}
-            </div>
-          )}
+          {/* Human Team & Spectate Controls (BLU | ORG | SPEC for EVERY human) */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6D7588] mr-1">
+              {squad ? "Party Teams:" : "Your Slot:"}
+            </span>
+            {humans.map((h) => {
+              const canEdit = !squad || isLeader || h.userId === profile?.userId;
+              const isSquadLeader = squad?.hostUserId === h.userId;
+              return (
+                <div
+                  key={h.userId}
+                  className="h-8 pl-2.5 pr-1 rounded bg-[#12151D] border border-[#232734] flex items-center gap-2"
+                >
+                  <span className="text-xs font-medium text-white flex items-center gap-1">
+                    <span>{h.displayName}</span>
+                    {isSquadLeader && <Crown className="w-3 h-3 text-[#D9FF3F]" />}
+                  </span>
+                  <div className="inline-flex rounded bg-[#0B0C10] p-0.5 gap-0.5">
+                    {(
+                      [
+                        ["blue", "BLU", "bg-sky-500 text-[#090A0D]"],
+                        ["orange", "ORG", "bg-orange-500 text-[#090A0D]"],
+                        ["spectator", "SPEC", "bg-[#2C3244] text-white"],
+                      ] as Array<[TeamSlot, string, string]>
+                    ).map(([slot, label, activeCls]) => (
+                      <button
+                        key={slot}
+                        type="button"
+                        disabled={!canEdit}
+                        onClick={() => setHumanTeam(h.userId, slot)}
+                        className={`h-6 px-2 rounded text-[10px] font-fc tracking-wide transition-colors disabled:opacity-40 ${
+                          h.team === slot ? activeCls : "text-[#6D7588] hover:text-white"
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
 
-          {/* Compact 2-column Lineup */}
+          {/* Compact 2-column Lineup: BOTH Blue and Orange support Humans + Private Bots */}
           <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {/* BLUE SIDE */}
             <div className="space-y-1">
               <div className="text-[10px] font-bold uppercase tracking-[0.16em] text-sky-400">
                 Blue ({lineup.blueHumans.length + lineup.blueBots.length})
@@ -833,21 +797,37 @@ export function MatchArenaView() {
                 {lineup.blueHumans.map((h) => {
                   const isMe = h.userId === (profile?.userId || "local");
                   const isSquadLeader = squad?.hostUserId === h.userId;
+                  const canMove = !squad || isLeader || isMe;
                   return (
                     <div
                       key={`bh-${h.userId}`}
-                      className="h-10 px-3 rounded bg-[#12151D] border border-[#222736] border-l-2 border-l-sky-400 flex items-center justify-between gap-2"
+                      className="h-10 px-3 rounded bg-[#12151D] border border-[#222736] border-l-2 border-l-sky-400 flex items-center justify-between gap-1.5"
                     >
                       <div className="flex items-center gap-1.5 min-w-0">
                         <span className="text-xs font-semibold text-white truncate">{h.displayName}</span>
                         {isSquadLeader && <Crown className="w-3 h-3 text-[#D9FF3F] shrink-0" />}
                       </div>
-                      <span
-                        className="text-[9px] font-semibold uppercase tracking-wider truncate max-w-[110px]"
-                        style={{ color: isMe && carLoadout.titleText ? carLoadout.titleColor : "#38BDF8" }}
-                      >
-                        {isMe && carLoadout.titleText ? carLoadout.titleText : "Player"}
-                      </span>
+                      <div className="flex items-center gap-1 shrink-0">
+                        {isMe && carLoadout.titleText && (
+                          <span
+                            className="text-[9px] font-semibold uppercase tracking-wider truncate max-w-[70px] hidden xl:inline"
+                            style={{ color: carLoadout.titleColor }}
+                          >
+                            {carLoadout.titleText}
+                          </span>
+                        )}
+                        {canMove && (
+                          <button
+                            type="button"
+                            onClick={() => setHumanTeam(h.userId, "spectator")}
+                            className="h-6 px-1.5 rounded bg-[#1B1F2B] hover:bg-[#2A3042] text-[9px] font-semibold text-[#9AA3B5] hover:text-white flex items-center gap-1"
+                            title="Move player to Spectate"
+                          >
+                            <Eye className="w-2.5 h-2.5" />
+                            <span>SPEC</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
                   );
                 })}
@@ -875,22 +855,52 @@ export function MatchArenaView() {
               </div>
             </div>
 
+            {/* ORANGE SIDE (Supports Human PvP Players + Private Bots!) */}
             <div className="space-y-1">
               <div className="flex items-center justify-between">
                 <span className="text-[10px] font-bold uppercase tracking-[0.16em] text-orange-400">
-                  Orange Bots ({lineup.orangeBots.length})
+                  Orange ({lineup.orangeHumans.length + lineup.orangeBots.length})
                 </span>
-                <button
-                  type="button"
-                  onClick={() => setTargetSlot("all_orange")}
-                  className={`text-[10px] font-semibold uppercase tracking-wider ${
-                    targetSlot === "all_orange" ? "text-[#D9FF3F]" : "text-[#6D7588] hover:text-white"
-                  }`}
-                >
-                  {targetSlot === "all_orange" ? "Target: All Orange" : "Target All"}
-                </button>
+                {lineup.orangeBots.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setTargetSlot("all_orange")}
+                    className={`text-[10px] font-semibold uppercase tracking-wider ${
+                      targetSlot === "all_orange" ? "text-[#D9FF3F]" : "text-[#6D7588] hover:text-white"
+                    }`}
+                  >
+                    {targetSlot === "all_orange" ? "Target: All Orange Bots" : "Target All Bots"}
+                  </button>
+                )}
               </div>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+                {lineup.orangeHumans.map((h) => {
+                  const isMe = h.userId === (profile?.userId || "local");
+                  const isSquadLeader = squad?.hostUserId === h.userId;
+                  const canMove = !squad || isLeader || isMe;
+                  return (
+                    <div
+                      key={`oh-${h.userId}`}
+                      className="h-10 px-3 rounded bg-[#12151D] border border-[#222736] border-l-2 border-l-orange-500 flex items-center justify-between gap-1.5"
+                    >
+                      <div className="flex items-center gap-1.5 min-w-0">
+                        <span className="text-xs font-semibold text-white truncate">{h.displayName}</span>
+                        {isSquadLeader && <Crown className="w-3 h-3 text-[#D9FF3F] shrink-0" />}
+                      </div>
+                      {canMove && (
+                        <button
+                          type="button"
+                          onClick={() => setHumanTeam(h.userId, "spectator")}
+                          className="h-6 px-1.5 rounded bg-[#1B1F2B] hover:bg-[#2A3042] text-[9px] font-semibold text-[#9AA3B5] hover:text-white flex items-center gap-1 shrink-0"
+                          title="Move player to Spectate"
+                        >
+                          <Eye className="w-2.5 h-2.5" />
+                          <span>SPEC</span>
+                        </button>
+                      )}
+                    </div>
+                  );
+                })}
                 {lineup.orangeBots.map((botName, idx) => {
                   const selected =
                     typeof targetSlot === "object" &&
@@ -901,7 +911,7 @@ export function MatchArenaView() {
                       key={`ob-${idx}`}
                       type="button"
                       onClick={() => setTargetSlot({ side: "orange", index: idx })}
-                      className={`h-10 px-3 rounded bg-[#12151D] border border-l-2 border-l-orange-500 flex items-center justify-between text-left press-scale ${
+                      className={`h-10 px-3 rounded bg-[#12151D] border border-l-2 border-l-orange-500/70 flex items-center justify-between text-left press-scale ${
                         selected ? "border-[#D9FF3F]" : "border-[#222736] hover:bg-[#171B25]"
                       }`}
                     >
@@ -915,35 +925,56 @@ export function MatchArenaView() {
               </div>
             </div>
           </div>
+
+          {/* Spectators Row (visible whenever 1+ humans are spectating) */}
+          {lineup.spectators.length > 0 && (
+            <div className="flex items-center gap-2 flex-wrap pt-1 border-t border-[#1A1E29]">
+              <span className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#6D7588] flex items-center gap-1">
+                <Eye className="w-3 h-3" />
+                <span>Spectating ({lineup.spectators.length}):</span>
+              </span>
+              {lineup.spectators.map((sp) => {
+                const canMove = !squad || isLeader || sp.userId === profile?.userId;
+                return (
+                  <div
+                    key={`sp-${sp.userId}`}
+                    className="h-7 pl-2.5 pr-1 rounded bg-[#12151D] border border-[#232734] text-xs text-[#9AA3B5] flex items-center gap-1.5"
+                  >
+                    <span>{sp.displayName}</span>
+                    {canMove && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => setHumanTeam(sp.userId, "blue")}
+                          className="h-5 px-1.5 rounded bg-sky-500/20 hover:bg-sky-500 text-sky-300 hover:text-[#090A0D] text-[9px] font-fc"
+                        >
+                          +BLU
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setHumanTeam(sp.userId, "orange")}
+                          className="h-5 px-1.5 rounded bg-orange-500/20 hover:bg-orange-500 text-orange-300 hover:text-[#090A0D] text-[9px] font-fc"
+                        >
+                          +ORG
+                        </button>
+                      </>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
         </div>
 
-        {/* BOTTOM MAIN AREA: FULL 59-BOT ROSTER CARDS (All / Cloud / Local + Author + Real Description) */}
+        {/* BOTTOM MAIN AREA: PRIVATE BOTS ONLY (Zero Cloud Bots!) */}
         <div className="flex-1 min-h-0 flex flex-col overflow-hidden px-6 py-4">
           <div className="flex flex-wrap items-center justify-between gap-2.5 mb-3 shrink-0">
-            <div className="flex items-center gap-2 flex-wrap">
-              {/* Source Tabs */}
-              <div className="inline-flex p-0.5 rounded bg-[#12151D] border border-[#222736]">
-                {(
-                  [
-                    ["p2p", `Private (${localCards.length})`],
-                    ["rockethost", `Public Cloud (${cloudCards.length})`],
-                    ["all", `All (${totalBotCount})`],
-                  ] as Array<[SourceFilter, string]>
-                ).map(([id, label]) => (
-                  <button
-                    key={id}
-                    type="button"
-                    onClick={() => setSourceFilter(id)}
-                    className={`h-7 px-2.5 rounded text-[11px] font-semibold transition-colors ${
-                      sourceFilter === id ? "bg-white text-[#090A0D]" : "text-[#8B94A7] hover:text-white"
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <div className="flex items-center gap-1.5 text-xs font-fc text-white">
+                <Lock className="w-3.5 h-3.5 text-emerald-400" />
+                <span>PRIVATE BOTS ({privateBotCards.length})</span>
               </div>
 
-              {/* Rank Filter */}
               <div className="inline-flex items-center gap-1">
                 {(["all", "ssl", "gc", "champ", "diamond"] as RankFilter[]).map((rf) => (
                   <button
@@ -969,7 +1000,7 @@ export function MatchArenaView() {
                   type="text"
                   value={botQuery}
                   onChange={(e) => setBotQuery(e.target.value)}
-                  placeholder="Search Chronos, Nexto, Vortex..."
+                  placeholder="Search Chronos, Nexto, Ripple..."
                   className="h-8 w-44 sm:w-52 pl-8 pr-2.5 rounded bg-[#12151D] border border-[#242937] text-xs text-white placeholder:text-[#586073] focus:outline-none focus:border-[#D9FF3F]"
                 />
               </div>
@@ -981,24 +1012,21 @@ export function MatchArenaView() {
                 title="Check for latest RLBot & Botpack updates"
               >
                 <Download className="w-3.5 h-3.5 text-[#8B94A7]" />
-                <span className="hidden xl:inline">Check Updates</span>
+                <span className="hidden xl:inline">Packages</span>
               </button>
 
               <button
                 type="button"
-                onClick={() => {
-                  refreshStatus();
-                  refreshCloudServers();
-                }}
+                onClick={() => refreshStatus()}
                 className="h-8 w-8 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#242937] flex items-center justify-center text-[#9AA3B5] hover:text-white press-scale"
-                title="Refresh bots"
+                title="Refresh local private bots"
               >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingCloud ? "animate-spin" : ""}`} />
+                <RefreshCw className="w-3.5 h-3.5" />
               </button>
             </div>
           </div>
 
-          {/* Scrollable Bot Card Grid */}
+          {/* Scrollable Private Bot Card Grid */}
           <div className="flex-1 min-h-0 overflow-y-auto pr-1">
             {!daemonConnected ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-8 rounded bg-[#0E1015] border border-[#1E222E]">
@@ -1008,10 +1036,7 @@ export function MatchArenaView() {
                 </p>
                 <button
                   type="button"
-                  onClick={() => {
-                    refreshStatus();
-                    refreshCloudServers();
-                  }}
+                  onClick={() => refreshStatus()}
                   className="mt-4 h-9 px-4 rounded bg-[#D9FF3F] text-[#090A0D] font-fc text-xs tracking-wide press-scale"
                 >
                   RETRY CONNECTION
@@ -1019,19 +1044,22 @@ export function MatchArenaView() {
               </div>
             ) : filteredBots.length === 0 ? (
               <div className="h-full flex flex-col items-center justify-center text-center p-8 rounded bg-[#0E1015] border border-[#1E222E]">
-                <div className="font-fc text-base text-white">NO BOTS MATCH THIS FILTER</div>
+                <div className="font-fc text-base text-white">
+                  {privateBotCards.length === 0 ? "PRIVATE BOTPACK NOT INSTALLED" : "NO PRIVATE BOTS MATCH THIS FILTER"}
+                </div>
                 <div className="mt-3 flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSourceFilter("all");
-                      setRankFilter("all");
-                      setBotQuery("");
-                    }}
-                    className="h-8 px-3.5 rounded bg-[#151821] border border-[#252A38] text-xs font-semibold text-white"
-                  >
-                    Reset Filters
-                  </button>
+                  {privateBotCards.length > 0 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setRankFilter("all");
+                        setBotQuery("");
+                      }}
+                      className="h-8 px-3.5 rounded bg-[#151821] border border-[#252A38] text-xs font-semibold text-white"
+                    >
+                      Reset Filters
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => setSetupModalOpen(true)}
@@ -1045,11 +1073,10 @@ export function MatchArenaView() {
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2.5 pb-2">
                 {filteredBots.map((bot) => {
                   const inLineup =
-                    bot.source === selectedTransport &&
-                    (lineup.orangeBots.includes(bot.name) || lineup.blueBots.includes(bot.name));
+                    lineup.orangeBots.includes(bot.name) || lineup.blueBots.includes(bot.name);
                   const actionLabel =
                     targetSlot === "all_orange"
-                      ? `PLAY ${selectedMode.toUpperCase()} VS ${bot.displayName.toUpperCase()}`
+                      ? `USE ${bot.displayName.toUpperCase()} ON ORANGE`
                       : `SET ${targetSlot.side.toUpperCase()} #${targetSlot.index + 1}`;
 
                   return (
@@ -1090,22 +1117,15 @@ export function MatchArenaView() {
                           {bot.description}
                         </p>
 
-                        <div className="flex items-center gap-1.5 text-[10px] text-[#7D8599]">
-                          {bot.source === "rockethost" ? (
-                            <>
-                              <Cloud className="w-3 h-3 text-amber-400" />
-                              <span className="text-amber-300/90">Public Cloud · Open</span>
-                            </>
-                          ) : (
-                            <>
-                              <Lock className="w-3 h-3 text-emerald-400" />
-                              <span className="text-emerald-300/90">Private Host · Locked</span>
-                            </>
-                          )}
+                        <div className="flex items-center gap-1.5 text-[10px] text-emerald-300/90">
+                          <Lock className="w-3 h-3 text-emerald-400" />
+                          <span>Private Bot · Local Host</span>
                           {bot.mechanics.length > 0 && (
                             <>
                               <span className="text-[#2B3040]">•</span>
-                              <span className="truncate">{bot.mechanics.slice(0, 2).join(", ")}</span>
+                              <span className="truncate text-[#7D8599]">
+                                {bot.mechanics.slice(0, 2).join(", ")}
+                              </span>
                             </>
                           )}
                         </div>
@@ -1113,7 +1133,7 @@ export function MatchArenaView() {
 
                       <button
                         type="button"
-                        onClick={() => assignBot(bot)}
+                        onClick={() => assignPrivateBot(bot.name)}
                         className={`w-full h-8 px-2.5 rounded text-[11px] font-fc tracking-wide truncate transition-colors press-scale ${
                           inLineup
                             ? "bg-[#D9FF3F] text-[#090A0D]"

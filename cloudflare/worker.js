@@ -318,6 +318,36 @@ export class KickoffHubDO extends DurableObject {
   serializeSquad(room) {
     const tally = tallyVotes(room.members, room.hostUserId, room.tieBreakMode);
     const leader = room.members.find((m) => m.userId === room.hostUserId) || room.members[0];
+    let matchLoad = null;
+    if (room.status === "launching" || room.status === "in_match") {
+      const states = room.memberLoadState || {};
+      const perMember = room.members.map((m) => {
+        const entry = states[m.userId] || { progress: 0, loaded: false, stage: "waiting" };
+        const progress = Math.max(0, Math.min(100, Math.round(Number(entry.progress) || 0)));
+        const loaded = Boolean(entry.loaded) || progress >= 100;
+        return {
+          userId: m.userId,
+          displayName: m.displayName,
+          progress: loaded ? 100 : progress,
+          loaded,
+          stage: String(entry.stage || (loaded ? "in_match" : "loading")),
+        };
+      });
+      const totalCount = perMember.length;
+      const loadedCount = perMember.filter((p) => p.loaded).length;
+      const allLoaded = totalCount > 0 && loadedCount === totalCount;
+      const avg =
+        totalCount > 0
+          ? Math.round(perMember.reduce((acc, p) => acc + p.progress, 0) / totalCount)
+          : 0;
+      matchLoad = {
+        overallPercent: allLoaded ? 100 : Math.min(99, Math.max(0, avg)),
+        loadedCount,
+        totalCount,
+        allLoaded,
+        perMember,
+      };
+    }
     return {
       squadId: room.squadId,
       inviteCode: room.inviteCode,
@@ -332,6 +362,7 @@ export class KickoffHubDO extends DurableObject {
       lockedResult: room.lockedResult ?? null,
       matchConfig: room.matchConfig ?? null,
       activeMatch: room.activeMatch ?? null,
+      matchLoad,
     };
   }
 
@@ -769,19 +800,37 @@ export class KickoffHubDO extends DurableObject {
           ids[i] = ids[j];
           ids[j] = tmp;
         }
-        const playingSet = new Set(ids.slice(0, Math.min(slots, ids.length)));
         const playingNames = [];
         const spectatingNames = [];
-        for (const m of room.members) {
-          if (playingSet.has(m.userId)) {
-            m.team = "blue";
-            playingNames.push(m.displayName);
-          } else {
-            m.team = "spectator";
-            spectatingNames.push(m.displayName);
+        if (msg.pvp && ids.length >= 2) {
+          const blueId = ids[0];
+          const orangeId = ids[1];
+          for (const m of room.members) {
+            if (m.userId === blueId) {
+              m.team = "blue";
+              playingNames.push(`${m.displayName} (Blue)`);
+            } else if (m.userId === orangeId) {
+              m.team = "orange";
+              playingNames.push(`${m.displayName} (Orange)`);
+            } else {
+              m.team = "spectator";
+              spectatingNames.push(m.displayName);
+            }
           }
+          room.matchConfig = { ...(room.matchConfig || {}), mode: "1v1" };
+        } else {
+          const playingSet = new Set(ids.slice(0, Math.min(slots, ids.length)));
+          for (const m of room.members) {
+            if (playingSet.has(m.userId)) {
+              m.team = "blue";
+              playingNames.push(m.displayName);
+            } else {
+              m.team = "spectator";
+              spectatingNames.push(m.displayName);
+            }
+          }
+          room.matchConfig = { ...(room.matchConfig || {}), mode };
         }
-        room.matchConfig = { ...(room.matchConfig || {}), mode };
         this.saveSquad(room);
         const onlineMap = this.getOnlineSocketMap();
         for (const m of room.members) {
@@ -881,11 +930,60 @@ export class KickoffHubDO extends DurableObject {
         break;
       }
 
+      case "BEGIN_MATCH_LAUNCH": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room || room.hostUserId !== me.userId) return;
+        room.status = "launching";
+        room.activeMatch = null;
+        room.memberLoadState = {};
+        for (const m of room.members) {
+          room.memberLoadState[m.userId] =
+            m.userId === me.userId
+              ? { progress: 10, loaded: false, stage: "starting_host" }
+              : { progress: 5, loaded: false, stage: "waiting_for_host" };
+        }
+        this.saveSquad(room);
+        this.broadcastSquad(room);
+        break;
+      }
+
+      case "PLAYER_LOAD_STATUS": {
+        const room = this.findSquadByUser(me.userId);
+        if (!room) return;
+        if (room.status !== "launching" && room.status !== "in_match") return;
+        if (!room.memberLoadState || typeof room.memberLoadState !== "object") {
+          room.memberLoadState = {};
+        }
+        const rawProg = Math.max(0, Math.min(100, Math.round(Number(msg.progress) || 0)));
+        const loaded = Boolean(msg.loaded) || rawProg >= 100;
+        room.memberLoadState[me.userId] = {
+          progress: loaded ? 100 : rawProg,
+          loaded,
+          stage: typeof msg.stage === "string" ? msg.stage.slice(0, 48) : loaded ? "in_match" : "loading",
+        };
+        this.saveSquad(room);
+        this.broadcastSquad(room);
+        break;
+      }
+
       case "PUBLISH_HOST_MATCH": {
         const room = this.findSquadByUser(me.userId);
         if (!room || room.hostUserId !== me.userId) return;
         room.activeMatch = msg.match;
         room.status = "in_match";
+        if (!room.memberLoadState || typeof room.memberLoadState !== "object") {
+          room.memberLoadState = {};
+        }
+        room.memberLoadState[me.userId] = { progress: 100, loaded: true, stage: "in_match" };
+        for (const m of room.members) {
+          if (m.userId !== me.userId && !room.memberLoadState[m.userId]?.loaded) {
+            room.memberLoadState[m.userId] = {
+              progress: Math.max(15, Number(room.memberLoadState[m.userId]?.progress) || 15),
+              loaded: false,
+              stage: "joining_host",
+            };
+          }
+        }
         this.saveSquad(room);
         const onlineMap = this.getOnlineSocketMap();
         for (const m of room.members) {
@@ -904,6 +1002,7 @@ export class KickoffHubDO extends DurableObject {
         const room = this.findSquadByUser(me.userId);
         if (!room || room.hostUserId !== me.userId) return;
         room.activeMatch = null;
+        room.memberLoadState = null;
         room.status = "lobby";
         for (const m of room.members) m.ready = false;
         this.saveSquad(room);

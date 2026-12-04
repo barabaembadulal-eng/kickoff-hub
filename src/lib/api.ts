@@ -5,6 +5,7 @@ import type {
   HardwareAdvice,
   ProcessSafetyReport,
   ProvisioningSnapshot,
+  RLLobbyListing,
   RocketHostBot,
   RocketHostServer,
 } from "../types/hub";
@@ -76,6 +77,7 @@ export const desktopApi = {
     apiFetch<{ bots: RocketHostBot[] }>(
       `/api/rockethost/bots?server=${encodeURIComponent(server)}`
     ),
+  getRlLobbies: () => apiFetch<{ ok: true; lobbies: RLLobbyListing[] }>("/api/rllobby/lobbies"),
   launchMatch: (payload: Record<string, unknown>) =>
     apiFetch<Record<string, any>>("/api/match/launch", {
       method: "POST",

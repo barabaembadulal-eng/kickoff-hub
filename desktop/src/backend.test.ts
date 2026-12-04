@@ -374,6 +374,25 @@ test("Custom asymmetric matchups (1v4, 3v2, 2v4) compute exact human, bot, and s
   assert.equal(twoVFour.blueHumans.length, 2);
   assert.equal(twoVFour.spectators.length, 1);
   assert.equal(twoVFour.orangeBots.length, 4);
+
+  // 1v1 Private Human vs Human with 3rd friend moved to Spectate -> 0 bots spawned!
+  const pvp1v1 = computeMatchLineup({
+    mode: "1v1",
+    difficulty: "hard",
+    hardSubTier: "ssl",
+    transport: "p2p",
+    humans: [
+      { userId: "u1", displayName: "Leader", avatarColor: "#38BDF8", team: "blue" },
+      { userId: "u2", displayName: "Mate2", avatarColor: "#A855F7", team: "orange" },
+      { userId: "u3", displayName: "Mate3", avatarColor: "#22C55E", team: "spectator" },
+    ],
+    fillTeammateBots: true,
+  });
+  assert.equal(pvp1v1.blueHumans.length, 1);
+  assert.equal(pvp1v1.orangeHumans.length, 1);
+  assert.equal(pvp1v1.spectators.length, 1);
+  assert.equal(pvp1v1.blueBots.length, 0);
+  assert.equal(pvp1v1.orangeBots.length, 0);
 });
 
 test("Private HostUdpTunnel strictly blocks uninvited strangers and empty allowlists", async () => {

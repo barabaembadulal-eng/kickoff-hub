@@ -5,6 +5,7 @@ import type { HubTab } from "../types/hub";
 
 const NAV_TABS: Array<{ id: HubTab; label: string }> = [
   { id: "match", label: "PLAY" },
+  { id: "public", label: "PUBLIC" },
   { id: "garage", label: "GARAGE" },
 ];
 
@@ -13,7 +14,6 @@ export function TopBroadcastBar() {
     activeTab,
     setActiveTab,
     safety,
-    selectedTransport,
     provisioning,
     latestVersions,
     squad,
@@ -83,21 +83,21 @@ export function TopBroadcastBar() {
             <ShieldAlert className="w-3.5 h-3.5" />
             <span>Close EAC RL</span>
           </button>
-        ) : selectedTransport === "p2p" ? (
+        ) : activeTab === "public" ? (
+          <div
+            className="hidden md:flex items-center gap-2 px-2.5 h-8 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] font-medium text-amber-300"
+            title="Public BakkesMod / RLLobby server browser & RocketHost cloud bots (open servers)"
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+            <span>Public Browser</span>
+          </div>
+        ) : (
           <div
             className="hidden md:flex items-center gap-2 px-2.5 h-8 text-[11px] font-medium text-[#8B94A7]"
             title="100% Private Local/Encrypted Host — Hidden from BakkesMod & RLLobby. Zero strangers can join."
           >
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
             <span>No-EAC · Private</span>
-          </div>
-        ) : (
-          <div
-            className="hidden md:flex items-center gap-2 px-2.5 h-8 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] font-medium text-amber-300"
-            title="RocketHost Cloud auto-lists matches on BakkesMod's public RLLobby browser — switch to Private Host to block strangers."
-          >
-            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
-            <span>Public Cloud (Open)</span>
           </div>
         )}
 

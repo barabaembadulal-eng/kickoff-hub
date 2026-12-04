@@ -9,6 +9,7 @@ import { SettingsModal } from "./components/SettingsModal";
 import { EacBlockModal } from "./components/EacBlockModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { MatchArenaView } from "./views/MatchArenaView";
+import { PublicServersView } from "./views/PublicServersView";
 import { GarageView } from "./views/GarageView";
 import { useHubStore } from "./store/hubStore";
 import { useGamepadAndShortcuts } from "./hooks/useGamepad";
@@ -50,6 +51,10 @@ export function App() {
             {activeTab === "match" ? (
               <ErrorBoundary fallbackTitle="MATCH ARENA RECOVERED">
                 <MatchArenaView />
+              </ErrorBoundary>
+            ) : activeTab === "public" ? (
+              <ErrorBoundary fallbackTitle="PUBLIC SERVERS RECOVERED">
+                <PublicServersView />
               </ErrorBoundary>
             ) : (
               <ErrorBoundary fallbackTitle="GARAGE STUDIO RECOVERED">

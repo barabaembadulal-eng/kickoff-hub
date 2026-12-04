@@ -1,9 +1,27 @@
 import dgram from "node:dgram";
 import crypto from "node:crypto";
+import os from "node:os";
 
 const PACKET_MAGIC_DATA = 0x4b; // 'K'
 const PACKET_MAGIC_PUNCH = 0x50; // 'P'
 const PACKET_MAGIC_PONG = 0x51; // 'Q'
+
+function getLocalLanIpv4(): string | null {
+  try {
+    const nets = os.networkInterfaces();
+    for (const ifaceList of Object.values(nets)) {
+      if (!ifaceList) continue;
+      for (const info of ifaceList) {
+        if (info.family === "IPv4" && !info.internal && !info.address.startsWith("169.254.")) {
+          return info.address;
+        }
+      }
+    }
+  } catch {
+    // ignore
+  }
+  return null;
+}
 
 export interface TunnelPeerMetrics {
   peerId: string;
@@ -170,7 +188,9 @@ export class HostUdpTunnel {
     this.externalSock = dgram.createSocket("udp4");
   }
 
-  async start(bindPort = 0): Promise<{ localPort: number; publicEndpoint: string | null }> {
+  async start(
+    bindPort = 0
+  ): Promise<{ localPort: number; publicEndpoint: string | null; localLanEndpoint: string | null }> {
     await new Promise<void>((resolve, reject) => {
       this.externalSock.once("error", reject);
       this.externalSock.bind(bindPort, "0.0.0.0", () => {
@@ -188,6 +208,8 @@ export class HostUdpTunnel {
     this.externalPort = this.externalSock.address().port;
     const stun = await discoverStunPublicEndpoint(this.externalSock).catch(() => null);
     this.publicEndpoint = stun ? `${stun.ip}:${stun.port}` : null;
+    const lanIp = getLocalLanIpv4();
+    const localLanEndpoint = lanIp ? `${lanIp}:${this.externalPort}` : null;
 
     this.externalSock.on("message", (msg, rinfo) => {
       const decoded = decryptTunnelFrame(this.sessionKey, msg);
@@ -196,7 +218,7 @@ export class HostUdpTunnel {
       this.handleInboundFrame(decoded.peerId, decoded.magic, decoded.payload, rinfo.address, rinfo.port);
     });
 
-    return { localPort: this.externalPort, publicEndpoint: this.publicEndpoint };
+    return { localPort: this.externalPort, publicEndpoint: this.publicEndpoint, localLanEndpoint };
   }
 
   /**
@@ -218,14 +240,14 @@ export class HostUdpTunnel {
       return false;
     }
     const frame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_PUNCH, peerId, Buffer.from("PUNCH"));
-    for (let i = 0; i < 4; i++) {
+    for (let i = 0; i < 10; i++) {
       setTimeout(() => {
         try {
           this.externalSock.send(frame, remotePort, remoteIp);
         } catch {
           // ignore
         }
-      }, i * 120);
+      }, i * 150);
     }
     return true;
   }
@@ -340,6 +362,10 @@ export class ClientUdpTunnel {
   private readonly onRelayOut?: (frameB64: string) => void;
   private hostIp: string | null;
   private hostPort: number | null;
+  private hostLanIp: string | null;
+  private hostLanPort: number | null;
+  private activeHostIp: string | null = null;
+  private activeHostPort: number | null = null;
   private rlClientPort: number | null = null;
   private mode: "direct_p2p" | "relayed" = "relayed";
   private rttMs: number | null = null;
@@ -350,12 +376,16 @@ export class ClientUdpTunnel {
     sessionKey: Buffer;
     hostIp?: string | null;
     hostPort?: number | null;
+    hostLanIp?: string | null;
+    hostLanPort?: number | null;
     onRelayOut?: (frameB64: string) => void;
   }) {
     this.peerId = options.peerId;
     this.sessionKey = options.sessionKey;
     this.hostIp = options.hostIp ?? null;
     this.hostPort = options.hostPort ?? null;
+    this.hostLanIp = options.hostLanIp ?? null;
+    this.hostLanPort = options.hostLanPort ?? null;
     this.onRelayOut = options.onRelayOut;
     this.localProxySock = dgram.createSocket("udp4");
     this.externalSock = dgram.createSocket("udp4");
@@ -394,19 +424,23 @@ export class ClientUdpTunnel {
     this.localProxySock.on("message", (rlPayload, rinfo) => {
       this.rlClientPort = rinfo.port;
       const frame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_DATA, this.peerId, rlPayload);
-      if (this.mode === "direct_p2p" && this.hostIp && this.hostPort) {
-        this.externalSock.send(frame, this.hostPort, this.hostIp);
+      const targetIp = this.activeHostIp || this.hostIp;
+      const targetPort = this.activeHostPort || this.hostPort;
+      if (this.mode === "direct_p2p" && targetIp && targetPort) {
+        this.externalSock.send(frame, targetPort, targetIp);
       } else if (this.onRelayOut) {
         this.onRelayOut(frame.toString("base64"));
       }
     });
 
     // Direct UDP replies from Host -> local RocketLeague.exe
-    this.externalSock.on("message", (msg) => {
+    this.externalSock.on("message", (msg, rinfo) => {
       const decoded = decryptTunnelFrame(this.sessionKey, msg);
       if (!decoded) return;
       if (decoded.magic === PACKET_MAGIC_PONG) {
         this.mode = "direct_p2p";
+        this.activeHostIp = rinfo.address;
+        this.activeHostPort = rinfo.port;
         const sentTs = Number(decoded.payload.toString("utf8"));
         if (Number.isFinite(sentTs) && sentTs > 0) {
           this.rttMs = Math.max(1, Date.now() - sentTs);
@@ -415,11 +449,13 @@ export class ClientUdpTunnel {
       }
       if (decoded.magic === PACKET_MAGIC_DATA && this.rlClientPort !== null) {
         this.mode = "direct_p2p";
+        this.activeHostIp = rinfo.address;
+        this.activeHostPort = rinfo.port;
         this.localProxySock.send(decoded.payload, this.rlClientPort, "127.0.0.1");
       }
     });
 
-    if (this.hostIp && this.hostPort) {
+    if ((this.hostIp && this.hostPort) || (this.hostLanIp && this.hostLanPort)) {
       this.sendPunch();
     }
 
@@ -427,19 +463,26 @@ export class ClientUdpTunnel {
   }
 
   sendPunch() {
-    if (!this.hostIp || !this.hostPort) return;
+    const targets: Array<{ ip: string; port: number }> = [];
+    if (this.hostIp && this.hostPort) targets.push({ ip: this.hostIp, port: this.hostPort });
+    if (this.hostLanIp && this.hostLanPort) {
+      if (this.hostLanIp !== this.hostIp || this.hostLanPort !== this.hostPort) {
+        targets.push({ ip: this.hostLanIp, port: this.hostLanPort });
+      }
+    }
+    if (targets.length === 0) return;
     const stamp = Buffer.from(String(Date.now()), "utf8");
     const frame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_PUNCH, this.peerId, stamp);
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 10; i++) {
       setTimeout(() => {
-        try {
-          if (this.hostIp && this.hostPort) {
-            this.externalSock.send(frame, this.hostPort, this.hostIp);
+        for (const t of targets) {
+          try {
+            this.externalSock.send(frame, t.port, t.ip);
+          } catch {
+            // ignore
           }
-        } catch {
-          // ignore
         }
-      }, i * 100);
+      }, i * 150);
     }
   }
 

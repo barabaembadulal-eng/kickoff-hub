@@ -1,4 +1,4 @@
-export type HubTab = "match" | "garage";
+export type HubTab = "match" | "public" | "garage";
 export type TeamCount = 1 | 2 | 3 | 4;
 export type GameMode = `${TeamCount}v${TeamCount}`;
 
@@ -167,6 +167,33 @@ export interface SquadMember {
   vote?: SquadVote;
 }
 
+export interface RLLobbyListing {
+  id: string;
+  name: string;
+  map: string;
+  description: string;
+  playerCount: number;
+  players: string[];
+  hasPassword: boolean;
+  ipAddress: string;
+  port: number;
+  secondsSinceUpdate: number;
+}
+
+export interface SquadMatchLoadState {
+  overallPercent: number;
+  loadedCount: number;
+  totalCount: number;
+  allLoaded: boolean;
+  perMember: Array<{
+    userId: string;
+    displayName: string;
+    progress: number;
+    loaded: boolean;
+    stage: string;
+  }>;
+}
+
 export interface SquadState {
   squadId: string;
   inviteCode: string;
@@ -207,6 +234,7 @@ export interface SquadState {
     transport: TransportMode;
     wasTieBreak: boolean;
   } | null;
+  matchLoad?: SquadMatchLoadState | null;
 }
 
 export interface IncomingInvite {

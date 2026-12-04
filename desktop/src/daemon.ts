@@ -304,6 +304,21 @@ export async function startDesktopDaemon() {
         return;
       }
 
+      if (pathname === "/api/rllobby/lobbies" && req.method === "GET") {
+        const r = await fetch("https://rllobby.martinn.no/rllobby/lobby", {
+          signal: AbortSignal.timeout(6000),
+          headers: { "User-Agent": "KickoffHub/1.0" },
+        });
+        if (!r.ok) {
+          throw new Error(`RLLobby server list unavailable (HTTP ${r.status})`);
+        }
+        const data = (await r.json()) as { lobbies?: Array<Record<string, unknown>> };
+        const lobbies = Array.isArray(data.lobbies) ? data.lobbies : [];
+        lobbies.sort((a, b) => Number(b.playerCount ?? 0) - Number(a.playerCount ?? 0));
+        sendJson(res, 200, { ok: true, lobbies });
+        return;
+      }
+
       if (pathname === "/api/garage/apply" && req.method === "POST") {
         const body = await readJsonBody(req);
         const loadout = body.loadout as FullCarLoadout;
@@ -345,8 +360,22 @@ export async function startDesktopDaemon() {
         // Fresh 12-char cryptographic password so NOBODY outside your squad can ever join!
         const matchPassword = generateMatchPassword();
 
+        // Close any stale tunnels from prior matches so UDP ports never collide
+        if (activeHostTunnel) {
+          activeHostTunnel.close();
+          activeHostTunnel = null;
+        }
+        if (activeClientTunnel) {
+          activeClientTunnel.close();
+          activeClientTunnel = null;
+        }
+
         // 1. Pre-launch Zero-EAC safety gate (blocks if online/EAC Rocket League is already open)
-        broadcastSse("launch-stage", { stage: "verifying_no_eac", message: "Verifying Zero-EAC safety guard..." });
+        broadcastSse("launch-stage", {
+          stage: "verifying_no_eac",
+          percent: 8,
+          message: "Verifying Zero-EAC safety guard...",
+        });
         const safety = await inspectProcessSafety();
         if (!safety.safeToLaunchOffline) {
           throw new Error(
@@ -368,6 +397,7 @@ export async function startDesktopDaemon() {
 
         broadcastSse("launch-stage", {
           stage: "starting_rlbot",
+          percent: 16,
           message: `Starting RLBot v5 Server Core (${launcher} No-EAC launcher)...`,
         });
         await rlbotController.ensureRunning();
@@ -384,6 +414,7 @@ export async function startDesktopDaemon() {
           // Validate & resolve EVERY bot against THIS server's live /status ready list BEFORE launching RL!
           broadcastSse("launch-stage", {
             stage: "requesting_cloud",
+            percent: 24,
             message: `Checking live bots on RocketHost (${targetServer})...`,
           });
           const liveBots = await fetchRocketHostBots(targetServer);
@@ -407,6 +438,7 @@ export async function startDesktopDaemon() {
           // Allocate third-party RocketHost cloud match in parallel while RLBotServer launches Rocket League
           broadcastSse("launch-stage", {
             stage: "waiting_game",
+            percent: 38,
             message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & allocating Public Cloud Server...`,
           });
 
@@ -438,6 +470,7 @@ export async function startDesktopDaemon() {
             onFieldInfo: () => {
               broadcastSse("launch-stage", {
                 stage: "joining_match",
+                percent: 62,
                 message: "Rocket League ready via RLBot — connecting to Public Cloud Match...",
               });
             },
@@ -445,6 +478,7 @@ export async function startDesktopDaemon() {
               allocatedAddress = await rhostPromise;
               broadcastSse("launch-stage", {
                 stage: "joining_match",
+                percent: 74,
                 message: `Sending you into Public Cloud Match (${allocatedAddress})...`,
               });
               return [`start ${allocatedAddress}/?Lan?Password=${matchPassword}`];
@@ -452,6 +486,7 @@ export async function startDesktopDaemon() {
             onSecondFieldInfo: () => {
               broadcastSse("launch-stage", {
                 stage: "joining_match",
+                percent: 92,
                 message: "Arrived in Cloud Match — placing you on your team...",
               });
             },
@@ -466,6 +501,7 @@ export async function startDesktopDaemon() {
 
           broadcastSse("launch-stage", {
             stage: "in_match",
+            percent: 100,
             message: "In Public Cloud Match (RocketHost · Visible in BakkesMod RLLobby)",
           });
           sendJson(res, 200, {
@@ -511,7 +547,7 @@ export async function startDesktopDaemon() {
             existingMatchBehavior: "Restart",
             blueBotConfigPaths: bluePaths,
             orangeBotConfigPaths: orangePaths,
-            includeLocalHumanBlue: true,
+            includeLocalHumanBlue: hostTeam !== "spectator",
             matchLength: mutators.matchLength ?? "FiveMinutes",
             boostAmount: mutators.boostAmount ?? "NormalBoost",
             gameSpeed: mutators.gameSpeed ?? "Default",
@@ -523,16 +559,28 @@ export async function startDesktopDaemon() {
 
           broadcastSse("launch-stage", {
             stage: "waiting_game",
-            message: `Launching Offline ${mode.toUpperCase()} via RLBot (${launcher}, No-EAC)...`,
+            percent: 42,
+            message: `Launching Private ${mode.toUpperCase()} via RLBot (${launcher}, No-EAC)...`,
           });
           await rlbotController.launchViaRlbotAndRunCommands({
             tomlContent: soloToml,
             waitForFieldInfoTimeoutMs: 95_000,
+            onFieldInfo: () => {
+              broadcastSse("launch-stage", {
+                stage: "spawning_bots",
+                percent: 88,
+                message: "Arena loaded — spawning your Private Bots...",
+              });
+            },
           });
+          if (hostTeam === "orange") {
+            await rlbotController.sendConsoleCommands(["ChangeTeam 1"]).catch(() => {});
+          }
           rlbotController.deprioritizeBotProcesses().catch(() => {});
 
           broadcastSse("launch-stage", {
             stage: "in_match",
+            percent: 100,
             message: "100% Private Local Match Active (Hidden from BakkesMod & RLLobby · No-EAC)",
           });
           sendJson(res, 200, {
@@ -552,7 +600,11 @@ export async function startDesktopDaemon() {
         }
 
         // Squad Private P2P Host Mode (Encrypted ChaCha20 UDP + Peer Allowlist + UE3 Match Password!)
-        if (activeHostTunnel) activeHostTunnel.close();
+        broadcastSse("launch-stage", {
+          stage: "opening_tunnel",
+          percent: 24,
+          message: "Opening 256-bit Encrypted Private Squad Tunnel...",
+        });
         const sessionKey = generateSessionKey();
         activeHostTunnel = new HostUdpTunnel({
           sessionKey,
@@ -580,40 +632,56 @@ export async function startDesktopDaemon() {
 
         broadcastSse("launch-stage", {
           stage: "opening_lan",
+          percent: 38,
           message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & opening Private Encrypted LAN...`,
         });
         await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
           waitForFieldInfoTimeoutMs: 95_000,
           waitForSecondFieldInfoMs: 25_000,
+          onFieldInfo: () => {
+            broadcastSse("launch-stage", {
+              stage: "opening_lan",
+              percent: 58,
+              message: "Rocket League ready — opening Private LAN Listen Server...",
+            });
+          },
           getCommands: async () => [buildLanHostCommand(mapUpk, extraMutatorTags, matchPassword)],
           onSecondFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "spawning_bots",
-              message: "Private LAN ready — spawning your chosen RLBot agents...",
+              percent: 78,
+              message:
+                bluePaths.length + orangePaths.length > 0
+                  ? "Private LAN ready — spawning your chosen Private Bots..."
+                  : "Private LAN ready — setting up Human vs Human match...",
             });
           },
         });
         await new Promise((r) => setTimeout(r, 400));
 
-        const matchToml = buildMatchToml({
-          mapUpk,
-          existingMatchBehavior: "ContinueAndSpawn",
-          blueBotConfigPaths: bluePaths,
-          orangeBotConfigPaths: orangePaths,
-          matchLength: mutators.matchLength ?? "FiveMinutes",
-          boostAmount: mutators.boostAmount ?? "NormalBoost",
-          gameSpeed: mutators.gameSpeed ?? "Default",
-          maxScore: mutators.maxScore ?? "Unlimited",
-          skipReplays: Boolean(mutators.skipReplays),
-          launcher: "NoLaunch",
-        });
+        if (bluePaths.length + orangePaths.length > 0) {
+          const matchToml = buildMatchToml({
+            mapUpk,
+            existingMatchBehavior: "ContinueAndSpawn",
+            blueBotConfigPaths: bluePaths,
+            orangeBotConfigPaths: orangePaths,
+            matchLength: mutators.matchLength ?? "FiveMinutes",
+            boostAmount: mutators.boostAmount ?? "NormalBoost",
+            gameSpeed: mutators.gameSpeed ?? "Default",
+            maxScore: mutators.maxScore ?? "Unlimited",
+            skipReplays: Boolean(mutators.skipReplays),
+            launcher: "NoLaunch",
+          });
 
-        broadcastSse("launch-stage", {
-          stage: "spawning_bots",
-          message: `Spawning ${bluePaths.length + orangePaths.length} offline RLBot agents...`,
-        });
-        await rlbotController.startMatchFromToml(matchToml);
+          broadcastSse("launch-stage", {
+            stage: "spawning_bots",
+            percent: 88,
+            message: `Spawning ${bluePaths.length + orangePaths.length} Private RLBot agents...`,
+          });
+          await rlbotController.startMatchFromToml(matchToml);
+        }
+
         const p2pHostCmd =
           hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
         await new Promise((r) => setTimeout(r, 400));
@@ -621,7 +689,8 @@ export async function startDesktopDaemon() {
 
         broadcastSse("launch-stage", {
           stage: "in_match",
-          message: "100% Private Encrypted Squad Match Active (Hidden from BakkesMod & RLLobby)",
+          percent: 100,
+          message: "Host loaded in 100% Private Match — bringing in squadmates...",
         });
         sendJson(res, 200, {
           ok: true,
@@ -634,6 +703,7 @@ export async function startDesktopDaemon() {
           hardSubTier,
           mutators,
           hostPublicUdp: tunnelInfo.publicEndpoint || `127.0.0.1:${tunnelInfo.localPort}`,
+          hostLanUdp: tunnelInfo.localLanEndpoint,
           sessionKeyB64: sessionKey.toString("base64"),
           relayFallback: true,
           blueBots: bluePick.selected.map((b) => b.name),
@@ -650,7 +720,20 @@ export async function startDesktopDaemon() {
         const joinTeam = String(body.team || "blue");
         const matchPassword = String(body.matchPassword || "").replace(/[^a-zA-Z0-9]/g, "");
 
-        broadcastSse("launch-stage", { stage: "verifying_no_eac", message: "Verifying Zero-EAC offline guard..." });
+        if (activeHostTunnel) {
+          activeHostTunnel.close();
+          activeHostTunnel = null;
+        }
+        if (activeClientTunnel) {
+          activeClientTunnel.close();
+          activeClientTunnel = null;
+        }
+
+        broadcastSse("launch-stage", {
+          stage: "verifying_no_eac",
+          percent: 12,
+          message: "Verifying Zero-EAC offline guard...",
+        });
         const safety = await inspectProcessSafety();
         if (!safety.safeToLaunchOffline) {
           throw new Error(
@@ -676,33 +759,61 @@ export async function startDesktopDaemon() {
         if (body.transport === "rockethost" && body.rocketHostAddress) {
           broadcastSse("launch-stage", {
             stage: "waiting_game",
-            message: `Launching Rocket League via RLBot (${launcher}, No-EAC) to join Match...`,
+            percent: 34,
+            message: `Launching Rocket League via RLBot (${launcher}, No-EAC) to join Server...`,
           });
           await rlbotController.launchViaRlbotAndRunCommands({
             tomlContent: bootstrapToml,
             waitForFieldInfoTimeoutMs: 95_000,
             waitForSecondFieldInfoMs: 25_000,
+            onFieldInfo: () => {
+              broadcastSse("launch-stage", {
+                stage: "joining_match",
+                percent: 64,
+                message: `Connecting to ${body.rocketHostAddress}...`,
+              });
+            },
             getCommands: async () => [`open ${body.rocketHostAddress}?Lan?Password=${matchPassword}`],
+            onSecondFieldInfo: () => {
+              broadcastSse("launch-stage", {
+                stage: "joining_match",
+                percent: 90,
+                message: "Arrived in Server — placing you on your team...",
+              });
+            },
           });
           rlbotController.deprioritizeBotProcesses().catch(() => {});
-          const postJoinCmd =
-            joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
-          await new Promise((r) => setTimeout(r, 500));
-          await rlbotController.sendConsoleCommands([postJoinCmd]).catch(() => {});
-          broadcastSse("launch-stage", { stage: "in_match", message: "Joined Party Leader's Match" });
+          if (body.team) {
+            const postJoinCmd =
+              joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
+            await new Promise((r) => setTimeout(r, 500));
+            await rlbotController.sendConsoleCommands([postJoinCmd]).catch(() => {});
+          }
+          broadcastSse("launch-stage", {
+            stage: "in_match",
+            percent: 100,
+            message: `Joined Server (${body.rocketHostAddress})`,
+          });
           sendJson(res, 200, { ok: true, joinedAddress: body.rocketHostAddress });
           return;
         }
 
         // Private P2P Join via local encrypted UDP tunnel + match password
-        if (activeClientTunnel) activeClientTunnel.close();
+        broadcastSse("launch-stage", {
+          stage: "opening_tunnel",
+          percent: 22,
+          message: "Connecting Encrypted Private Squad Tunnel...",
+        });
         const sessionKey = Buffer.from(String(body.sessionKeyB64 || ""), "base64");
         const [hostIp, hostPortStr] = String(body.hostPublicUdp || "").split(":");
+        const [hostLanIp, hostLanPortStr] = String(body.hostLanUdp || "").split(":");
         activeClientTunnel = new ClientUdpTunnel({
           peerId: String(body.peerId || "friend"),
           sessionKey,
           hostIp: hostIp || null,
           hostPort: Number(hostPortStr) || null,
+          hostLanIp: hostLanIp || null,
+          hostLanPort: Number(hostLanPortStr) || null,
           onRelayOut: (frameB64) => {
             broadcastSse("tunnel-relay-out", {
               targetUserId: String(body.hostUserId || ""),
@@ -710,7 +821,8 @@ export async function startDesktopDaemon() {
             });
           },
         });
-        const clientInfo = await activeClientTunnel.start(7777);
+        // Use ephemeral loopback port (0) so client proxy NEVER collides with Rocket League's port 7777!
+        const clientInfo = await activeClientTunnel.start(0);
         if (clientInfo.publicEndpoint && body.hostUserId) {
           broadcastSse("tunnel-client-ready", {
             hostUserId: String(body.hostUserId),
@@ -721,13 +833,28 @@ export async function startDesktopDaemon() {
 
         broadcastSse("launch-stage", {
           stage: "waiting_game",
-          message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & connecting Private Tunnel...`,
+          percent: 40,
+          message: `Launching Rocket League via RLBot (${launcher}, No-EAC)...`,
         });
         await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
           waitForFieldInfoTimeoutMs: 95_000,
           waitForSecondFieldInfoMs: 25_000,
+          onFieldInfo: () => {
+            broadcastSse("launch-stage", {
+              stage: "joining_match",
+              percent: 68,
+              message: "Rocket League ready — joining Party Leader's Private Server...",
+            });
+          },
           getCommands: async () => [joinCmd],
+          onSecondFieldInfo: () => {
+            broadcastSse("launch-stage", {
+              stage: "joining_match",
+              percent: 90,
+              message: "Connected to Party Leader's Server — assigning your team...",
+            });
+          },
         });
         rlbotController.deprioritizeBotProcesses().catch(() => {});
         const p2pJoinCmd =
@@ -735,7 +862,11 @@ export async function startDesktopDaemon() {
         await new Promise((r) => setTimeout(r, 500));
         await rlbotController.sendConsoleCommands([p2pJoinCmd]).catch(() => {});
 
-        broadcastSse("launch-stage", { stage: "in_match", message: "Connected via Encrypted Private Tunnel" });
+        broadcastSse("launch-stage", {
+          stage: "in_match",
+          percent: 100,
+          message: "Connected to Party Leader's Private Match",
+        });
         sendJson(res, 200, { ok: true, tunnel: clientInfo });
         return;
       }
@@ -779,7 +910,7 @@ export async function startDesktopDaemon() {
           activeClientTunnel.close();
           activeClientTunnel = null;
         }
-        broadcastSse("launch-stage", { stage: "idle", message: "Returned to Hub" });
+        broadcastSse("launch-stage", { stage: "idle", percent: 0, message: "Returned to Hub" });
         sendJson(res, 200, { ok: true });
         return;
       }

@@ -26,6 +26,7 @@ import {
   ProcessSafetyReport,
   ProvisioningSnapshot,
   ProvisionProgressEvent,
+  RLLobbyListing,
   RocketHostBot,
   RocketHostServer,
   SquadPrivacy,
@@ -103,13 +104,16 @@ interface HubStore {
   hardware: HardwareAdvice | null;
   rlbotServerRunning: boolean;
 
-  // Bots & RocketHost
+  // Bots, RocketHost & Live RLLobby Servers
   localBots: DiscoveredBot[];
   rocketHostServers: RocketHostServer[];
   selectedRocketHostServer: string;
   setSelectedRocketHostServer: (addr: string) => void;
   rocketHostBots: RocketHostBot[];
   loadingCloud: boolean;
+  rlLobbies: RLLobbyListing[];
+  loadingLobbies: boolean;
+  refreshRlLobbies: () => Promise<void>;
 
   // User, Friends & Signaling
   signalingUrl: string;
@@ -124,6 +128,8 @@ interface HubStore {
   dismissInvite: () => void;
 
   // Match Config & Local Vote Choices (works both Solo and in Squad!)
+  soloTeam: TeamSlot;
+  setSoloTeam: (team: TeamSlot) => void;
   selectedMode: GameMode;
   selectedDifficulty: DifficultyTier;
   selectedHardSubTier: HardSubTier;
@@ -150,6 +156,7 @@ interface HubStore {
   // Launch Lifecycle
   launchStage: string;
   launchMessage: string;
+  launchPercent: number;
   launching: boolean;
   inOfflineMatch: boolean;
   activeMatchInfo: Record<string, any> | null;
@@ -169,13 +176,23 @@ interface HubStore {
   castSquadVote: () => void;
   toggleReady: () => void;
   setMemberTeam: (team: TeamSlot, targetUserId?: string) => void;
-  shuffleSquadLineup: (modeOverride?: GameMode) => void;
+  shuffleSquadLineup: (modeOverride?: GameMode, pvp?: boolean) => void;
   setSquadPlayingPlayers: (playingUserIds: string[]) => void;
   transferLeader: (targetUserId: string) => void;
   kickSquadMember: (targetUserId: string) => void;
   setSquadPrivacy: (privacy: SquadPrivacy) => void;
   lockSquadVote: () => void;
   launchOfflineMatch: () => Promise<void>;
+  launchPublicCloudMatch: (opts: {
+    mode: GameMode;
+    difficulty: DifficultyTier;
+    hardSubTier: HardSubTier;
+    arena: string;
+    blueBots: string[];
+    orangeBots: string[];
+    serverAddress?: string;
+  }) => Promise<void>;
+  joinPublicLobby: (lobby: RLLobbyListing, password?: string) => Promise<void>;
   stopOfflineMatch: () => Promise<void>;
 }
 
@@ -316,6 +333,19 @@ export const useHubStore = create<HubStore>((set, get) => ({
   },
   rocketHostBots: [],
   loadingCloud: false,
+  rlLobbies: [],
+  loadingLobbies: false,
+  refreshRlLobbies: async () => {
+    set({ loadingLobbies: true });
+    try {
+      const res = await desktopApi.getRlLobbies();
+      set({ rlLobbies: res.lobbies || [] });
+    } catch {
+      // Optional when offline
+    } finally {
+      set({ loadingLobbies: false });
+    }
+  },
 
   signalingUrl: (() => {
     const saved = loadLocalPref("signalingUrl", "");
@@ -355,6 +385,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
   incomingInvite: null,
   dismissInvite: () => set({ incomingInvite: null }),
 
+  soloTeam: "blue",
+  setSoloTeam: (soloTeam) => set({ soloTeam }),
   selectedMode: "3v3",
   selectedDifficulty: "medium",
   selectedHardSubTier: "ssl",
@@ -461,6 +493,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   launchStage: "idle",
   launchMessage: "",
+  launchPercent: 0,
   launching: false,
   inOfflineMatch: false,
   activeMatchInfo: null,
@@ -468,6 +501,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
   bootstrap: async () => {
     await get().refreshStatus();
     get().refreshCloudServers();
+    get().refreshRlLobbies();
     get().connectSignaling();
 
     if (!sseSource && typeof EventSource !== "undefined") {
@@ -480,17 +514,42 @@ export const useHubStore = create<HubStore>((set, get) => ({
           }));
         });
         sseSource.addEventListener("launch-stage", (e) => {
-          const data = JSON.parse((e as MessageEvent).data) as { stage: string; message: string };
+          const data = JSON.parse((e as MessageEvent).data) as {
+            stage: string;
+            message: string;
+            percent?: number;
+          };
           const isMatch = data.stage === "in_match";
+          const isIdle = data.stage === "idle";
+          const nextPercent =
+            typeof data.percent === "number"
+              ? Math.max(0, Math.min(100, Math.round(data.percent)))
+              : isMatch
+                ? 100
+                : isIdle
+                  ? 0
+                  : get().launchPercent;
           set({
             launchStage: data.stage,
             launchMessage: data.message,
+            launchPercent: nextPercent,
             inOfflineMatch: isMatch,
-            launching: !["idle", "in_match"].includes(data.stage),
+            launching: !isIdle && !isMatch,
           });
+          // Sync live per-member load percentage across the entire private squad!
+          if (!isIdle && get().squad && signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+            signalingWs.send(
+              JSON.stringify({
+                type: "PLAYER_LOAD_STATUS",
+                progress: nextPercent,
+                loaded: isMatch,
+                stage: data.stage,
+              })
+            );
+          }
           if (isMatch && get().autoLowPowerInMatch) {
             get().setLowPowerMode(true);
-          } else if (data.stage === "idle" && get().autoLowPowerInMatch) {
+          } else if (isIdle && get().autoLowPowerInMatch) {
             get().setLowPowerMode(false);
           }
         });
@@ -723,15 +782,22 @@ export const useHubStore = create<HubStore>((set, get) => ({
             const meId = get().profile?.userId || "";
             const myTeam = match.teamAssignments?.[meId] || "blue";
             const hostId = get().squad?.hostUserId || "";
-            toast.info("Host launched private offline match — auto-joining in No-EAC mode...");
+            set({
+              launching: true,
+              launchStage: "joining_match",
+              launchPercent: 15,
+              launchMessage: "Party Leader's Private Server ready — joining...",
+            });
+            toast.info("Party Leader launched Private Match — auto-joining in No-EAC mode...");
             try {
               const joinRes = await desktopApi.joinMatch({
                 platform: get().selectedPlatform,
                 mapUpk: match.mapUpk || "Stadium_P",
-                transport: match.transport,
+                transport: match.transport || "p2p",
                 rocketHostAddress: match.rocketHostAddress,
                 matchPassword: match.matchPassword || "",
                 hostPublicUdp: match.hostPublicUdp,
+                hostLanUdp: match.hostLanUdp,
                 sessionKeyB64: match.sessionKeyB64,
                 peerId: meId,
                 hostUserId: hostId,
@@ -739,7 +805,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
               });
               // Simultaneous NAT hole-punching: share our STUN endpoint ONLY with the Party Leader
               if (
-                match.transport === "p2p" &&
+                (match.transport || "p2p") === "p2p" &&
                 hostId &&
                 joinRes?.tunnel?.publicEndpoint &&
                 signalingWs?.readyState === WebSocket.OPEN
@@ -755,8 +821,25 @@ export const useHubStore = create<HubStore>((set, get) => ({
                   })
                 );
               }
-              set({ inOfflineMatch: true, activeMatchInfo: match });
+              set({
+                inOfflineMatch: true,
+                launching: false,
+                launchPercent: 100,
+                launchStage: "in_match",
+                activeMatchInfo: match,
+              });
+              if (signalingWs?.readyState === WebSocket.OPEN) {
+                signalingWs.send(
+                  JSON.stringify({
+                    type: "PLAYER_LOAD_STATUS",
+                    progress: 100,
+                    loaded: true,
+                    stage: "in_match",
+                  })
+                );
+              }
             } catch (err) {
+              set({ launching: false, launchPercent: 0, launchStage: "idle", launchMessage: "" });
               toast.error(err instanceof Error ? err.message : "Auto-join failed");
             }
             break;
@@ -865,13 +948,16 @@ export const useHubStore = create<HubStore>((set, get) => ({
     signalingWs?.send(JSON.stringify({ type: "SET_TEAM", team, targetUserId }));
   },
 
-  shuffleSquadLineup: (modeOverride) => {
-    const mode = modeOverride ?? get().selectedMode;
+  shuffleSquadLineup: (modeOverride, pvp = false) => {
+    const mode = pvp ? "1v1" : modeOverride ?? get().selectedMode;
     if (!get().squad) {
-      toast.info("Create or join a squad in Friends to shuffle party players.");
+      toast.info("Create or join a squad in Squad drawer to shuffle party players.");
       return;
     }
-    signalingWs?.send(JSON.stringify({ type: "SHUFFLE_LINEUP", mode }));
+    if (pvp) {
+      set({ selectedMode: "1v1", customBlueBots: [], customOrangeBots: [] });
+    }
+    signalingWs?.send(JSON.stringify({ type: "SHUFFLE_LINEUP", mode, pvp }));
   },
 
   setSquadPlayingPlayers: (playingUserIds) => {
@@ -929,14 +1015,6 @@ export const useHubStore = create<HubStore>((set, get) => ({
       return;
     }
 
-    if (s.selectedTransport === "p2p" && !get().provisioning?.localHostReady) {
-      set({ setupModalOpen: true });
-      toast.info(
-        "Install the Local Botpack & PyTorch in Packages (~3 min once) for 100% Private Hosting that strangers cannot join."
-      );
-      return;
-    }
-
     const humans = s.squad
       ? s.squad.members.map((m) => ({
           userId: m.userId,
@@ -949,24 +1027,44 @@ export const useHubStore = create<HubStore>((set, get) => ({
             userId: s.profile?.userId || "local",
             displayName: s.displayName,
             avatarColor: "#38BDF8",
-            team: "blue" as TeamSlot,
+            team: s.soloTeam,
           },
         ];
 
+    // PLAY tab is ALWAYS 100% Private Local / Encrypted P2P (zero cloud servers!)
     const lineup = computeMatchLineup({
       mode: s.selectedMode,
       difficulty: s.selectedDifficulty,
       hardSubTier: s.selectedHardSubTier,
-      transport: s.selectedTransport,
+      transport: "p2p",
       humans,
       fillTeammateBots: s.fillTeammateBots,
       customBlueBots: s.customBlueBots.length ? s.customBlueBots : undefined,
       customOrangeBots: s.customOrangeBots.length ? s.customOrangeBots : undefined,
-      liveCloudBots: s.rocketHostBots,
       liveLocalBots: s.localBots,
     });
 
-    set({ launching: true, launchStage: "verifying_no_eac", launchMessage: "Verifying Zero-EAC offline guard..." });
+    const totalBotsNeeded = lineup.blueBots.length + lineup.orangeBots.length;
+    if (totalBotsNeeded > 0 && !get().provisioning?.localHostReady) {
+      set({ setupModalOpen: true });
+      toast.info(
+        "Install the Local Botpack & PyTorch in Packages (~3 min once) for 100% Private Bot matches that strangers cannot join."
+      );
+      return;
+    }
+
+    const isMultiPlayerSquad = Boolean(s.squad && s.squad.members.length > 1);
+    set({
+      selectedTransport: "p2p",
+      launching: true,
+      launchStage: "verifying_no_eac",
+      launchPercent: 6,
+      launchMessage: "Verifying Zero-EAC offline guard...",
+    });
+
+    if (isMultiPlayerSquad && signalingWs?.readyState === WebSocket.OPEN) {
+      signalingWs.send(JSON.stringify({ type: "BEGIN_MATCH_LAUNCH" }));
+    }
 
     try {
       const allowedPeerIds = s.squad
@@ -983,7 +1081,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
       const result = await desktopApi.launchMatch({
         platform: s.selectedPlatform,
-        transport: s.selectedTransport,
+        transport: "p2p",
         mapUpk: s.selectedArena,
         mode: s.selectedMode,
         difficulty: s.selectedDifficulty,
@@ -993,19 +1091,24 @@ export const useHubStore = create<HubStore>((set, get) => ({
         orangeBots: lineup.orangeBots,
         blueBotCount: lineup.blueBots.length,
         orangeBotCount: lineup.orangeBots.length,
-        rocketHostServer: s.selectedRocketHostServer,
         launchBakkesMod: s.useBakkesModOffline,
-        isSquad: Boolean(s.squad && s.squad.members.length > 1),
+        isSquad: isMultiPlayerSquad,
         hostTeam,
         allowedPeerIds,
       });
 
-      set({ inOfflineMatch: true, launching: false, activeMatchInfo: result });
+      set({
+        inOfflineMatch: true,
+        launching: false,
+        launchPercent: 100,
+        launchStage: "in_match",
+        activeMatchInfo: result,
+      });
       if (s.autoLowPowerInMatch) {
         get().setLowPowerMode(true);
       }
 
-      // Broadcast MATCH_READY to squad friends using EXACT lineup assignments (extra players auto-spectate!)
+      // Broadcast MATCH_READY to squad friends using EXACT lineup assignments (Blue / Orange / Spectator)
       if (s.squad && s.squad.hostUserId === s.profile?.userId && signalingWs?.readyState === WebSocket.OPEN) {
         const teamAssignments: Record<string, TeamSlot> = {};
         for (const h of lineup.blueHumans) teamAssignments[h.userId] = "blue";
@@ -1022,10 +1125,120 @@ export const useHubStore = create<HubStore>((set, get) => ({
         );
       }
 
-      toast.success(`Launched Offline ${s.selectedMode.toUpperCase()} (${lineup.summaryLabel}) — Zero EAC!`);
+      toast.success(`Launched 100% Private ${s.selectedMode.toUpperCase()} (${lineup.summaryLabel}) — Zero EAC!`);
     } catch (err) {
-      const msg = err instanceof Error ? err.message : "Failed to launch offline match";
-      set({ launching: false, launchStage: "idle", launchMessage: "" });
+      const msg = err instanceof Error ? err.message : "Failed to launch private match";
+      set({ launching: false, launchStage: "idle", launchPercent: 0, launchMessage: "" });
+      if (isMultiPlayerSquad && signalingWs?.readyState === WebSocket.OPEN) {
+        signalingWs.send(JSON.stringify({ type: "END_MATCH" }));
+      }
+      if (msg.includes("EAC_BLOCKED")) {
+        set({ eacModalOpen: true });
+      } else {
+        toast.error(msg);
+      }
+    }
+  },
+
+  launchPublicCloudMatch: async (opts) => {
+    const s = get();
+    await s.refreshStatus();
+    if (!get().safety.safeToLaunchOffline) {
+      set({ eacModalOpen: true });
+      return;
+    }
+    if (!get().provisioning?.fastJoinReady) {
+      set({ setupModalOpen: true });
+      toast.info("Install RLBot v5 Server Core (~5.6 MB) first — takes ~5 seconds.");
+      return;
+    }
+
+    set({
+      launching: true,
+      launchStage: "verifying_no_eac",
+      launchPercent: 8,
+      launchMessage: "Allocating Public RocketHost Cloud server...",
+    });
+
+    try {
+      const result = await desktopApi.launchMatch({
+        platform: s.selectedPlatform,
+        transport: "rockethost",
+        mapUpk: opts.arena,
+        mode: opts.mode,
+        difficulty: opts.difficulty,
+        hardSubTier: opts.hardSubTier,
+        mutators: s.matchMutators,
+        blueBots: opts.blueBots,
+        orangeBots: opts.orangeBots,
+        blueBotCount: opts.blueBots.length,
+        orangeBotCount: opts.orangeBots.length,
+        rocketHostServer: opts.serverAddress || s.selectedRocketHostServer,
+        launchBakkesMod: s.useBakkesModOffline,
+        isSquad: false,
+        hostTeam: "blue",
+        allowedPeerIds: [],
+      });
+      set({
+        inOfflineMatch: true,
+        launching: false,
+        launchPercent: 100,
+        launchStage: "in_match",
+        activeMatchInfo: result,
+      });
+      toast.success(`Joined Public Cloud ${opts.mode.toUpperCase()} (${result.rocketHostAddress})`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to launch cloud match";
+      set({ launching: false, launchStage: "idle", launchPercent: 0, launchMessage: "" });
+      if (msg.includes("EAC_BLOCKED")) {
+        set({ eacModalOpen: true });
+      } else {
+        toast.error(msg);
+      }
+    }
+  },
+
+  joinPublicLobby: async (lobby, password = "") => {
+    const s = get();
+    await s.refreshStatus();
+    if (!get().safety.safeToLaunchOffline) {
+      set({ eacModalOpen: true });
+      return;
+    }
+    if (!get().provisioning?.fastJoinReady) {
+      set({ setupModalOpen: true });
+      toast.info("Install RLBot v5 Server Core (~5.6 MB) first — takes ~5 seconds.");
+      return;
+    }
+
+    const address = `${lobby.ipAddress}:${lobby.port}`;
+    set({
+      launching: true,
+      launchStage: "verifying_no_eac",
+      launchPercent: 10,
+      launchMessage: `Joining ${lobby.name || address}...`,
+    });
+
+    try {
+      const res = await desktopApi.joinMatch({
+        platform: s.selectedPlatform,
+        mapUpk: lobby.map || "Stadium_P",
+        transport: "rockethost",
+        rocketHostAddress: address,
+        matchPassword: password,
+        team: "",
+      });
+      set({
+        inOfflineMatch: true,
+        launching: false,
+        launchPercent: 100,
+        launchStage: "in_match",
+        activeMatchInfo: res,
+      });
+      toast.success(`Joined ${lobby.name || address} (No-EAC)`);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "Failed to join server";
+      set({ launching: false, launchStage: "idle", launchPercent: 0, launchMessage: "" });
       if (msg.includes("EAC_BLOCKED")) {
         set({ eacModalOpen: true });
       } else {
@@ -1040,7 +1253,14 @@ export const useHubStore = create<HubStore>((set, get) => ({
       if (get().squad && signalingWs?.readyState === WebSocket.OPEN) {
         signalingWs.send(JSON.stringify({ type: "END_MATCH" }));
       }
-      set({ inOfflineMatch: false, launching: false, launchStage: "idle", activeMatchInfo: null });
+      set({
+        inOfflineMatch: false,
+        launching: false,
+        launchStage: "idle",
+        launchPercent: 0,
+        launchMessage: "",
+        activeMatchInfo: null,
+      });
       get().setLowPowerMode(false);
       toast.info("Match ended. Returned to Kickoff Hub.");
     } catch (err) {
