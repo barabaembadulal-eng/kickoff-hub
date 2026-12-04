@@ -541,7 +541,7 @@ export function PlayHubView() {
               ) : !isLeader && squad?.status === "in_match" && squad?.activeMatch ? (
                 <button
                   type="button"
-                  onClick={() => joinLeaderActiveMatch(squad.activeMatch!)}
+                  onClick={() => joinLeaderActiveMatch(squad.activeMatch!, true)}
                   className="w-full h-12 rounded-lg bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-sm tracking-wide flex items-center justify-center gap-2 press-scale"
                 >
                   <Play className="w-4 h-4 fill-current" />

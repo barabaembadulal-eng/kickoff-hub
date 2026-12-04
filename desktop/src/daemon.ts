@@ -276,6 +276,25 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
   const exitOnShutdown = options.exitOnShutdown ?? true;
   const defaultSignalingUrl = process.env.KICKOFF_SIGNALING_URL || DEFAULT_CLOUDFLARE_WS;
 
+  /**
+   * Auto-corrects mismatched launcher selection (e.g. "steam" saved on an Epic-only PC)
+   * using real installed Rocket League detection so Epic friends never hang waiting for Steam!
+   */
+  const resolveInstalledPlatform = async (requested: string): Promise<string> => {
+    const clean = (requested || "steam").toLowerCase().trim();
+    if (clean === "heroic" || clean === "legendary" || clean === "nolaunch") return clean;
+    try {
+      const installs = await detectRocketLeagueInstalls();
+      const hasSteam = installs.some((i) => i.platform === "steam");
+      const hasEpic = installs.some((i) => i.platform === "epic");
+      if (clean === "steam" && !hasSteam && hasEpic) return "epic";
+      if (clean === "epic" && !hasEpic && hasSteam) return "steam";
+    } catch {
+      // fall back to requested platform
+    }
+    return clean;
+  };
+
   const executeInGameForfeit = async (): Promise<{ ok: boolean; message: string }> => {
     const elig = telemetryObserver.getForfeitEligibility();
     if (!elig.active) {
@@ -346,7 +365,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.9.0",
+          appVersion: "1.9.1",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -526,7 +545,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           await new Promise((r) => setTimeout(r, 400));
         }
 
-        const { launcher: mappedLauncher, launcherArg: mappedLauncherArg } = mapPlatformToRlbotLauncher(platform);
+        const effectivePlatform = await resolveInstalledPlatform(platform);
+        const { launcher: mappedLauncher, launcherArg: mappedLauncherArg } =
+          mapPlatformToRlbotLauncher(effectivePlatform);
         const effectiveLauncher = safety.offlineRlbotRunning ? "NoLaunch" : mappedLauncher;
         const effectiveLauncherArg = safety.offlineRlbotRunning ? "" : mappedLauncherArg;
         broadcastSse("launch-stage", {
@@ -1001,7 +1022,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           await new Promise((r) => setTimeout(r, 500));
         }
 
-        const { launcher: launchMapped, launcherArg: launchMappedArg } = mapPlatformToRlbotLauncher(platform);
+        const effectiveLaunchPlatform = await resolveInstalledPlatform(platform);
+        const { launcher: launchMapped, launcherArg: launchMappedArg } =
+          mapPlatformToRlbotLauncher(effectiveLaunchPlatform);
         const launcher = safety.offlineRlbotRunning ? "NoLaunch" : launchMapped;
         const launcherArg = safety.offlineRlbotRunning ? "" : launchMappedArg;
 
@@ -1636,7 +1659,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           );
         }
 
-        const { launcher: joinMapped, launcherArg: joinMappedArg } = mapPlatformToRlbotLauncher(platform);
+        const effectiveJoinPlatform = await resolveInstalledPlatform(platform);
+        const { launcher: joinMapped, launcherArg: joinMappedArg } =
+          mapPlatformToRlbotLauncher(effectiveJoinPlatform);
         const launcher = safety.offlineRlbotRunning ? "NoLaunch" : joinMapped;
         const launcherArg = safety.offlineRlbotRunning ? "" : joinMappedArg;
         await rlbotController.ensureRunning();

@@ -33,11 +33,15 @@ export interface TunnelPeerMetrics {
 }
 
 /**
- * Generates a 32-byte ChaCha20-Poly1305 session key for an offline squad match.
+ * Generates a 32-byte AES-256-GCM session key for an offline squad match.
+ * AES-256-GCM is natively supported by BOTH Node.js (OpenSSL) and Electron v34 (BoringSSL)
+ * with hardware AES-NI acceleration (unlike chacha20-poly1305 which throws "Unknown cipher" in BoringSSL).
  */
 export function generateSessionKey(): Buffer {
   return crypto.randomBytes(32);
 }
+
+const TUNNEL_CIPHER = "aes-256-gcm";
 
 /**
  * Wire format:
@@ -52,7 +56,7 @@ export function encryptTunnelFrame(
   const peerBytes = Buffer.from(peerId, "utf8");
   if (peerBytes.length > 255) throw new Error("peerId too long");
   const nonce = crypto.randomBytes(12);
-  const cipher = crypto.createCipheriv("chacha20-poly1305", sessionKey, nonce, {
+  const cipher = crypto.createCipheriv(TUNNEL_CIPHER, sessionKey, nonce, {
     authTagLength: 16,
   });
   const encrypted = Buffer.concat([cipher.update(plaintext), cipher.final()]);
@@ -81,7 +85,7 @@ export function decryptTunnelFrame(
   const ciphertext = frame.subarray(headerLen + 28);
 
   try {
-    const decipher = crypto.createDecipheriv("chacha20-poly1305", sessionKey, nonce, {
+    const decipher = crypto.createDecipheriv(TUNNEL_CIPHER, sessionKey, nonce, {
       authTagLength: 16,
     });
     decipher.setAuthTag(tag);

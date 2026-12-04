@@ -80,6 +80,7 @@ let signalingPingTimer: ReturnType<typeof setInterval> | null = null;
 let signalingReconnectAttempt = 0;
 let pendingSignalingQueue: Array<Record<string, unknown>> = [];
 const autoJoinedMatchKeys = new Set<string>();
+const failedAutoJoinMatchKeys = new Set<string>();
 let joinInFlightKey: string | null = null;
 let sseSource: EventSource | null = null;
 let queueInterval: ReturnType<typeof setInterval> | null = null;
@@ -315,7 +316,7 @@ interface HubStore {
     hostTeam?: TeamSlot;
   }) => Promise<void>;
   joinPublicLobby: (lobby: RLLobbyListing, password?: string) => Promise<void>;
-  joinLeaderActiveMatch: (matchOverride?: Record<string, any>) => Promise<void>;
+  joinLeaderActiveMatch: (matchOverride?: Record<string, any>, isManualClick?: boolean) => Promise<void>;
   stopOfflineMatch: () => Promise<void>;
 }
 
@@ -1411,11 +1412,21 @@ export const useHubStore = create<HubStore>((set, get) => ({
       const currentExe = get().selectedExePath;
       const firstInstall = st.installs[0];
       const resolvedExe = currentExe || firstInstall?.exePath || "";
+      const hasSteamInstall = st.installs.some((i) => i.platform === "steam");
+      const hasEpicInstall = st.installs.some((i) => i.platform === "epic");
       const detectedPlatform: LauncherPlatform =
         firstInstall?.platform === "epic" ? "epic" : "steam";
-      const resolvedPlatform: LauncherPlatform = hasSavedPlatform
+      let resolvedPlatform: LauncherPlatform = hasSavedPlatform
         ? get().selectedPlatform
         : detectedPlatform;
+      // Auto-correct if saved platform isn't installed on this PC (e.g. "steam" saved on an Epic-only PC!)
+      if (resolvedPlatform === "steam" && !hasSteamInstall && hasEpicInstall) {
+        resolvedPlatform = "epic";
+        saveLocalPref("selectedPlatform", "epic");
+      } else if (resolvedPlatform === "epic" && !hasEpicInstall && hasSteamInstall) {
+        resolvedPlatform = "steam";
+        saveLocalPref("selectedPlatform", "steam");
+      }
 
       set({
         daemonConnected: true,
@@ -2354,20 +2365,22 @@ export const useHubStore = create<HubStore>((set, get) => ({
     }
   },
 
-  joinLeaderActiveMatch: async (matchOverride) => {
+  joinLeaderActiveMatch: async (matchOverride, isManualClick = false) => {
     const st = get();
     const match = matchOverride || st.squad?.activeMatch;
     if (!match) return;
     const matchKey = String(match.sessionKeyB64 || match.matchPassword || match.rocketHostAddress || "live");
     if (joinInFlightKey === matchKey) return;
-    if (!matchOverride && autoJoinedMatchKeys.has(matchKey) && st.inOfflineMatch) return;
-    if (matchOverride && autoJoinedMatchKeys.has(matchKey) && (st.launching || st.inOfflineMatch)) return;
+    if (!isManualClick && failedAutoJoinMatchKeys.has(matchKey)) return; // NEVER spam retries in an infinite loop!
+    if (!isManualClick && autoJoinedMatchKeys.has(matchKey)) return;
+    if (isManualClick && (st.launching || st.inOfflineMatch)) return;
 
     const meId = st.profile?.userId || "";
     const hostId = st.squad?.hostUserId || "";
     if (hostId && meId && hostId === meId) return; // Leader already hosts it
 
     joinInFlightKey = matchKey;
+    failedAutoJoinMatchKeys.delete(matchKey);
     autoJoinedMatchKeys.add(matchKey);
 
     const myTeam = match.teamAssignments?.[meId] || "blue";
@@ -2426,6 +2439,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
       });
     } catch (err) {
       autoJoinedMatchKeys.delete(matchKey);
+      failedAutoJoinMatchKeys.add(matchKey); // Stop auto-retry spam; user can click JOIN PARTY MATCH manually!
       set({ launching: false, launchPercent: 0, launchStage: "idle", launchMessage: "" });
       const msg = err instanceof Error ? err.message : "Auto-join failed";
       if (msg.includes("EAC_BLOCKED")) set({ eacModalOpen: true });

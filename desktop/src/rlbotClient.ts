@@ -1,7 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
+import os from "node:os";
 import net from "node:net";
-import { spawn, execFile, type ChildProcess } from "node:child_process";
+import { spawn, spawnSync, execFile, type ChildProcess } from "node:child_process";
 import { promisify } from "node:util";
 import * as flatbuffers from "flatbuffers";
 import { getRlbotPaths } from "./provisioner.ts";
@@ -389,7 +390,7 @@ function classifyBot(
   // Exclude bots that sit in net, break on multiplayer joins, play Hoops only, or are meme bots!
   const excludedFromDefaults =
     lowTags.includes("memebot") ||
-    lowTags.includes("heatseeker") ||
+    (lowTags.includes("heatseeker") && !lowTags.includes("1v1") && !lowTags.includes("teamplay")) ||
     lowTags.includes("hoops") ||
     hay.includes("justin") ||
     hay.includes("caya") ||
@@ -399,6 +400,7 @@ function classifyBot(
     hay.includes("noob") ||
     hay.includes("party") ||
     hay.includes("toxic") ||
+    hay.includes("phoenix") ||
     hay.includes("kickoffonly");
 
   let supportedModes: Array<"1v1" | "2v2" | "3v3"> = [];
@@ -551,11 +553,110 @@ function classifyBot(
   };
 }
 
+function getBotExeProbeCachePath(): string {
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const dir = path.join(localAppData, "KickoffHub");
+  fs.mkdirSync(dir, { recursive: true });
+  return path.join(dir, "bot_exe_probe_v1.json");
+}
+
+function loadBotExeProbeCache(): Record<string, boolean> {
+  try {
+    const file = getBotExeProbeCachePath();
+    if (!fs.existsSync(file)) return {};
+    const parsed = JSON.parse(fs.readFileSync(file, "utf8"));
+    return parsed && typeof parsed === "object" ? (parsed as Record<string, boolean>) : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveBotExeProbeCache(cache: Record<string, boolean>) {
+  try {
+    fs.writeFileSync(getBotExeProbeCachePath(), JSON.stringify(cache, null, 2), "utf8");
+  } catch {
+    // ignore cache write errors
+  }
+}
+
+/**
+ * Verifies a bot's declared `run_command` binary actually exists on disk AND is NOT blocked
+ * by Windows Smart App Control / AppLocker / missing DLLs (which otherwise leaves the bot car
+ * standing completely still on the pitch!). Cached per (exePath, size, mtime) so subsequent scans take <1ms.
+ */
+function verifyBotExecutableLaunchable(
+  botDir: string,
+  runCommandRaw: string | undefined,
+  cache: Record<string, boolean>,
+  dirtyRef: { dirty: boolean }
+): boolean {
+  if (!runCommandRaw || !runCommandRaw.trim()) return true;
+  const cleaned = runCommandRaw.trim().replace(/\\\\/g, "\\");
+  // Handle commands with args (e.g. "python bot.py") vs direct relative exe path
+  const firstToken = cleaned.startsWith('"')
+    ? cleaned.slice(1, cleaned.indexOf('"', 1))
+    : cleaned.split(/\s+/)[0];
+  if (!firstToken) return true;
+
+  const isPathLike = firstToken.includes("\\") || firstToken.includes("/") || firstToken.toLowerCase().endsWith(".exe");
+  if (!isPathLike) return true;
+
+  const exePath = path.resolve(botDir, firstToken);
+  if (!fs.existsSync(exePath)) {
+    return false; // Missing binary (e.g. Phoenix CS missing Phoenix.exe) -> would stand still!
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(exePath);
+  } catch {
+    return false;
+  }
+
+  const cacheKey = `${exePath.toLowerCase()}|${stat.size}|${Math.round(stat.mtimeMs)}`;
+  if (typeof cache[cacheKey] === "boolean") {
+    return cache[cacheKey];
+  }
+
+  let launchable = true;
+  if (os.platform() === "win32" && exePath.toLowerCase().endsWith(".exe")) {
+    try {
+      const res = spawnSync(exePath, [], {
+        cwd: botDir,
+        timeout: 140,
+        windowsHide: true,
+        stdio: "ignore",
+      });
+      const errCode = (res.error as NodeJS.ErrnoException | undefined)?.code;
+      if (res.error && errCode !== "ETIMEDOUT") {
+        // Blocked by Windows Smart App Control (EACCES/EPERM/UNKNOWN/4551) or unlaunchable binary!
+        launchable = false;
+      } else if (
+        res.status !== null &&
+        (res.status === -1073741515 || // 0xC0000135 STATUS_DLL_NOT_FOUND
+          res.status === 0xc0000135 ||
+          res.status === -1073741701 || // 0xC000007B STATUS_INVALID_IMAGE_FORMAT
+          res.status === 0xc000007b)
+      ) {
+        launchable = false;
+      }
+    } catch {
+      launchable = false;
+    }
+  }
+
+  cache[cacheKey] = launchable;
+  dirtyRef.dirty = true;
+  return launchable;
+}
+
 export function scanInstalledBots(): DiscoveredBot[] {
   const { botpackDir } = getRlbotPaths();
   if (!fs.existsSync(botpackDir)) return [];
 
   const bots: DiscoveredBot[] = [];
+  const probeCache = loadBotExeProbeCache();
+  const dirtyRef = { dirty: false };
 
   function walk(dir: string, depth: number) {
     if (depth > 4) return;
@@ -582,6 +683,14 @@ export function scanInstalledBots(): DiscoveredBot[] {
           const tagsRaw = kv.tags || "";
           const tags = Array.from(tagsRaw.matchAll(/["']([^"']+)["']/g)).map((m) => m[1]);
           const cls = classifyBot(name, agentId, tags, kv.description || "");
+          // Never probe already-excluded meme/heatseeker bots, and strictly exclude any bot
+          // whose executable is missing or blocked by Windows Smart App Control!
+          if (!cls.excludedFromDefaults) {
+            const runCmd = kv.run_command_windows || kv.run_command;
+            if (!verifyBotExecutableLaunchable(dir, runCmd, probeCache, dirtyRef)) {
+              continue;
+            }
+          }
           bots.push({
             id: `local:${agentId}`,
             name,
@@ -604,6 +713,9 @@ export function scanInstalledBots(): DiscoveredBot[] {
   }
 
   walk(botpackDir, 0);
+  if (dirtyRef.dirty) {
+    saveBotExeProbeCache(probeCache);
+  }
   return bots;
 }
 
