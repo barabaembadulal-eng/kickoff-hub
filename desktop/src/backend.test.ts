@@ -59,9 +59,15 @@ import {
 import {
   computeBotMmrUpdates,
   createDefaultCareerProfile,
+  evaluateForfeitOutcome,
   evaluateMatchEndCondition,
   generateWeakPointDiagnostics,
 } from "./telemetryAnalyzer.ts";
+import {
+  detectLocalPlatformAccounts,
+  parseRocketLeagueLogAccounts,
+  parseSteamLoginUsersVdf,
+} from "./accountDetector.ts";
 
 test("No-EAC Guard strictly rejects RocketLeague_EAC.exe and wrapper launchers", () => {
   const eacRes = validateNoEacExecutable(
@@ -895,4 +901,96 @@ test("v1.3.0 CareerProfile initializes lifetimeStats cleanly for multi-match Coa
   assert.equal(career.lifetimeStats.totalWins, 0);
   assert.equal(career.lifetimeStats.totalLosses, 0);
   assert.deepEqual(career.lifetimeStats.arenasPlayed, {});
+});
+
+test("v1.4.0 Early-leave protection voids 0-0 & no-bot matches and ONLY deducts MMR when trailing", () => {
+  // Leaving when NO opponent bot spawned -> VOID (0 MMR lost!)
+  const noBot = evaluateForfeitOutcome({
+    myScore: 0,
+    oppScore: 0,
+    opponentCarsSeen: 0,
+    activePlaySeconds: 12,
+  });
+  assert.equal(noBot.outcome, "void");
+
+  // Even if score looked behind when 0 opponents spawned -> VOID!
+  const noBotDown = evaluateForfeitOutcome({
+    myScore: 0,
+    oppScore: 1,
+    opponentCarsSeen: 0,
+    activePlaySeconds: 0,
+  });
+  assert.equal(noBotDown.outcome, "void");
+
+  // Leaving at 0-0 with no time played -> VOID (0 MMR lost!)
+  const zeroZero = evaluateForfeitOutcome({
+    myScore: 0,
+    oppScore: 0,
+    opponentCarsSeen: 2,
+    activePlaySeconds: 3,
+  });
+  assert.equal(zeroZero.outcome, "void");
+
+  // Leaving while UNDER on goals (0-2) against real opponents -> LOSS (deducts MMR!)
+  const trailing = evaluateForfeitOutcome({
+    myScore: 0,
+    oppScore: 2,
+    opponentCarsSeen: 2,
+    activePlaySeconds: 40,
+  });
+  assert.equal(trailing.outcome, "loss");
+
+  // Leaving while ahead 2-0 (< 21 mercy) -> VOID (no free win farm, no MMR loss)
+  const leading = evaluateForfeitOutcome({
+    myScore: 2,
+    oppScore: 0,
+    opponentCarsSeen: 2,
+    activePlaySeconds: 60,
+  });
+  assert.equal(leading.outcome, "void");
+
+  // 21-goal Mercy Rule lead -> WIN
+  const mercy = evaluateForfeitOutcome({
+    myScore: 21,
+    oppScore: 0,
+    opponentCarsSeen: 1,
+    activePlaySeconds: 180,
+  });
+  assert.equal(mercy.outcome, "win");
+});
+
+test("v1.4.0 Steam loginusers.vdf & Rocket League Launch.log account detector extracts Steam & Epic IDs", () => {
+  const sampleVdf = `
+  "users"
+  {
+    "76561198311396068"
+    {
+      "AccountName"   "henry091001"
+      "PersonaName"   "Thanks for watching"
+      "MostRecent"    "1"
+    }
+    "76561198318507841"
+    {
+      "AccountName"   "tjafan06"
+      "PersonaName"   "Dreccan"
+      "MostRecent"    "0"
+    }
+  }`;
+  const steamParsed = parseSteamLoginUsersVdf(sampleVdf);
+  assert.equal(steamParsed.length, 2);
+  assert.equal(steamParsed[0].platform, "steam");
+  assert.equal(steamParsed[0].platformId, "76561198311396068");
+  assert.equal(steamParsed[0].platformHandle, "Thanks for watching");
+  assert.equal(steamParsed[0].mostRecent, true);
+
+  const sampleLog = `
+    [1048.47] XPProgression: UniqueId=(Steam|76561198311396068|0)
+    [1100.16] UserID=|bc554b64307545febd10fba605cbd91e|||Steam|76561198311396068|0
+  `;
+  const logParsed = parseRocketLeagueLogAccounts(sampleLog);
+  assert.equal(logParsed.activeSteamId, "76561198311396068");
+  assert.equal(logParsed.activeEpicId, "bc554b64307545febd10fba605cbd91e");
+
+  const local = detectLocalPlatformAccounts();
+  assert.ok(Array.isArray(local));
 });

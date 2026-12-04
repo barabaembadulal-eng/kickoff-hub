@@ -1,5 +1,5 @@
 import { motion } from "motion/react";
-import { Download, Maximize2, Power, Settings, ShieldAlert, Users } from "lucide-react";
+import { Download, Maximize2, Power, Settings, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 import { desktopApi } from "../lib/api";
 import { getRankFromMmr } from "../lib/mmrEngine";
@@ -25,7 +25,9 @@ export function TopBroadcastBar() {
     latestVersions,
     squad,
     friends,
+    profile,
     setFriendsDrawerOpen,
+    setAccountModalOpen,
     setSetupModalOpen,
     setSettingsModalOpen,
     setEacModalOpen,
@@ -131,6 +133,26 @@ export function TopBroadcastBar() {
             <span className="text-[10px] font-fc text-[#9AA3B5]">{topRank.shortName}</span>
           </button>
         )}
+
+        <button
+          type="button"
+          onClick={() => setAccountModalOpen(true)}
+          className={`h-8 px-2.5 rounded text-xs font-medium flex items-center gap-1.5 border transition-colors press-scale ${
+            profile?.verified && profile.platform
+              ? profile.platform === "steam"
+                ? "bg-sky-500/15 border-sky-400/45 text-sky-200 hover:bg-sky-500/25"
+                : "bg-indigo-500/15 border-indigo-400/45 text-indigo-200 hover:bg-indigo-500/25"
+              : "bg-[#151821] border-[#D9FF3F]/45 text-[#D9FF3F] hover:bg-[#1C202C]"
+          }`}
+          title="Verify Steam or Epic Games account for Leaderboard tag & Cross-Device Sign-In"
+        >
+          <ShieldCheck className="w-3.5 h-3.5" />
+          <span className="hidden md:inline max-w-[130px] truncate">
+            {profile?.verified && profile.platform
+              ? `${profile.platform.toUpperCase()} · ${profile.platformHandle || profile.displayName}`
+              : "Verify Steam/Epic"}
+          </span>
+        </button>
 
         <button
           type="button"

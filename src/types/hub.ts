@@ -133,12 +133,27 @@ export interface RocketHostBot {
   subTier: "diamond" | "champ" | "gc" | "ssl";
 }
 
+export type AccountPlatform = "steam" | "epic";
+
+export interface DetectedPlatformAccount {
+  platform: AccountPlatform;
+  platformId: string;
+  platformHandle: string;
+  accountName?: string;
+  mostRecent: boolean;
+  source: string;
+}
+
 export interface UserProfile {
   userId: string;
   displayName: string;
   friendCode: string;
   discordHandle?: string;
   avatarColor: string;
+  platform?: AccountPlatform;
+  platformId?: string;
+  platformHandle?: string;
+  verified?: boolean;
 }
 
 export interface FriendView {
@@ -331,6 +346,10 @@ export interface LeaderboardEntry {
   shots?: number;
   recentMatches?: TrackerMatchLog[];
   mmrHistory?: number[];
+  platform?: AccountPlatform;
+  platformId?: string;
+  platformHandle?: string;
+  verified?: boolean;
   updatedAt: number;
 }
 
@@ -480,6 +499,7 @@ export interface LifetimeCareerStats {
 }
 
 export interface CareerProfile {
+  seasonEpoch?: number;
   playlists: Record<string, PlaylistCareerRecord>;
   seasonRewardTierIndex: number;
   seasonRewardWins: number;

@@ -2,6 +2,7 @@ import type {
   CareerProfile,
   ComponentStatus,
   DetectedInstall,
+  DetectedPlatformAccount,
   DiscoveredBot,
   HardwareAdvice,
   MatchTelemetrySummary,
@@ -127,7 +128,19 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify({ loadout }),
     }),
+  getDetectedAccounts: () =>
+    apiFetch<{ ok: true; accounts: DetectedPlatformAccount[] }>("/api/accounts/detected"),
   getCareer: () => apiFetch<{ ok: true; career: CareerProfile }>("/api/career"),
+  replaceCareer: (career: CareerProfile) =>
+    apiFetch<{ ok: true; career: CareerProfile }>("/api/career/replace", {
+      method: "POST",
+      body: JSON.stringify({ career }),
+    }),
+  resetCareer: () =>
+    apiFetch<{ ok: true; career: CareerProfile }>("/api/career/reset", {
+      method: "POST",
+      body: "{}",
+    }),
   calibrateCareer: (mmr: number) =>
     apiFetch<{ ok: true; career: CareerProfile }>("/api/career/calibrate", {
       method: "POST",

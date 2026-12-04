@@ -188,7 +188,10 @@ export interface LifetimeCareerStats {
   arenasPlayed: Record<string, number>;
 }
 
+export const CURRENT_SEASON_EPOCH = 2;
+
 export interface CareerProfile {
+  seasonEpoch?: number;
   playlists: Record<PlaylistId, PlaylistCareerRecord>;
   seasonRewardTierIndex: number; // 0=Unranked, 1=Bronze..8=SSL
   seasonRewardWins: number; // 0..10 toward next tier
@@ -576,6 +579,7 @@ function backfillLifetimeStats(
 
 export function createDefaultCareerProfile(startingMmr = 600): CareerProfile {
   return {
+    seasonEpoch: CURRENT_SEASON_EPOCH,
     playlists: {
       ranked_1v1: createDefaultPlaylistRecord(startingMmr),
       ranked_2v2: createDefaultPlaylistRecord(startingMmr),
@@ -598,10 +602,17 @@ export function loadCareerProfile(): CareerProfile {
   if (!fs.existsSync(file)) return createDefaultCareerProfile(600);
   try {
     const parsed = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<CareerProfile>;
+    // One-time Season 2 clean reset so pre-v1.4.0 stale progress clears cleanly ONCE
+    if (Number(parsed.seasonEpoch ?? 1) < CURRENT_SEASON_EPOCH) {
+      const fresh = createDefaultCareerProfile(600);
+      saveCareerProfile(fresh);
+      return fresh;
+    }
     const def = createDefaultCareerProfile(600);
     const playlists = { ...def.playlists, ...(parsed.playlists || {}) };
     const matchHistory = Array.isArray(parsed.matchHistory) ? parsed.matchHistory.slice(0, 250) : [];
     return {
+      seasonEpoch: CURRENT_SEASON_EPOCH,
       playlists,
       seasonRewardTierIndex: Number(parsed.seasonRewardTierIndex ?? 0),
       seasonRewardWins: Number(parsed.seasonRewardWins ?? 0),
@@ -612,6 +623,23 @@ export function loadCareerProfile(): CareerProfile {
   } catch {
     return createDefaultCareerProfile(600);
   }
+}
+
+export function replaceCareerProfile(incoming: Partial<CareerProfile>): CareerProfile {
+  const def = createDefaultCareerProfile(600);
+  const playlists = { ...def.playlists, ...(incoming.playlists || {}) };
+  const matchHistory = Array.isArray(incoming.matchHistory) ? incoming.matchHistory.slice(0, 250) : [];
+  const next: CareerProfile = {
+    seasonEpoch: CURRENT_SEASON_EPOCH,
+    playlists,
+    seasonRewardTierIndex: Number(incoming.seasonRewardTierIndex ?? 0),
+    seasonRewardWins: Number(incoming.seasonRewardWins ?? 0),
+    tournamentWins: Number(incoming.tournamentWins ?? 0),
+    lifetimeStats: backfillLifetimeStats(playlists, matchHistory, incoming.lifetimeStats),
+    matchHistory,
+  };
+  saveCareerProfile(next);
+  return next;
 }
 
 export function saveCareerProfile(profile: CareerProfile): void {
@@ -688,6 +716,50 @@ export interface TelemetrySessionMeta {
 
 export const MERCY_WARNING_DIFF = 20;
 export const MERCY_CLOSE_DIFF = 21;
+
+/**
+ * Pure deterministic early-leave / forfeit MMR protection evaluator.
+ * Guarantees:
+ * - Leaving at 0-0 (or with no active time played / no opponent bots spawned) NEVER loses MMR ("void").
+ * - Leaving while UNDER on goals (myScore < oppScore) against real spawned opponents DOES lose MMR ("loss").
+ * - Leaving while leading by >=21 counts as Mercy Rule win ("win"); otherwise leaving while not trailing is void (0 MMR).
+ */
+export function evaluateForfeitOutcome(params: {
+  myScore: number;
+  oppScore: number;
+  opponentCarsSeen: number;
+  activePlaySeconds: number;
+}): { outcome: "win" | "loss" | "void"; reason: string } {
+  const { myScore, oppScore, opponentCarsSeen, activePlaySeconds } = params;
+  if (myScore - oppScore >= MERCY_CLOSE_DIFF) {
+    return { outcome: "win", reason: `21-goal Mercy Rule win (${myScore}–${oppScore})` };
+  }
+  if (opponentCarsSeen <= 0) {
+    return {
+      outcome: "void",
+      reason: "No opponent bots spawned in match — match voided (0 MMR lost)",
+    };
+  }
+  if (myScore === 0 && oppScore === 0) {
+    return {
+      outcome: "void",
+      reason:
+        activePlaySeconds < 15
+          ? "Match left at 0–0 with no time played — voided (0 MMR lost)"
+          : "Match left at 0–0 — voided (0 MMR lost)",
+    };
+  }
+  if (myScore < oppScore) {
+    return {
+      outcome: "loss",
+      reason: `Forfeited while trailing (${myScore}–${oppScore}) — MMR deducted`,
+    };
+  }
+  return {
+    outcome: "void",
+    reason: `Left early while not trailing (${myScore}–${oppScore}) — match voided (0 MMR)`,
+  };
+}
 
 /**
  * Pure deterministic match-end & mercy-rule evaluator (unit-tested).
@@ -814,12 +886,17 @@ export class LiveMatchTelemetryObserver {
   private lastHumanizerTs = 0;
   private meta: TelemetrySessionMeta | null = null;
   private onMatchCompleted?: (summary: MatchTelemetrySummary, career: CareerProfile) => void;
+  private onMatchVoided?: (event: { reason: string; blueScore: number; orangeScore: number }) => void;
   private onMercyWarning?: (event: MercyWarningEvent) => void;
   private onMercyCleared?: () => void;
 
   // Live accumulators
   private lastSampleTs = 0;
   private samples = 0;
+  private activePlaySeconds = 0;
+  private lastActiveElapsedSec: number | null = null;
+  private opponentCarsSeen = 0;
+  private spawnedBotCount = 0;
   private boostSum = 0;
   private zeroBoostSamples = 0;
   private fullBoostSamples = 0;
@@ -865,6 +942,7 @@ export class LiveMatchTelemetryObserver {
     meta: TelemetrySessionMeta,
     onMatchCompleted: (summary: MatchTelemetrySummary, career: CareerProfile) => void,
     hooks?: {
+      onMatchVoided?: (event: { reason: string; blueScore: number; orangeScore: number }) => void;
       onMercyWarning?: (event: MercyWarningEvent) => void;
       onMercyCleared?: () => void;
     }
@@ -872,6 +950,7 @@ export class LiveMatchTelemetryObserver {
     this.stop();
     this.meta = meta;
     this.onMatchCompleted = onMatchCompleted;
+    this.onMatchVoided = hooks?.onMatchVoided;
     this.onMercyWarning = hooks?.onMercyWarning;
     this.onMercyCleared = hooks?.onMercyCleared;
     this.active = true;
@@ -969,6 +1048,10 @@ export class LiveMatchTelemetryObserver {
     this.lastHumanizerTs = 0;
     this.lastSampleTs = 0;
     this.samples = 0;
+    this.activePlaySeconds = 0;
+    this.lastActiveElapsedSec = null;
+    this.opponentCarsSeen = 0;
+    this.spawnedBotCount = 0;
     this.boostSum = 0;
     this.zeroBoostSamples = 0;
     this.fullBoostSamples = 0;
@@ -1092,6 +1175,22 @@ export class LiveMatchTelemetryObserver {
     }
     const human = gp.players.find((p) => !p.isBot) || null;
     const humanTeam: 0 | 1 = human && human.team === 1 ? 1 : this.lastHumanState?.team ?? 0;
+
+    // Track real spawned bots & opponent cars so empty/no-bot matches are detected reliably
+    const botCountNow = gp.players.filter((p) => p.isBot).length;
+    if (botCountNow > this.spawnedBotCount) this.spawnedBotCount = botCountNow;
+    const oppCountNow = gp.players.filter((p) => p.team !== humanTeam).length;
+    if (oppCountNow > this.opponentCarsSeen) this.opponentCarsSeen = oppCountNow;
+
+    if (gp.matchPhase === 3) {
+      if (this.lastActiveElapsedSec !== null && gp.secondsElapsed > this.lastActiveElapsedSec) {
+        const dt = gp.secondsElapsed - this.lastActiveElapsedSec;
+        if (dt > 0 && dt < 2.0) this.activePlaySeconds += dt;
+      }
+      this.lastActiveElapsedSec = gp.secondsElapsed;
+    } else {
+      this.lastActiveElapsedSec = null;
+    }
 
     if (gp.matchPhase === 2) {
       this.lastKickoffSec = gp.secondsElapsed;
@@ -1263,7 +1362,7 @@ export class LiveMatchTelemetryObserver {
       isOvertime: false,
       matchPhase: 7,
       blueScore: 0,
-      orangeScore: 1,
+      orangeScore: 0,
       ballX: 0,
       ballY: 0,
       ballZ: 93,
@@ -1295,8 +1394,28 @@ export class LiveMatchTelemetryObserver {
     const humanTeam: 0 | 1 = human && human.team === 1 ? 1 : this.lastHumanState?.team ?? 0;
     const myScore = humanTeam === 0 ? gp.blueScore : gp.orangeScore;
     const oppScore = humanTeam === 0 ? gp.orangeScore : gp.blueScore;
-    // On forfeit / early leave: counts as a loss (deducts MMR!) unless player already hit 21-goal mercy win
-    const won = endReason === "forfeit" ? myScore - oppScore >= 21 : myScore > oppScore;
+
+    let won = myScore > oppScore;
+    let forfeitReasonOverride = "";
+    if (endReason === "forfeit") {
+      const fEval = evaluateForfeitOutcome({
+        myScore,
+        oppScore,
+        opponentCarsSeen: this.opponentCarsSeen,
+        activePlaySeconds: this.activePlaySeconds,
+      });
+      if (fEval.outcome === "void") {
+        this.onMatchVoided?.({
+          reason: fEval.reason,
+          blueScore: gp.blueScore,
+          orangeScore: gp.orangeScore,
+        });
+        this.stop();
+        return null;
+      }
+      won = fEval.outcome === "win";
+      forfeitReasonOverride = fEval.reason;
+    }
 
     const careerBefore = loadCareerProfile();
     const plBefore = careerBefore.playlists[this.meta.playlist];
@@ -1387,9 +1506,10 @@ export class LiveMatchTelemetryObserver {
 
     const finalReason =
       endReason === "forfeit"
-        ? won
-          ? `Match ended with commanding lead (${gp.blueScore}–${gp.orangeScore})`
-          : `Match forfeited / left early (${gp.blueScore}–${gp.orangeScore})`
+        ? forfeitReasonOverride ||
+          (won
+            ? `Match ended with commanding lead (${gp.blueScore}–${gp.orangeScore})`
+            : `Forfeited while trailing (${gp.blueScore}–${gp.orangeScore})`)
         : endReason === "mercy_rule"
           ? won
             ? `21-goal Mercy Rule win (${gp.blueScore}–${gp.orangeScore})`
@@ -1429,6 +1549,10 @@ export class LiveMatchTelemetryObserver {
     this.onMatchCompleted?.(summary, updatedCareer);
     this.stop();
     return { summary, career: updatedCareer };
+  }
+
+  getSpawnedBotCount(): number {
+    return this.spawnedBotCount;
   }
 
   getLiveSnapshot(): DecodedGamePacket | null {

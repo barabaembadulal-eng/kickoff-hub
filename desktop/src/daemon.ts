@@ -29,11 +29,14 @@ import {
   type TomlCarSpec,
 } from "./rlbotClient.ts";
 import {
+  createDefaultCareerProfile,
   LiveMatchTelemetryObserver,
   loadCareerProfile,
   recordSquadClientMatchResult,
+  replaceCareerProfile,
   saveCareerProfile,
 } from "./telemetryAnalyzer.ts";
+import { detectLocalPlatformAccounts } from "./accountDetector.ts";
 import {
   closeHubWindow,
   hideMercyWarningPopup,
@@ -275,7 +278,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.3.0",
+          appVersion: "1.4.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -317,6 +320,28 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           broadcastSse("provision-progress", evt);
         });
         sendJson(res, 200, { ok: true, provisioning: snapshot });
+        return;
+      }
+
+      if (pathname === "/api/accounts/detected" && req.method === "GET") {
+        sendJson(res, 200, { ok: true, accounts: detectLocalPlatformAccounts() });
+        return;
+      }
+
+      if (pathname === "/api/career/replace" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const career =
+          body.career && typeof body.career === "object"
+            ? replaceCareerProfile(body.career as Parameters<typeof replaceCareerProfile>[0])
+            : loadCareerProfile();
+        sendJson(res, 200, { ok: true, career });
+        return;
+      }
+
+      if (pathname === "/api/career/reset" && req.method === "POST") {
+        const fresh = createDefaultCareerProfile(600);
+        saveCareerProfile(fresh);
+        sendJson(res, 200, { ok: true, career: fresh });
         return;
       }
 
@@ -574,6 +599,29 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               }, closeDelayMs);
             },
             {
+              onMatchVoided: (ev) => {
+                hideMercyWarningPopup();
+                broadcastSse("mercy-cleared", { ok: true });
+                broadcastSse("match-voided", ev);
+                broadcastSse("launch-stage", {
+                  stage: "idle",
+                  percent: 0,
+                  message: ev.reason,
+                });
+                setTimeout(() => {
+                  rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+                  rlbotController.stopMatch(false).catch(() => {});
+                  if (activeHostTunnel) {
+                    activeHostTunnel.close();
+                    activeHostTunnel = null;
+                  }
+                  if (activeClientTunnel) {
+                    activeClientTunnel.close();
+                    activeClientTunnel = null;
+                  }
+                  restoreHubWindow().catch(() => {});
+                }, 400);
+              },
               onMercyWarning: (ev) => {
                 showMercyWarningPopup(ev);
                 broadcastSse("mercy-warning", ev);
@@ -623,6 +671,28 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           });
           rlbotController.deprioritizeBotProcesses().catch(() => {});
           startObserver();
+          // Bot-spawn self-heal watchdog: if Rocket League loaded the arena without spawning bots, re-inject them!
+          if (customCars.length > 0) {
+            const retryToml = buildMatchToml({
+              mapUpk,
+              existingMatchBehavior: "ContinueAndSpawn",
+              blueBotConfigPaths: [],
+              orangeBotConfigPaths: [],
+              customCars,
+              includeLocalHumanBlue: true,
+              matchLength: "FiveMinutes",
+              boostAmount: "NormalBoost",
+              gameSpeed: "Default",
+              maxScore: "Unlimited",
+              skipReplays: false,
+              launcher: "NoLaunch",
+            });
+            setTimeout(() => {
+              if (telemetryObserver.getDiagnostics().active && telemetryObserver.getSpawnedBotCount() === 0) {
+                rlbotController.startMatchFromToml(retryToml).catch(() => {});
+              }
+            }, 4000);
+          }
           minimizeHubAndFocusRocketLeague().catch(() => {});
 
           broadcastSse("launch-stage", {
@@ -963,6 +1033,29 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               }, 800);
             },
             {
+              onMatchVoided: (ev) => {
+                hideMercyWarningPopup();
+                broadcastSse("mercy-cleared", { ok: true });
+                broadcastSse("match-voided", ev);
+                broadcastSse("launch-stage", {
+                  stage: "idle",
+                  percent: 0,
+                  message: ev.reason,
+                });
+                setTimeout(() => {
+                  rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+                  rlbotController.stopMatch(false).catch(() => {});
+                  if (activeHostTunnel) {
+                    activeHostTunnel.close();
+                    activeHostTunnel = null;
+                  }
+                  if (activeClientTunnel) {
+                    activeClientTunnel.close();
+                    activeClientTunnel = null;
+                  }
+                  restoreHubWindow().catch(() => {});
+                }, 400);
+              },
               onMercyWarning: (ev) => {
                 showMercyWarningPopup(ev);
                 broadcastSse("mercy-warning", ev);
@@ -1095,6 +1188,29 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               }, closeDelayMs);
             },
             {
+              onMatchVoided: (ev) => {
+                hideMercyWarningPopup();
+                broadcastSse("mercy-cleared", { ok: true });
+                broadcastSse("match-voided", ev);
+                broadcastSse("launch-stage", {
+                  stage: "idle",
+                  percent: 0,
+                  message: ev.reason,
+                });
+                setTimeout(() => {
+                  rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+                  rlbotController.stopMatch(false).catch(() => {});
+                  if (activeHostTunnel) {
+                    activeHostTunnel.close();
+                    activeHostTunnel = null;
+                  }
+                  if (activeClientTunnel) {
+                    activeClientTunnel.close();
+                    activeClientTunnel = null;
+                  }
+                  restoreHubWindow().catch(() => {});
+                }, 400);
+              },
               onMercyWarning: (ev) => {
                 showMercyWarningPopup(ev);
                 broadcastSse("mercy-warning", ev);
@@ -1163,6 +1279,27 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           }
           rlbotController.deprioritizeBotProcesses().catch(() => {});
           startCustomObserver();
+          if (customPitchCars.length > 0) {
+            const retryCustomToml = buildMatchToml({
+              mapUpk,
+              existingMatchBehavior: "ContinueAndSpawn",
+              blueBotConfigPaths: [],
+              orangeBotConfigPaths: [],
+              customCars: customPitchCars,
+              includeLocalHumanBlue: hostTeam !== "spectator",
+              matchLength: mutators.matchLength ?? "FiveMinutes",
+              boostAmount: mutators.boostAmount ?? "NormalBoost",
+              gameSpeed: mutators.gameSpeed ?? "Default",
+              maxScore: mutators.maxScore ?? "Unlimited",
+              skipReplays: Boolean(mutators.skipReplays),
+              launcher: "NoLaunch",
+            });
+            setTimeout(() => {
+              if (telemetryObserver.getDiagnostics().active && telemetryObserver.getSpawnedBotCount() === 0) {
+                rlbotController.startMatchFromToml(retryCustomToml).catch(() => {});
+              }
+            }, 4000);
+          }
           minimizeHubAndFocusRocketLeague().catch(() => {});
 
           broadcastSse("launch-stage", {

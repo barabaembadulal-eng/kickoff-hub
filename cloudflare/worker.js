@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
+const CURRENT_SEASON_EPOCH = 2;
+
 const AVATAR_PALETTE = [
   "#38BDF8",
   "#A855F7",
@@ -14,6 +16,27 @@ function randomInt(min, maxExclusive) {
   const arr = new Uint32Array(1);
   crypto.getRandomValues(arr);
   return min + (arr[0] % (maxExclusive - min));
+}
+
+async function hashSyncPin(pin, salt) {
+  const clean = String(pin || "").trim();
+  if (!clean) return "";
+  const data = new TextEncoder().encode(`kickoff-pin-v1:${salt}:${clean}`);
+  const digest = await crypto.subtle.digest("SHA-256", data);
+  return Array.from(new Uint8Array(digest))
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+function normalizePlatform(raw) {
+  const s = String(raw || "").trim().toLowerCase();
+  if (s === "steam" || s === "epic") return s;
+  return "";
+}
+
+function parseModeSizesWorker(raw) {
+  const m = /^([1-4])v([1-4])$/.exec(normalizeMode(raw, "2v2"));
+  return { blueSize: m ? Number(m[1]) : 2, orangeSize: m ? Number(m[2]) : 2 };
 }
 
 function generateFriendCode(displayName, existingCodes) {
@@ -238,10 +261,44 @@ export class KickoffHubDO extends DurableObject {
           key TEXT PRIMARY KEY,
           value TEXT NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS accounts (
+          account_key TEXT PRIMARY KEY,
+          user_id TEXT NOT NULL UNIQUE,
+          platform TEXT NOT NULL,
+          platform_id TEXT NOT NULL,
+          platform_handle TEXT NOT NULL,
+          pin_hash TEXT NOT NULL DEFAULT '',
+          career_json TEXT NOT NULL DEFAULT '',
+          created_at INTEGER NOT NULL,
+          updated_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS quick_queue (
+          user_id TEXT PRIMARY KEY,
+          display_name TEXT NOT NULL,
+          platform TEXT NOT NULL DEFAULT '',
+          platform_handle TEXT NOT NULL DEFAULT '',
+          verified INTEGER NOT NULL DEFAULT 0,
+          playlist TEXT NOT NULL,
+          mode TEXT NOT NULL,
+          mmr INTEGER NOT NULL,
+          arena TEXT NOT NULL DEFAULT 'RANDOM_ALL',
+          squad_id TEXT NOT NULL DEFAULT '',
+          member_ids_json TEXT NOT NULL DEFAULT '[]',
+          joined_at INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS quick_matches (
+          match_id TEXT PRIMARY KEY,
+          data_json TEXT NOT NULL,
+          created_at INTEGER NOT NULL
+        );
       `);
 
       // Safe schema upgrade for existing Durable Object SQLite tables
       const alterCols = [
+        "ALTER TABLE users ADD COLUMN platform TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE users ADD COLUMN platform_id TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE users ADD COLUMN platform_handle TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE users ADD COLUMN verified INTEGER NOT NULL DEFAULT 0;",
         "ALTER TABLE leaderboard ADD COLUMN is_bot INTEGER NOT NULL DEFAULT 0;",
         "ALTER TABLE leaderboard ADD COLUMN bot_engine TEXT NOT NULL DEFAULT '';",
         "ALTER TABLE leaderboard ADD COLUMN role TEXT NOT NULL DEFAULT 'All-Rounder';",
@@ -252,6 +309,10 @@ export class KickoffHubDO extends DurableObject {
         "ALTER TABLE leaderboard ADD COLUMN shots INTEGER NOT NULL DEFAULT 0;",
         "ALTER TABLE leaderboard ADD COLUMN recent_matches_json TEXT NOT NULL DEFAULT '[]';",
         "ALTER TABLE leaderboard ADD COLUMN mmr_history_json TEXT NOT NULL DEFAULT '[]';",
+        "ALTER TABLE leaderboard ADD COLUMN platform TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE leaderboard ADD COLUMN platform_id TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE leaderboard ADD COLUMN platform_handle TEXT NOT NULL DEFAULT '';",
+        "ALTER TABLE leaderboard ADD COLUMN verified INTEGER NOT NULL DEFAULT 0;",
       ];
       for (const sql of alterCols) {
         try {
@@ -259,48 +320,42 @@ export class KickoffHubDO extends DurableObject {
         } catch {}
       }
 
-      // Upgrade to 100% custom RLBot v5 51-bot roster (removes all Psyonix bots, preserves real players!)
-      const seedV5 = this.ctx.storage.sql
-        .exec("SELECT value FROM meta WHERE key = 'leaderboard_bots_v5'")
+      // One-time full clean progress reset for v1.4.0 (clears ALL players & bots for fresh standings!)
+      const resetV14 = this.ctx.storage.sql
+        .exec("SELECT value FROM meta WHERE key = 'season_reset_v1_4'")
         .toArray();
-      if (seedV5.length === 0) {
+      if (resetV14.length === 0) {
         const now = Date.now();
-        // Remove legacy Psyonix bot rows only (NEVER touches real human players!)
-        this.ctx.storage.sql.exec("DELETE FROM leaderboard WHERE is_bot = 1 AND user_id LIKE 'bot:psyonix_%'");
+        this.ctx.storage.sql.exec("DELETE FROM leaderboard");
+        this.ctx.storage.sql.exec("DELETE FROM tournaments");
+        this.ctx.storage.sql.exec("DELETE FROM quick_queue");
+        this.ctx.storage.sql.exec("DELETE FROM quick_matches");
+        this.ctx.storage.sql.exec("UPDATE accounts SET career_json = '', updated_at = ?", now);
         for (const bot of PERSISTENT_BOT_SEED) {
-          const existing = this.ctx.storage.sql
-            .exec("SELECT * FROM leaderboard WHERE user_id = ?", bot.botId)
-            .toArray()[0];
-          if (existing) {
-            this.ctx.storage.sql.exec(
-              "UPDATE leaderboard SET role = ?, consistency = ?, bot_engine = ? WHERE user_id = ?",
-              bot.role,
-              bot.consistency,
-              bot.botEngine,
-              bot.botId
-            );
-          } else {
-            this.ctx.storage.sql.exec(
-              `INSERT OR REPLACE INTO leaderboard
-               (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, role, consistency, goals, assists, saves, shots, recent_matches_json, mmr_history_json, updated_at)
-               VALUES (?, ?, 'AI#BOT', ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, ?, ?, 0, 0, 0, 0, '[]', ?, ?)`,
-              bot.botId,
-              bot.gamertag,
-              bot.color,
-              bot.baseMmr,
-              bot.baseMmr,
-              bot.baseMmr,
-              bot.baseMmr,
-              bot.botEngine,
-              bot.role,
-              bot.consistency,
-              JSON.stringify([bot.baseMmr]),
-              now
-            );
-          }
+          this.ctx.storage.sql.exec(
+            `INSERT OR REPLACE INTO leaderboard
+             (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, role, consistency, goals, assists, saves, shots, recent_matches_json, mmr_history_json, platform, platform_id, platform_handle, verified, updated_at)
+             VALUES (?, ?, 'AI#BOT', ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, ?, ?, 0, 0, 0, 0, '[]', ?, '', '', '', 0, ?)`,
+            bot.botId,
+            bot.gamertag,
+            bot.color,
+            bot.baseMmr,
+            bot.baseMmr,
+            bot.baseMmr,
+            bot.baseMmr,
+            bot.botEngine,
+            bot.role,
+            bot.consistency,
+            JSON.stringify([bot.baseMmr]),
+            now
+          );
         }
         this.ctx.storage.sql.exec(
           "INSERT OR REPLACE INTO meta (key, value) VALUES ('leaderboard_bots_v5', ?)",
+          String(now)
+        );
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO meta (key, value) VALUES ('season_reset_v1_4', ?)",
           String(now)
         );
       }
@@ -391,7 +446,7 @@ export class KickoffHubDO extends DurableObject {
   getUser(userId) {
     const rows = this.ctx.storage.sql
       .exec(
-        "SELECT user_id, display_name, friend_code, discord_handle, avatar_color FROM users WHERE user_id = ?",
+        "SELECT user_id, display_name, friend_code, discord_handle, avatar_color, platform, platform_id, platform_handle, verified FROM users WHERE user_id = ?",
         userId
       )
       .toArray();
@@ -403,13 +458,17 @@ export class KickoffHubDO extends DurableObject {
       friendCode: r.friend_code,
       discordHandle: r.discord_handle || undefined,
       avatarColor: r.avatar_color,
+      platform: normalizePlatform(r.platform) || undefined,
+      platformId: r.platform_id || undefined,
+      platformHandle: r.platform_handle || undefined,
+      verified: Boolean(r.verified),
     };
   }
 
   getUserByFriendCode(code) {
     const rows = this.ctx.storage.sql
       .exec(
-        "SELECT user_id, display_name, friend_code, discord_handle, avatar_color FROM users WHERE UPPER(friend_code) = ?",
+        "SELECT user_id, display_name, friend_code, discord_handle, avatar_color, platform, platform_id, platform_handle, verified FROM users WHERE UPPER(friend_code) = ?",
         code.toUpperCase()
       )
       .toArray();
@@ -421,6 +480,10 @@ export class KickoffHubDO extends DurableObject {
       friendCode: r.friend_code,
       discordHandle: r.discord_handle || undefined,
       avatarColor: r.avatar_color,
+      platform: normalizePlatform(r.platform) || undefined,
+      platformId: r.platform_id || undefined,
+      platformHandle: r.platform_handle || undefined,
+      verified: Boolean(r.verified),
     };
   }
 
@@ -492,10 +555,50 @@ export class KickoffHubDO extends DurableObject {
       ? JSON.stringify(stats.mmrHistory.slice(-24))
       : existing?.mmr_history_json || JSON.stringify([peakMmr]);
 
+    const platform = normalizePlatform(stats.platform ?? profile.platform ?? existing?.platform ?? "");
+    const platformId = String(stats.platformId ?? profile.platformId ?? existing?.platform_id ?? "").slice(0, 64);
+    const platformHandle = String(stats.platformHandle ?? profile.platformHandle ?? existing?.platform_handle ?? "").slice(0, 32);
+    const verified = stats.verified !== undefined ? (stats.verified ? 1 : 0) : profile.verified ? 1 : Number(existing?.verified ?? 0);
+
+    // Deduplicate human leaderboard rows so the same player NEVER shows up twice!
+    if (!isBot) {
+      if (platform && platformId) {
+        this.ctx.storage.sql.exec(
+          "DELETE FROM leaderboard WHERE is_bot = 0 AND user_id != ? AND platform = ? AND LOWER(platform_id) = LOWER(?)",
+          profile.userId,
+          platform,
+          platformId
+        );
+      }
+      if (verified) {
+        // Also remove stale unverified duplicate rows with the exact same display name
+        this.ctx.storage.sql.exec(
+          "DELETE FROM leaderboard WHERE is_bot = 0 AND user_id != ? AND verified = 0 AND LOWER(display_name) = LOWER(?)",
+          profile.userId,
+          profile.displayName
+        );
+      } else {
+        // Remove stale offline unverified duplicates with identical display name (e.g. old browser/device profile)
+        const onlineIds = this.getOnlineSocketMap();
+        const dupes = this.ctx.storage.sql
+          .exec(
+            "SELECT user_id FROM leaderboard WHERE is_bot = 0 AND user_id != ? AND verified = 0 AND LOWER(display_name) = LOWER(?)",
+            profile.userId,
+            profile.displayName
+          )
+          .toArray();
+        for (const d of dupes) {
+          if (!onlineIds.has(d.user_id)) {
+            this.ctx.storage.sql.exec("DELETE FROM leaderboard WHERE user_id = ?", d.user_id);
+          }
+        }
+      }
+    }
+
     this.ctx.storage.sql.exec(
       `INSERT OR REPLACE INTO leaderboard
-       (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, role, consistency, goals, assists, saves, shots, recent_matches_json, mmr_history_json, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, role, consistency, goals, assists, saves, shots, recent_matches_json, mmr_history_json, platform, platform_id, platform_handle, verified, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       profile.userId,
       profile.displayName,
       profile.friendCode,
@@ -517,6 +620,10 @@ export class KickoffHubDO extends DurableObject {
       shots,
       recentMatchesJson,
       mmrHistoryJson,
+      platform,
+      platformId,
+      platformHandle,
+      verified,
       Date.now()
     );
   }
@@ -647,9 +754,22 @@ export class KickoffHubDO extends DurableObject {
   getLeaderboard() {
     const onlineMap = this.getOnlineSocketMap();
     const rows = this.ctx.storage.sql
-      .exec("SELECT * FROM leaderboard ORDER BY peak_mmr DESC, tournament_wins DESC, wins DESC LIMIT 150")
+      .exec("SELECT * FROM leaderboard ORDER BY peak_mmr DESC, tournament_wins DESC, wins DESC, updated_at DESC LIMIT 200")
       .toArray();
-    return rows.map((r, idx) => {
+    const seenHumanKeys = new Set();
+    const deduped = [];
+    for (const r of rows) {
+      if (!r.is_bot) {
+        const key =
+          r.platform && r.platform_id
+            ? `acct:${String(r.platform).toLowerCase()}:${String(r.platform_id).toLowerCase()}`
+            : `name:${String(r.display_name || "").trim().toLowerCase()}`;
+        if (seenHumanKeys.has(key)) continue;
+        seenHumanKeys.add(key);
+      }
+      deduped.push(r);
+    }
+    return deduped.map((r, idx) => {
       let recentMatches = [];
       let mmrHistory = [];
       try {
@@ -682,9 +802,56 @@ export class KickoffHubDO extends DurableObject {
         shots: Number(r.shots ?? 0),
         recentMatches: Array.isArray(recentMatches) ? recentMatches : [],
         mmrHistory: Array.isArray(mmrHistory) ? mmrHistory : [],
+        platform: normalizePlatform(r.platform) || undefined,
+        platformId: r.platform_id || undefined,
+        platformHandle: r.platform_handle || undefined,
+        verified: Boolean(r.verified),
         updatedAt: r.updated_at,
       };
     });
+  }
+
+  areQuickMatchPeers(userA, userB) {
+    const cutoff = Date.now() - 2 * 60 * 60 * 1000;
+    this.ctx.storage.sql.exec("DELETE FROM quick_matches WHERE created_at < ?", cutoff);
+    const rows = this.ctx.storage.sql.exec("SELECT data_json FROM quick_matches").toArray();
+    for (const r of rows) {
+      try {
+        const qm = JSON.parse(r.data_json);
+        const allIds = new Set([...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])]);
+        if (allIds.has(userA) && allIds.has(userB)) return true;
+      } catch {}
+    }
+    return false;
+  }
+
+  pruneStaleQuickQueue() {
+    const online = this.getOnlineSocketMap();
+    const cutoff = Date.now() - 45_000;
+    const rows = this.ctx.storage.sql.exec("SELECT user_id, joined_at FROM quick_queue").toArray();
+    for (const r of rows) {
+      if (!online.has(r.user_id) || Number(r.joined_at) < cutoff) {
+        this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ?", r.user_id);
+      }
+    }
+  }
+
+  broadcastQuickQueueCounts() {
+    const online = this.getOnlineSocketMap();
+    const rows = this.ctx.storage.sql.exec("SELECT user_id, mode, playlist FROM quick_queue").toArray();
+    for (const r of rows) {
+      const ws = online.get(r.user_id);
+      if (!ws) continue;
+      const sameMode = rows.filter((x) => x.mode === r.mode).length;
+      this.sendJson(ws, {
+        type: "QUICK_QUEUE_STATUS",
+        queued: true,
+        mode: r.mode,
+        playlist: r.playlist,
+        onlineInQueue: sameMode,
+        totalInQueue: rows.length,
+      });
+    }
   }
 
   broadcastLeaderboard() {
@@ -952,7 +1119,35 @@ export class KickoffHubDO extends DurableObject {
           ? msg.discordHandle.trim().slice(0, 32)
           : null;
 
-      let profile = this.getUser(requestedId);
+      const platform = normalizePlatform(msg.platform);
+      const platformId =
+        typeof msg.platformId === "string" && msg.platformId.trim()
+          ? msg.platformId.trim().slice(0, 64)
+          : "";
+      const platformHandle =
+        typeof msg.platformHandle === "string" && msg.platformHandle.trim()
+          ? msg.platformHandle.trim().slice(0, 32)
+          : "";
+
+      // If client presents a verified platform account key, resolve its canonical userId automatically!
+      let canonicalUserId = requestedId;
+      let cloudCareer = null;
+      if (platform && platformId) {
+        const acctKey = `${platform}:${platformId.toLowerCase()}`;
+        const acctRow = this.ctx.storage.sql
+          .exec("SELECT user_id, career_json FROM accounts WHERE account_key = ?", acctKey)
+          .toArray()[0];
+        if (acctRow) {
+          canonicalUserId = acctRow.user_id;
+          if (acctRow.career_json) {
+            try {
+              cloudCareer = JSON.parse(acctRow.career_json);
+            } catch {}
+          }
+        }
+      }
+
+      let profile = this.getUser(canonicalUserId);
       if (!profile) {
         const existingCodes = new Set(
           this.ctx.storage.sql
@@ -964,38 +1159,65 @@ export class KickoffHubDO extends DurableObject {
         const friendCode = generateFriendCode(displayName, existingCodes);
         const avatarColor = AVATAR_PALETTE[totalUsers % AVATAR_PALETTE.length];
         this.ctx.storage.sql.exec(
-          "INSERT INTO users (user_id, display_name, friend_code, discord_handle, avatar_color, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-          requestedId,
+          "INSERT INTO users (user_id, display_name, friend_code, discord_handle, avatar_color, platform, platform_id, platform_handle, verified, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+          canonicalUserId,
           displayName,
           friendCode,
           discordHandle,
           avatarColor,
+          platform,
+          platformId,
+          platformHandle,
+          platform && platformId ? 1 : 0,
           Date.now()
         );
         profile = {
-          userId: requestedId,
+          userId: canonicalUserId,
           displayName,
           friendCode,
           discordHandle: discordHandle || undefined,
           avatarColor,
+          platform: platform || undefined,
+          platformId: platformId || undefined,
+          platformHandle: platformHandle || undefined,
+          verified: Boolean(platform && platformId),
         };
       } else {
         this.ctx.storage.sql.exec(
-          "UPDATE users SET display_name = ?, discord_handle = COALESCE(?, discord_handle) WHERE user_id = ?",
+          `UPDATE users SET
+             display_name = ?,
+             discord_handle = COALESCE(?, discord_handle),
+             platform = CASE WHEN ? != '' THEN ? ELSE platform END,
+             platform_id = CASE WHEN ? != '' THEN ? ELSE platform_id END,
+             platform_handle = CASE WHEN ? != '' THEN ? ELSE platform_handle END,
+             verified = CASE WHEN ? != '' AND ? != '' THEN 1 ELSE verified END
+           WHERE user_id = ?`,
           displayName,
           discordHandle,
-          requestedId
+          platform,
+          platform,
+          platformId,
+          platformId,
+          platformHandle,
+          platformHandle,
+          platform,
+          platformId,
+          canonicalUserId
         );
-        profile.displayName = displayName;
+        profile = this.getUser(canonicalUserId) || profile;
       }
 
       ws.serializeAttachment({ userId: profile.userId });
-      this.upsertLeaderboard(profile, msg.careerStats || {});
+      // Only upsert careerStats if the client is already on CURRENT_SEASON_EPOCH (never re-pollute post-reset!)
+      const clientEpoch = Number(msg.seasonEpoch ?? 0);
+      this.upsertLeaderboard(profile, clientEpoch >= CURRENT_SEASON_EPOCH ? msg.careerStats || {} : {});
       const room = this.findSquadByUser(profile.userId);
 
       this.sendJson(ws, {
         type: "AUTH_OK",
         profile,
+        seasonEpoch: CURRENT_SEASON_EPOCH,
+        cloudCareer,
         friends: this.getFriendViews(profile.userId),
         squad: room ? this.serializeSquad(room) : null,
         leaderboard: this.getLeaderboard(),
@@ -1015,6 +1237,343 @@ export class KickoffHubDO extends DurableObject {
     if (!me) return;
 
     switch (msg.type) {
+      case "VERIFY_PLATFORM_ACCOUNT": {
+        const platform = normalizePlatform(msg.platform);
+        const rawPlatformId = String(msg.platformId || "").trim().slice(0, 64);
+        const rawHandle = String(msg.platformHandle || msg.displayName || "").trim().slice(0, 32);
+        const pin = String(msg.pin || "").trim().slice(0, 24);
+        const localVerified = Boolean(msg.localVerified);
+
+        if (!platform) {
+          this.sendJson(ws, { type: "ACCOUNT_ERROR", message: "Choose Steam or Epic Games." });
+          break;
+        }
+        const platformId = rawPlatformId || rawHandle.toLowerCase().replace(/\s+/g, "_");
+        const platformHandle = rawHandle || rawPlatformId;
+        if (!platformId || !platformHandle) {
+          this.sendJson(ws, { type: "ACCOUNT_ERROR", message: "Enter your Steam or Epic Games username / ID." });
+          break;
+        }
+
+        const accountKey = `${platform}:${platformId.toLowerCase()}`;
+        const pinHash = pin ? await hashSyncPin(pin, accountKey) : "";
+        const now = Date.now();
+        const existingAcct = this.ctx.storage.sql
+          .exec("SELECT * FROM accounts WHERE account_key = ?", accountKey)
+          .toArray()[0];
+
+        if (existingAcct) {
+          // Cross-device sign-in! Verify either matching Sync PIN OR locally verified native SteamID64 / Epic EOS ID
+          const isStrongNativeId =
+            localVerified &&
+            ((platform === "steam" && /^7656\d{13}$/.test(platformId)) ||
+              (platform === "epic" && /^[a-f0-9]{16,64}$/i.test(platformId)));
+          const pinOk = !existingAcct.pin_hash || (pinHash && pinHash === existingAcct.pin_hash);
+
+          if (!pinOk && !isStrongNativeId) {
+            this.sendJson(ws, {
+              type: "ACCOUNT_ERROR",
+              message: "That Steam/Epic account already exists — enter its Sync PIN to sign in on this device.",
+            });
+            break;
+          }
+
+          const targetUserId = existingAcct.user_id;
+          // Remove the temporary unlinked device's duplicate leaderboard row if switching to canonical userId
+          if (targetUserId !== me.userId) {
+            this.ctx.storage.sql.exec("DELETE FROM leaderboard WHERE user_id = ? AND is_bot = 0", me.userId);
+          }
+
+          const nextDisplayName = String(msg.displayName || platformHandle).trim().slice(0, 24) || platformHandle;
+          this.ctx.storage.sql.exec(
+            `UPDATE users SET display_name = ?, platform = ?, platform_id = ?, platform_handle = ?, verified = 1 WHERE user_id = ?`,
+            nextDisplayName,
+            platform,
+            platformId,
+            platformHandle,
+            targetUserId
+          );
+          if (pinHash && !existingAcct.pin_hash) {
+            this.ctx.storage.sql.exec(
+              "UPDATE accounts SET pin_hash = ?, platform_handle = ?, updated_at = ? WHERE account_key = ?",
+              pinHash,
+              platformHandle,
+              now,
+              accountKey
+            );
+          } else {
+            this.ctx.storage.sql.exec(
+              "UPDATE accounts SET platform_handle = ?, updated_at = ? WHERE account_key = ?",
+              platformHandle,
+              now,
+              accountKey
+            );
+          }
+
+          ws.serializeAttachment({ userId: targetUserId });
+          const targetProfile = this.getUser(targetUserId);
+          let cloudCareer = null;
+          if (existingAcct.career_json) {
+            try {
+              cloudCareer = JSON.parse(existingAcct.career_json);
+            } catch {}
+          }
+          if (targetProfile) {
+            this.upsertLeaderboard(targetProfile, {
+              platform,
+              platformId,
+              platformHandle,
+              verified: true,
+            });
+          }
+          const room = this.findSquadByUser(targetUserId);
+          this.sendJson(ws, {
+            type: "ACCOUNT_VERIFIED",
+            mode: "signed_in",
+            profile: targetProfile,
+            seasonEpoch: CURRENT_SEASON_EPOCH,
+            cloudCareer,
+            friends: this.getFriendViews(targetUserId),
+            squad: room ? this.serializeSquad(room) : null,
+            leaderboard: this.getLeaderboard(),
+            tournaments: this.loadAllTournaments(),
+          });
+          this.broadcastLeaderboard();
+          break;
+        }
+
+        // First-time verification: link this Steam/Epic identity to the user's current profile
+        const nextDisplayName = String(msg.displayName || platformHandle).trim().slice(0, 24) || me.displayName;
+        // Remove any previous account link for this user_id if switching platform
+        this.ctx.storage.sql.exec("DELETE FROM accounts WHERE user_id = ?", me.userId);
+        this.ctx.storage.sql.exec(
+          `INSERT INTO accounts (account_key, user_id, platform, platform_id, platform_handle, pin_hash, career_json, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          accountKey,
+          me.userId,
+          platform,
+          platformId,
+          platformHandle,
+          pinHash,
+          msg.careerJson ? JSON.stringify(msg.careerJson) : "",
+          now,
+          now
+        );
+        this.ctx.storage.sql.exec(
+          `UPDATE users SET display_name = ?, platform = ?, platform_id = ?, platform_handle = ?, verified = 1 WHERE user_id = ?`,
+          nextDisplayName,
+          platform,
+          platformId,
+          platformHandle,
+          me.userId
+        );
+        const updatedProfile = this.getUser(me.userId);
+        if (updatedProfile) {
+          this.upsertLeaderboard(updatedProfile, {
+            ...(msg.careerStats || {}),
+            platform,
+            platformId,
+            platformHandle,
+            verified: true,
+          });
+        }
+        const room = this.findSquadByUser(me.userId);
+        this.sendJson(ws, {
+          type: "ACCOUNT_VERIFIED",
+          mode: "linked",
+          profile: updatedProfile,
+          seasonEpoch: CURRENT_SEASON_EPOCH,
+          cloudCareer: msg.careerJson || null,
+          friends: this.getFriendViews(me.userId),
+          squad: room ? this.serializeSquad(room) : null,
+          leaderboard: this.getLeaderboard(),
+          tournaments: this.loadAllTournaments(),
+        });
+        this.broadcastLeaderboard();
+        break;
+      }
+
+      case "SYNC_CLOUD_CAREER": {
+        if (msg.career && typeof msg.career === "object") {
+          this.ctx.storage.sql.exec(
+            "UPDATE accounts SET career_json = ?, updated_at = ? WHERE user_id = ?",
+            JSON.stringify(msg.career),
+            Date.now(),
+            me.userId
+          );
+        }
+        break;
+      }
+
+      case "QUICK_QUEUE_JOIN": {
+        this.pruneStaleQuickQueue();
+        const playlist = String(msg.playlist || "ranked_2v2");
+        const mode = normalizeMode(msg.mode || "2v2", "2v2");
+        const mmr = Math.max(100, Math.min(2500, Math.round(Number(msg.mmr || 600))));
+        const arena = String(msg.arena || "RANDOM_ALL");
+        const mySquad = this.findSquadByUser(me.userId);
+        const squadId = mySquad?.squadId || "";
+        const memberIds = mySquad ? mySquad.members.map((m) => m.userId) : [me.userId];
+        const now = Date.now();
+
+        // Check for a waiting live player in the same mode within MMR range!
+        const candidates = this.ctx.storage.sql
+          .exec("SELECT * FROM quick_queue WHERE user_id != ? AND mode = ? ORDER BY joined_at ASC", me.userId, mode)
+          .toArray();
+        const onlineMap = this.getOnlineSocketMap();
+        let matched = null;
+        for (const cand of candidates) {
+          if (!onlineMap.has(cand.user_id)) continue;
+          if (squadId && cand.squad_id === squadId) continue;
+          // Compatible playlists: quick matches anything, ranked matches ranked, casual matches casual
+          const sameBucket =
+            playlist.startsWith("quick") ||
+            cand.playlist.startsWith("quick") ||
+            (playlist.startsWith("ranked") && cand.playlist.startsWith("ranked")) ||
+            (playlist.startsWith("casual") && cand.playlist.startsWith("casual"));
+          if (!sameBucket) continue;
+          const waitedMs = now - Number(cand.joined_at || now);
+          const maxDiff = waitedMs >= 4000 ? 320 : 175;
+          if (Math.abs(Number(cand.mmr || 600) - mmr) <= maxDiff) {
+            matched = cand;
+            break;
+          }
+        }
+
+        if (matched) {
+          this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ? OR user_id = ?", me.userId, matched.user_id);
+          const matchId = `qm-${crypto.randomUUID().slice(0, 8)}`;
+          let blueUserIds = [matched.user_id];
+          try {
+            const parsed = JSON.parse(matched.member_ids_json || "[]");
+            if (Array.isArray(parsed) && parsed.length > 0) blueUserIds = parsed;
+          } catch {}
+          const orangeUserIds = memberIds;
+
+          const qmRecord = {
+            matchId,
+            playlist: playlist.startsWith("quick") ? matched.playlist : playlist,
+            mode,
+            arena: matched.arena && matched.arena !== "RANDOM_ALL" ? matched.arena : arena,
+            hostUserId: matched.user_id,
+            clientUserId: me.userId,
+            blueUserIds,
+            orangeUserIds,
+            createdAt: now,
+          };
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO quick_matches (match_id, data_json, created_at) VALUES (?, ?, ?)",
+            matchId,
+            JSON.stringify(qmRecord),
+            now
+          );
+
+          const hostWs = onlineMap.get(matched.user_id);
+          const hostPayload = {
+            type: "QUICK_MATCH_FOUND",
+            matchId,
+            role: "host",
+            playlist: qmRecord.playlist,
+            mode,
+            arena: qmRecord.arena,
+            blueHumanCount: blueUserIds.length,
+            orangeHumanCount: orangeUserIds.length,
+            peerUserIds: [...blueUserIds, ...orangeUserIds].filter((id) => id !== matched.user_id),
+            opponent: {
+              userId: me.userId,
+              displayName: me.displayName,
+              platform: me.platform,
+              platformHandle: me.platformHandle,
+              verified: me.verified,
+              mmr,
+            },
+          };
+          const clientPayload = {
+            type: "QUICK_MATCH_FOUND",
+            matchId,
+            role: "client",
+            playlist: qmRecord.playlist,
+            mode,
+            arena: qmRecord.arena,
+            blueHumanCount: blueUserIds.length,
+            orangeHumanCount: orangeUserIds.length,
+            peerUserIds: [...blueUserIds, ...orangeUserIds].filter((id) => id !== me.userId),
+            opponent: {
+              userId: matched.user_id,
+              displayName: matched.display_name,
+              platform: normalizePlatform(matched.platform) || undefined,
+              platformHandle: matched.platform_handle || undefined,
+              verified: Boolean(matched.verified),
+              mmr: Number(matched.mmr || 600),
+            },
+          };
+          if (hostWs) this.sendJson(hostWs, hostPayload);
+          this.sendJson(ws, clientPayload);
+          this.broadcastQuickQueueCounts();
+          break;
+        }
+
+        // Not matched immediately — enter live player search queue!
+        this.ctx.storage.sql.exec(
+          `INSERT OR REPLACE INTO quick_queue
+           (user_id, display_name, platform, platform_handle, verified, playlist, mode, mmr, arena, squad_id, member_ids_json, joined_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          me.userId,
+          me.displayName,
+          me.platform || "",
+          me.platformHandle || "",
+          me.verified ? 1 : 0,
+          playlist,
+          mode,
+          mmr,
+          arena,
+          squadId,
+          JSON.stringify(memberIds),
+          now
+        );
+        this.broadcastQuickQueueCounts();
+        break;
+      }
+
+      case "QUICK_QUEUE_LEAVE": {
+        this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ?", me.userId);
+        this.sendJson(ws, { type: "QUICK_QUEUE_STATUS", queued: false, onlineInQueue: 0, totalInQueue: 0 });
+        this.broadcastQuickQueueCounts();
+        break;
+      }
+
+      case "PUBLISH_QUICK_MATCH": {
+        const matchId = String(msg.matchId || "");
+        const row = this.ctx.storage.sql
+          .exec("SELECT data_json FROM quick_matches WHERE match_id = ?", matchId)
+          .toArray()[0];
+        if (!row) break;
+        const qm = JSON.parse(row.data_json);
+        if (qm.hostUserId !== me.userId) break;
+        const onlineMap = this.getOnlineSocketMap();
+        const teamAssignments = {};
+        for (const uid of qm.blueUserIds || []) teamAssignments[uid] = "blue";
+        for (const uid of qm.orangeUserIds || []) teamAssignments[uid] = "orange";
+        const enrichedMatch = {
+          ...(msg.match || {}),
+          hostUserId: me.userId,
+          teamAssignments,
+          quickMatchId: matchId,
+        };
+        const targets = [...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])].filter((id) => id !== me.userId);
+        for (const tid of targets) {
+          const tws = onlineMap.get(tid);
+          if (tws) {
+            this.sendJson(tws, {
+              type: "QUICK_MATCH_READY",
+              matchId,
+              match: enrichedMatch,
+            });
+          }
+        }
+        break;
+      }
+
       case "ADD_FRIEND": {
         const code = String(msg.friendCode || "").trim().toUpperCase();
         const target = this.getUserByFriendCode(code);
@@ -1536,6 +2095,9 @@ export class KickoffHubDO extends DurableObject {
       }
 
       case "SYNC_CAREER_STATS": {
+        if (Number(msg.seasonEpoch ?? 0) < CURRENT_SEASON_EPOCH) {
+          break;
+        }
         this.upsertLeaderboard(me, msg);
         this.broadcastLeaderboard();
         break;
@@ -1824,7 +2386,8 @@ export class KickoffHubDO extends DurableObject {
         const mySquad = this.findSquadByUser(me.userId);
         const allowed =
           (mySquad && mySquad.members.some((m) => m.userId === targetId)) ||
-          this.areTournamentOpponents(me.userId, targetId);
+          this.areTournamentOpponents(me.userId, targetId) ||
+          this.areQuickMatchPeers(me.userId, targetId);
         if (!allowed) return;
         const targetWs = this.getOnlineSocketMap().get(targetId);
         if (targetWs) {
@@ -1842,7 +2405,8 @@ export class KickoffHubDO extends DurableObject {
         const mySquad = this.findSquadByUser(me.userId);
         const allowed =
           (mySquad && mySquad.members.some((m) => m.userId === targetId)) ||
-          this.areTournamentOpponents(me.userId, targetId);
+          this.areTournamentOpponents(me.userId, targetId) ||
+          this.areQuickMatchPeers(me.userId, targetId);
         if (!allowed) return;
         const targetWs = this.getOnlineSocketMap().get(targetId);
         if (targetWs) {
@@ -1864,8 +2428,10 @@ export class KickoffHubDO extends DurableObject {
     try {
       const att = ws.deserializeAttachment();
       if (att?.userId) {
+        this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ?", att.userId);
         this.removeUserFromSquad(att.userId);
         this.notifyFriendsOf(att.userId);
+        this.broadcastQuickQueueCounts();
       }
     } catch {
       // ignore

@@ -7,6 +7,7 @@ import { FriendsDrawer } from "./components/FriendsDrawer";
 import { SetupModal } from "./components/SetupModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { EacBlockModal } from "./components/EacBlockModal";
+import { AccountVerifyModal } from "./components/AccountVerifyModal";
 import { PostMatchModal } from "./components/PostMatchModal";
 import { CompetitorTrackerModal } from "./components/CompetitorTrackerModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
@@ -101,6 +102,10 @@ export function App() {
       shots,
       recentMatches,
       mmrHistory: mmrHistory.length > 0 ? mmrHistory : [peakMmr],
+      platform: profile?.platform,
+      platformId: profile?.platformId,
+      platformHandle: profile?.platformHandle,
+      verified: profile?.verified,
       updatedAt: Date.now(),
     };
   }, [myStatsModalOpen, profile, leaderboard, career, displayName]);
@@ -169,6 +174,7 @@ export function App() {
       <FriendsDrawer />
       <SetupModal />
       <SettingsModal />
+      <AccountVerifyModal />
       <EacBlockModal />
 
       {postMatchModalOpen && latestMatchReport && (

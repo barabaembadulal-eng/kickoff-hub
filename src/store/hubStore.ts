@@ -16,10 +16,12 @@ import {
 } from "../lib/bakkesLoadout";
 import {
   parseModeSizes,
+  type AccountPlatform,
   type BotPlaystyle,
   type CareerProfile,
   type ComponentStatus,
   DetectedInstall,
+  type DetectedPlatformAccount,
   DifficultyTier,
   DiscoveredBot,
   FriendView,
@@ -96,6 +98,21 @@ interface HubStore {
   setActiveTab: (tab: HubTab) => void;
   friendsDrawerOpen: boolean;
   setFriendsDrawerOpen: (open: boolean) => void;
+  accountModalOpen: boolean;
+  setAccountModalOpen: (open: boolean) => void;
+  detectedAccounts: DetectedPlatformAccount[];
+  linkedAccount: { platform: AccountPlatform; platformId: string; platformHandle: string } | null;
+  accountAuthPending: boolean;
+  accountAuthError: string;
+  refreshDetectedAccounts: () => Promise<void>;
+  verifyPlatformAccount: (opts: {
+    platform: AccountPlatform;
+    platformId: string;
+    platformHandle: string;
+    pin?: string;
+    localVerified?: boolean;
+    displayName?: string;
+  }) => void;
   setupModalOpen: boolean;
   setSetupModalOpen: (open: boolean) => void;
   settingsModalOpen: boolean;
@@ -216,16 +233,27 @@ interface HubStore {
   queueState: {
     active: boolean;
     phase: "idle" | "searching" | "found" | "launching";
+    searchStage: "players" | "bots";
+    onlineInQueue: number;
     playlist: PlaylistId;
     mode: "1v1" | "2v2" | "3v3";
     elapsedSec: number;
     countdownSec: number;
     targetMmr: number;
+    quickMode: boolean;
+    matchedHumanOpponent: {
+      displayName: string;
+      platform?: AccountPlatform;
+      platformHandle?: string;
+      mmr: number;
+      role: "host" | "client";
+      matchId: string;
+    } | null;
   };
   refreshCareer: () => Promise<void>;
   calibrateSkillMmr: (mmr: number) => Promise<void>;
   syncCareerToLeaderboard: () => void;
-  startMatchQueue: (playlist: PlaylistId, mode: "1v1" | "2v2" | "3v3") => void;
+  startMatchQueue: (playlist: PlaylistId, mode: "1v1" | "2v2" | "3v3", quickMode?: boolean) => void;
   cancelMatchQueue: () => void;
   createTournament: (opts: { name: string; mode: "1v1" | "2v2" | "3v3"; maxTeams: 4 | 8 }) => void;
   registerTournament: (tournamentId: string) => void;
@@ -311,6 +339,65 @@ export const useHubStore = create<HubStore>((set, get) => ({
   setActiveTab: (activeTab) => set({ activeTab }),
   friendsDrawerOpen: false,
   setFriendsDrawerOpen: (friendsDrawerOpen) => set({ friendsDrawerOpen }),
+  accountModalOpen: false,
+  setAccountModalOpen: (accountModalOpen) => set({ accountModalOpen, accountAuthError: "" }),
+  detectedAccounts: [],
+  linkedAccount: loadLocalPref<{ platform: AccountPlatform; platformId: string; platformHandle: string } | null>(
+    "linkedAccount",
+    null
+  ),
+  accountAuthPending: false,
+  accountAuthError: "",
+  refreshDetectedAccounts: async () => {
+    try {
+      const res = await desktopApi.getDetectedAccounts();
+      const accounts = Array.isArray(res.accounts) ? res.accounts : [];
+      set({ detectedAccounts: accounts });
+      // Auto-suggest detected Steam/Epic persona if user still has default "Pilot" name
+      const st = get();
+      if (accounts.length > 0 && st.displayName === "Pilot") {
+        const primary = accounts[0];
+        if (primary.platformHandle && !primary.platformHandle.startsWith("Steam_")) {
+          saveLocalPref("displayName", primary.platformHandle.slice(0, 24));
+          set({ displayName: primary.platformHandle.slice(0, 24) });
+        }
+      }
+    } catch {
+      // optional when daemon offline
+    }
+  },
+  verifyPlatformAccount: (opts) => {
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      set({ accountAuthError: "Connect to Kickoff Hub server first." });
+      return;
+    }
+    const st = get();
+    set({ accountAuthPending: true, accountAuthError: "" });
+    const c = st.career;
+    const careerStats = c
+      ? {
+          mmr1v1: c.playlists.ranked_1v1?.mmr ?? 600,
+          mmr2v2: c.playlists.ranked_2v2?.mmr ?? 600,
+          mmr3v3: c.playlists.ranked_3v3?.mmr ?? 600,
+          wins: Object.values(c.playlists).reduce((a, p) => a + p.wins, 0),
+          losses: Object.values(c.playlists).reduce((a, p) => a + p.losses, 0),
+          tournamentWins: c.tournamentWins ?? 0,
+        }
+      : undefined;
+    signalingWs.send(
+      JSON.stringify({
+        type: "VERIFY_PLATFORM_ACCOUNT",
+        platform: opts.platform,
+        platformId: opts.platformId,
+        platformHandle: opts.platformHandle,
+        pin: opts.pin || "",
+        localVerified: Boolean(opts.localVerified),
+        displayName: opts.displayName || opts.platformHandle,
+        careerJson: c || null,
+        careerStats,
+      })
+    );
+  },
   setupModalOpen: false,
   setSetupModalOpen: (setupModalOpen) => set({ setupModalOpen }),
   settingsModalOpen: false,
@@ -637,11 +724,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
   queueState: {
     active: false,
     phase: "idle",
+    searchStage: "players",
+    onlineInQueue: 0,
     playlist: "ranked_2v2",
     mode: "2v2",
     elapsedSec: 0,
     countdownSec: 3,
     targetMmr: 600,
+    quickMode: false,
+    matchedHumanOpponent: null,
   },
 
   refreshCareer: async () => {
@@ -716,6 +807,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
     sendSignalingReliable({
       type: "SYNC_CAREER_STATS",
+      seasonEpoch: career.seasonEpoch ?? 2,
       mmr1v1: r1?.mmr ?? 600,
       mmr2v2: r2?.mmr ?? 600,
       mmr3v3: r3?.mmr ?? 600,
@@ -737,15 +829,26 @@ export const useHubStore = create<HubStore>((set, get) => ({
       clearInterval(queueInterval);
       queueInterval = null;
     }
+    sendSignalingReliable({ type: "QUICK_QUEUE_LEAVE" });
     if (get().squad && get().squad?.hostUserId === get().profile?.userId) {
       sendSignalingReliable({ type: "CANCEL_QUEUE" });
     }
     set((s) => ({
-      queueState: { ...s.queueState, active: false, phase: "idle", elapsedSec: 0, countdownSec: 3 },
+      queueState: {
+        ...s.queueState,
+        active: false,
+        phase: "idle",
+        searchStage: "players",
+        onlineInQueue: 0,
+        elapsedSec: 0,
+        countdownSec: 3,
+        quickMode: false,
+        matchedHumanOpponent: null,
+      },
     }));
   },
 
-  startMatchQueue: (playlist, mode) => {
+  startMatchQueue: (playlist, mode, quickMode = false) => {
     const s = get();
     if (s.launching || s.queueState.active) return;
     if (s.squad && s.profile?.userId && s.squad.hostUserId !== s.profile.userId) {
@@ -765,8 +868,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
     }
 
     const targetMmr = s.career?.playlists?.[playlist]?.mmr ?? 600;
-    // Authentic Rocket League queue duration: 12–22 seconds with live stages synced across squad
-    const searchDuration = 12 + Math.floor(Math.random() * 11);
+    // Phase 1: Search live real players with similar MMR first (8s in Quick Queue, 10s in Ranked/Casual)
+    // Phase 2: If no live player is searching in MMR range, seamlessly switch to MMR-matched Custom Bots!
+    const humanSearchWindowSec = quickMode ? 8 : 10;
+    const botFallbackDuration = humanSearchWindowSec + (quickMode ? 3 : 4 + Math.floor(Math.random() * 5));
     if (queueInterval) clearInterval(queueInterval);
 
     set({
@@ -774,12 +879,25 @@ export const useHubStore = create<HubStore>((set, get) => ({
       queueState: {
         active: true,
         phase: "searching",
+        searchStage: "players",
+        onlineInQueue: 1,
         playlist,
         mode,
         elapsedSec: 0,
         countdownSec: 3,
         targetMmr,
+        quickMode,
+        matchedHumanOpponent: null,
       },
+    });
+
+    // Enter live Cloudflare real-player matchmaking queue first!
+    sendSignalingReliable({
+      type: "QUICK_QUEUE_JOIN",
+      playlist: quickMode ? `quick_${mode}` : playlist,
+      mode,
+      mmr: targetMmr,
+      arena: s.selectedArena,
     });
 
     if (s.squad && s.squad.members.length > 1) {
@@ -794,6 +912,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
     let elapsed = 0;
     let countdown = 3;
+    let leftHumanQueue = false;
     queueInterval = setInterval(async () => {
       const cur = get().queueState;
       if (!cur.active) {
@@ -801,11 +920,25 @@ export const useHubStore = create<HubStore>((set, get) => ({
         queueInterval = null;
         return;
       }
+      // If a real live opponent was matched by Cloudflare DO, stop bot fallback loop!
+      if (cur.matchedHumanOpponent) {
+        if (queueInterval) clearInterval(queueInterval);
+        queueInterval = null;
+        return;
+      }
 
       if (cur.phase === "searching") {
         elapsed += 1;
-        if (elapsed >= searchDuration) {
-          set({ queueState: { ...cur, phase: "found", elapsedSec: elapsed, countdownSec: 3 } });
+        if (elapsed >= humanSearchWindowSec && !leftHumanQueue) {
+          leftHumanQueue = true;
+          sendSignalingReliable({ type: "QUICK_QUEUE_LEAVE" });
+          set({
+            queueState: { ...cur, searchStage: "bots", elapsedSec: elapsed, onlineInQueue: 0 },
+          });
+          return;
+        }
+        if (elapsed >= botFallbackDuration) {
+          set({ queueState: { ...cur, phase: "found", searchStage: "bots", elapsedSec: elapsed, countdownSec: 3 } });
           if (get().squad && (get().squad?.members.length ?? 0) > 1) {
             sendSignalingReliable({
               type: "BEGIN_QUEUE",
@@ -1057,6 +1190,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
   bootstrap: async () => {
     await get().refreshStatus();
     get().refreshCareer();
+    await get().refreshDetectedAccounts();
     get().refreshCloudServers();
     get().refreshRlLobbies();
     get().connectSignaling();
@@ -1151,6 +1285,22 @@ export const useHubStore = create<HubStore>((set, get) => ({
           };
           toast.warning(ev.message, { duration: 8000 });
         });
+        sseSource.addEventListener("match-voided", (e) => {
+          const ev = JSON.parse((e as MessageEvent).data) as {
+            reason: string;
+            blueScore: number;
+            orangeScore: number;
+          };
+          set({
+            inOfflineMatch: false,
+            launching: false,
+            launchStage: "idle",
+            launchPercent: 0,
+            launchMessage: "",
+            activeMatchInfo: null,
+          });
+          toast.info(ev.reason || "Match voided (0–0 / no opponent spawned) — 0 MMR lost.", { duration: 6000 });
+        });
         sseSource.addEventListener("match-completed", (e) => {
           const data = JSON.parse((e as MessageEvent).data) as {
             summary: MatchTelemetrySummary;
@@ -1166,6 +1316,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             launchPercent: 0,
           });
           get().syncCareerToLeaderboard();
+          sendSignalingReliable({ type: "SYNC_CLOUD_CAREER", career: data.career });
           if (data.summary.botMmrUpdates && data.summary.botMmrUpdates.length > 0) {
             sendSignalingReliable({
               type: "REPORT_BOT_MATCH_RESULTS",
@@ -1336,11 +1487,17 @@ export const useHubStore = create<HubStore>((set, get) => ({
             } catch {}
           }
         }, 15_000);
+        const linked = get().linkedAccount;
+        const primaryDetected = get().detectedAccounts[0];
         ws.send(
           JSON.stringify({
             type: "AUTH",
             userId: getOrCreateUserId(),
             displayName: get().displayName,
+            platform: linked?.platform || primaryDetected?.platform || "",
+            platformId: linked?.platformId || primaryDetected?.platformId || "",
+            platformHandle: linked?.platformHandle || primaryDetected?.platformHandle || "",
+            seasonEpoch: get().career?.seasonEpoch ?? 2,
           })
         );
       });
@@ -1349,6 +1506,18 @@ export const useHubStore = create<HubStore>((set, get) => ({
         const msg = JSON.parse(String(ev.data)) as Record<string, any>;
         switch (msg.type) {
           case "AUTH_OK": {
+            if (msg.profile?.userId) {
+              saveLocalPref("userId", msg.profile.userId);
+            }
+            if (msg.profile?.platform && msg.profile?.platformId && msg.profile?.platformHandle) {
+              const nextLinked = {
+                platform: msg.profile.platform as AccountPlatform,
+                platformId: String(msg.profile.platformId),
+                platformHandle: String(msg.profile.platformHandle),
+              };
+              saveLocalPref("linkedAccount", nextLinked);
+              set({ linkedAccount: nextLinked });
+            }
             set({
               profile: msg.profile,
               friends: msg.friends || [],
@@ -1356,6 +1525,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
               leaderboard: Array.isArray(msg.leaderboard) ? msg.leaderboard : get().leaderboard,
               tournaments: Array.isArray(msg.tournaments) ? msg.tournaments : get().tournaments,
             });
+            // If cloudCareer exists from verified cross-device account, restore it cleanly
+            if (msg.cloudCareer && typeof msg.cloudCareer === "object" && Number(msg.cloudCareer.seasonEpoch ?? 0) >= 2) {
+              try {
+                const res = await desktopApi.replaceCareer(msg.cloudCareer as CareerProfile);
+                set({ career: res.career });
+              } catch {}
+            }
             // Flush any queued squad/match signals that happened during reconnect!
             if (pendingSignalingQueue.length > 0 && ws.readyState === WebSocket.OPEN) {
               const queued = [...pendingSignalingQueue];
@@ -1376,6 +1552,153 @@ export const useHubStore = create<HubStore>((set, get) => ({
               authSquad.hostUserId !== msg.profile?.userId
             ) {
               get().joinLeaderActiveMatch(authSquad.activeMatch).catch(() => {});
+            }
+            break;
+          }
+          case "ACCOUNT_VERIFIED": {
+            const prof = msg.profile;
+            if (prof?.userId) saveLocalPref("userId", prof.userId);
+            if (prof?.displayName) saveLocalPref("displayName", prof.displayName);
+            const nextLinked =
+              prof?.platform && prof?.platformId && prof?.platformHandle
+                ? {
+                    platform: prof.platform as AccountPlatform,
+                    platformId: String(prof.platformId),
+                    platformHandle: String(prof.platformHandle),
+                  }
+                : get().linkedAccount;
+            if (nextLinked) saveLocalPref("linkedAccount", nextLinked);
+            set({
+              profile: prof,
+              displayName: prof?.displayName || get().displayName,
+              linkedAccount: nextLinked,
+              friends: msg.friends || get().friends,
+              squad: msg.squad ?? get().squad,
+              leaderboard: Array.isArray(msg.leaderboard) ? msg.leaderboard : get().leaderboard,
+              tournaments: Array.isArray(msg.tournaments) ? msg.tournaments : get().tournaments,
+              accountAuthPending: false,
+              accountAuthError: "",
+              accountModalOpen: false,
+            });
+            if (msg.cloudCareer && typeof msg.cloudCareer === "object" && Number(msg.cloudCareer.seasonEpoch ?? 0) >= 2) {
+              try {
+                const res = await desktopApi.replaceCareer(msg.cloudCareer as CareerProfile);
+                set({ career: res.career });
+              } catch {}
+            }
+            toast.success(
+              msg.mode === "signed_in"
+                ? `Signed in to verified ${String(prof?.platform || "").toUpperCase()} account (${prof?.platformHandle || prof?.displayName})!`
+                : `Verified ${String(prof?.platform || "").toUpperCase()} account linked (${prof?.platformHandle || prof?.displayName})!`
+            );
+            break;
+          }
+          case "ACCOUNT_ERROR": {
+            const errMsg = String(msg.message || "Verification failed");
+            set({ accountAuthPending: false, accountAuthError: errMsg });
+            toast.error(errMsg);
+            break;
+          }
+          case "QUICK_QUEUE_STATUS": {
+            set((s) => ({
+              queueState: s.queueState.active
+                ? { ...s.queueState, onlineInQueue: Number(msg.onlineInQueue ?? s.queueState.onlineInQueue) }
+                : s.queueState,
+            }));
+            break;
+          }
+          case "QUICK_MATCH_FOUND": {
+            if (queueInterval) {
+              clearInterval(queueInterval);
+              queueInterval = null;
+            }
+            const opp = msg.opponent || {};
+            const matchId = String(msg.matchId || "");
+            const role = msg.role === "host" ? "host" : "client";
+            const qMode = (msg.mode || "2v2") as "1v1" | "2v2" | "3v3";
+            const qPlaylist = (msg.playlist || `ranked_${qMode}`) as PlaylistId;
+            set((s) => ({
+              queueState: {
+                ...s.queueState,
+                active: true,
+                phase: "launching",
+                searchStage: "players",
+                mode: qMode,
+                playlist: qPlaylist,
+                matchedHumanOpponent: {
+                  displayName: String(opp.displayName || "Player"),
+                  platform: opp.platform,
+                  platformHandle: opp.platformHandle,
+                  mmr: Number(opp.mmr ?? 600),
+                  role,
+                  matchId,
+                },
+              },
+              launching: true,
+              launchPercent: 12,
+              launchStage: "verifying_no_eac",
+              launchMessage:
+                role === "host"
+                  ? `LIVE PLAYER FOUND: ${opp.displayName} (${opp.mmr} MMR) — hosting private match...`
+                  : `LIVE PLAYER FOUND: ${opp.displayName} (${opp.mmr} MMR) — joining private match...`,
+            }));
+            toast.success(`Live Opponent Found: ${opp.displayName} (${opp.mmr} MMR)!`);
+
+            if (role === "host") {
+              const st = get();
+              const resolvedArena = pickNextArena(msg.arena || st.selectedArena, st.recentArenas);
+              saveLocalPref("recentArenas", resolvedArena.nextRecent);
+              set({ recentArenas: resolvedArena.nextRecent });
+              const peerUserIds = Array.isArray(msg.peerUserIds) ? (msg.peerUserIds as string[]) : [];
+              try {
+                const result = await desktopApi.launchQueuedMatch({
+                  platform: st.selectedPlatform,
+                  playlist: qPlaylist,
+                  mode: qMode,
+                  mapUpk: resolvedArena.upk,
+                  playerMmr: Number(opp.mmr ?? st.queueState.targetMmr ?? 600),
+                  botPlaystyles: st.botPlaystyles,
+                  globalBotPlaystyle: st.globalBotPlaystyle,
+                  isSquad: true,
+                  squadBlueHumans: Number(msg.blueHumanCount ?? 1),
+                  squadOrangeHumans: Number(msg.orangeHumanCount ?? 1),
+                  hostTeam: "blue",
+                  allowedPeerIds: peerUserIds,
+                  launchBakkesMod: st.useBakkesModOffline,
+                });
+                set({
+                  inOfflineMatch: true,
+                  launching: false,
+                  launchPercent: 100,
+                  launchStage: "in_match",
+                  activeMatchInfo: result,
+                  queueState: { ...get().queueState, active: false, phase: "idle", matchedHumanOpponent: null },
+                });
+                sendSignalingReliable({
+                  type: "PUBLISH_QUICK_MATCH",
+                  matchId,
+                  match: result,
+                });
+              } catch (err) {
+                const em = err instanceof Error ? err.message : "Failed to host live player match";
+                set({
+                  launching: false,
+                  launchStage: "idle",
+                  launchPercent: 0,
+                  launchMessage: "",
+                  queueState: { ...get().queueState, active: false, phase: "idle", matchedHumanOpponent: null },
+                });
+                toast.error(em);
+              }
+            }
+            break;
+          }
+          case "QUICK_MATCH_READY": {
+            set((s) => ({
+              queueState: { ...s.queueState, active: false, phase: "idle", matchedHumanOpponent: null },
+            }));
+            if (msg.match) {
+              get().joinLeaderActiveMatch(msg.match).catch(() => {});
             }
             break;
           }

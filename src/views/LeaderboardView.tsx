@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { motion } from "motion/react";
-import { BarChart3, Bot, Crown, Radar, Search, Trophy, User } from "lucide-react";
+import { BarChart3, Bot, Crown, Radar, Search, ShieldCheck, Trophy, User } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 import {
   computeCompetitorRating,
@@ -15,26 +15,43 @@ type BoardSort = "peak" | "1v1" | "2v2" | "3v3" | "tournaments";
 type BoardFilter = "all" | "players" | "bots";
 
 export function LeaderboardView() {
-  const { leaderboard, profile, setMyStatsModalOpen } = useHubStore();
+  const { leaderboard, profile, setMyStatsModalOpen, setAccountModalOpen } = useHubStore();
   const [sortBy, setSortBy] = useState<BoardSort>("peak");
   const [filterBy, setFilterBy] = useState<BoardFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedEntry, setSelectedEntry] = useState<LeaderboardEntry | null>(null);
 
-  const counts = useMemo(() => {
-    const players = leaderboard.filter((e) => !e.isBot).length;
-    const bots = leaderboard.filter((e) => e.isBot).length;
-    return { all: leaderboard.length, players, bots };
+  // Defensive client-side deduplication so a human player NEVER renders twice
+  const dedupedBoard = useMemo(() => {
+    const seen = new Set<string>();
+    return leaderboard.filter((e) => {
+      if (e.isBot) return true;
+      const key =
+        e.platform && e.platformId
+          ? `acct:${e.platform}:${e.platformId.toLowerCase()}`
+          : `name:${e.displayName.trim().toLowerCase()}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
   }, [leaderboard]);
+
+  const counts = useMemo(() => {
+    const players = dedupedBoard.filter((e) => !e.isBot).length;
+    const bots = dedupedBoard.filter((e) => e.isBot).length;
+    return { all: dedupedBoard.length, players, bots };
+  }, [dedupedBoard]);
 
   const sorted = useMemo(() => {
     const q = searchQuery.trim().toLowerCase();
-    const filtered = leaderboard.filter((e) => {
+    const filtered = dedupedBoard.filter((e) => {
       if (filterBy === "players" && e.isBot) return false;
       if (filterBy === "bots" && !e.isBot) return false;
       if (!q) return true;
       return (
         e.displayName.toLowerCase().includes(q) ||
+        (e.platform || "").toLowerCase().includes(q) ||
+        (e.platformHandle || "").toLowerCase().includes(q) ||
         (e.botEngine || "").toLowerCase().includes(q) ||
         (e.role || "").toLowerCase().includes(q) ||
         getRankFromMmr(e.peakMmr).tierName.toLowerCase().includes(q)
@@ -49,7 +66,7 @@ export function LeaderboardView() {
       return b.peakMmr - a.peakMmr || b.wins - a.wins;
     });
     return copy;
-  }, [leaderboard, sortBy, filterBy, searchQuery]);
+  }, [dedupedBoard, sortBy, filterBy, searchQuery]);
 
   const getSortMmr = (e: LeaderboardEntry) =>
     sortBy === "1v1" ? e.mmr1v1 : sortBy === "2v2" ? e.mmr2v2 : sortBy === "3v3" ? e.mmr3v3 : e.peakMmr;
@@ -65,6 +82,16 @@ export function LeaderboardView() {
         </div>
 
         <div className="flex items-center gap-3 flex-wrap">
+          {!profile?.verified && (
+            <button
+              type="button"
+              onClick={() => setAccountModalOpen(true)}
+              className="h-9 px-3 rounded bg-[#151A26] hover:bg-[#1E2536] border border-sky-400/45 text-sky-200 font-fc text-xs tracking-wider flex items-center gap-1.5 press-scale"
+            >
+              <ShieldCheck className="w-3.5 h-3.5 text-sky-400" />
+              <span>LINK STEAM / EPIC</span>
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setMyStatsModalOpen(true)}
@@ -194,10 +221,24 @@ export function LeaderboardView() {
                             <span>BOT{entry.botEngine ? ` · ${entry.botEngine}` : ""}</span>
                           </span>
                         ) : (
-                          <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-fc tracking-wider text-emerald-300">
-                            <User className="w-2.5 h-2.5" />
-                            <span>{isMe ? "YOU · REAL PLAYER" : "REAL PLAYER"}</span>
-                          </span>
+                          <>
+                            <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded bg-emerald-500/20 border border-emerald-400/40 text-[9px] font-fc tracking-wider text-emerald-300">
+                              <User className="w-2.5 h-2.5" />
+                              <span>{isMe ? "YOU · REAL PLAYER" : "REAL PLAYER"}</span>
+                            </span>
+                            {entry.platform && (
+                              <span
+                                className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[9px] font-fc tracking-wider border ${
+                                  entry.platform === "steam"
+                                    ? "bg-sky-500/20 border-sky-400/40 text-sky-300"
+                                    : "bg-indigo-500/20 border-indigo-400/40 text-indigo-300"
+                                }`}
+                              >
+                                {entry.platform === "steam" ? "STEAM" : "EPIC"}
+                                {entry.platformHandle ? `: ${entry.platformHandle}` : ""}
+                              </span>
+                            )}
+                          </>
                         )}
                         <span className="text-[9px] font-mono-num px-1.5 py-0.5 rounded bg-white/6 text-[#C4CBD9]">
                           {consistency}% CONS · {rating.toFixed(2)} RTG
@@ -279,6 +320,22 @@ export function LeaderboardView() {
                               }`}
                             />
                             <span className="font-semibold text-white">{entry.displayName}</span>
+                            {!entry.isBot && entry.platform && (
+                              <span
+                                className={`text-[9px] font-fc px-1.5 py-0.5 rounded border ${
+                                  entry.platform === "steam"
+                                    ? "bg-sky-500/15 border-sky-400/40 text-sky-300"
+                                    : "bg-indigo-500/15 border-indigo-400/40 text-indigo-300"
+                                }`}
+                                title={`Verified ${entry.platform.toUpperCase()} account: ${entry.platformHandle || entry.displayName}`}
+                              >
+                                {entry.platform === "steam" ? "STEAM" : "EPIC"}
+                                {entry.platformHandle &&
+                                entry.platformHandle.toLowerCase() !== entry.displayName.toLowerCase()
+                                  ? ` · ${entry.platformHandle}`
+                                  : ""}
+                              </span>
+                            )}
                             {isMe && (
                               <span className="text-[9px] font-fc px-1.5 py-0.5 rounded bg-[#D9FF3F] text-[#090A0D]">
                                 YOU

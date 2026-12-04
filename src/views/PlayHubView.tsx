@@ -11,6 +11,7 @@ import {
   Swords,
   Users,
   X,
+  Zap,
 } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 import { ARENA_PRESETS, RANDOM_ALL_ARENA_KEY } from "../lib/catalog";
@@ -98,11 +99,18 @@ function formatQueueClock(totalSec: number): string {
   return `${mins}:${String(secs).padStart(2, "0")}`;
 }
 
-function describeQueueStage(elapsedSec: number, targetMmr: number): string {
-  if (elapsedSec < 5) return `SEARCHING PRIVATE POOL · ~${targetMmr} MMR`;
-  if (elapsedSec < 11) return `EXPANDING SKILL RANGE (±50 MMR)...`;
-  if (elapsedSec < 16) return `MATCHING CUSTOM RANKED BOTS & ROLES...`;
-  return `RESERVING ENCRYPTED PRIVATE ARENA...`;
+function describeQueueStage(
+  elapsedSec: number,
+  targetMmr: number,
+  searchStage: "players" | "bots",
+  onlineInQueue: number
+): string {
+  if (searchStage === "players") {
+    const qNote = onlineInQueue > 1 ? `${onlineInQueue} players searching` : "scanning live players";
+    if (elapsedSec < 5) return `LIVE PLAYER SEARCH · ~${targetMmr} MMR (${qNote})`;
+    return `EXPANDING LIVE PLAYER MMR (±300) · FALLBACK TO BOTS SOON...`;
+  }
+  return `NO LIVE PLAYER IN RANGE · MATCHING CUSTOM RANKED BOTS (~${targetMmr} MMR)...`;
 }
 
 export function PlayHubView() {
@@ -471,7 +479,7 @@ export function PlayHubView() {
               </div>
             </div>
 
-            <div className="w-full md:w-[340px] shrink-0">
+            <div className="w-full md:w-[400px] shrink-0">
               {queueState.active && queueState.phase !== "launching" ? (
                 <div className="space-y-2">
                   <div className="h-12 px-4 rounded bg-[#141925] border border-[#D9FF3F]/60 flex items-center justify-between">
@@ -479,14 +487,23 @@ export function PlayHubView() {
                       <Radio className="w-4 h-4 text-[#D9FF3F] animate-pulse shrink-0" />
                       <div className="min-w-0">
                         <div className="font-fc text-xs text-white tracking-wider truncate">
-                          {queueState.phase === "found"
-                            ? `MATCH FOUND · JOINING IN ${queueState.countdownSec}...`
-                            : `SEARCHING ${queueState.mode.toUpperCase()} · ${formatQueueClock(queueState.elapsedSec)}`}
+                          {queueState.matchedHumanOpponent
+                            ? `LIVE PLAYER: ${queueState.matchedHumanOpponent.displayName} (${queueState.matchedHumanOpponent.mmr} MMR)`
+                            : queueState.phase === "found"
+                              ? `MATCH FOUND · JOINING IN ${queueState.countdownSec}...`
+                              : `${queueState.quickMode ? "QUICK QUEUE" : "SEARCHING"} ${queueState.mode.toUpperCase()} · ${formatQueueClock(queueState.elapsedSec)}`}
                         </div>
                         <div className="font-mono-num text-[10px] text-[#8B94A7] truncate">
-                          {queueState.phase === "found"
-                            ? "PRIVATE ENCRYPTED ARENA READY"
-                            : describeQueueStage(queueState.elapsedSec, queueState.targetMmr)}
+                          {queueState.matchedHumanOpponent
+                            ? "CONNECTING TO LIVE ENCRYPTED PRIVATE ARENA..."
+                            : queueState.phase === "found"
+                              ? "CUSTOM RANKED BOT ARENA READY"
+                              : describeQueueStage(
+                                  queueState.elapsedSec,
+                                  queueState.targetMmr,
+                                  queueState.searchStage,
+                                  queueState.onlineInQueue
+                                )}
                         </div>
                       </div>
                     </div>
@@ -576,19 +593,31 @@ export function PlayHubView() {
                   <span>JOIN PARTY LEADER&apos;S MATCH</span>
                 </button>
               ) : (
-                <button
-                  type="button"
-                  disabled={!isLeader}
-                  onClick={() => startMatchQueue(selectedPlaylist, selectedCardMode)}
-                  className="w-full h-12 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] disabled:opacity-40 text-[#090A0D] font-fc text-base tracking-wide flex items-center justify-center gap-2 press-scale"
-                >
-                  <Play className="w-4 h-4 fill-current" />
-                  <span>
-                    {!isLeader
-                      ? "WAITING FOR PARTY LEADER"
-                      : `FIND ${isCasual ? "CASUAL" : "RANKED"} ${selectedCardMode.toUpperCase()} MATCH`}
-                  </span>
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    disabled={!isLeader}
+                    onClick={() => startMatchQueue(selectedPlaylist, selectedCardMode, true)}
+                    title="Search live real players near your MMR first — switches to Custom Ranked Bots if none found"
+                    className="h-12 px-4 rounded bg-[#161D2C] hover:bg-[#1F2940] disabled:opacity-40 border border-[#D9FF3F]/60 text-[#D9FF3F] font-fc text-xs tracking-wider flex items-center justify-center gap-1.5 shrink-0 press-scale"
+                  >
+                    <Zap className="w-4 h-4 fill-current" />
+                    <span>QUICK QUEUE</span>
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!isLeader}
+                    onClick={() => startMatchQueue(selectedPlaylist, selectedCardMode, false)}
+                    className="flex-1 h-12 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] disabled:opacity-40 text-[#090A0D] font-fc text-sm sm:text-base tracking-wide flex items-center justify-center gap-2 press-scale"
+                  >
+                    <Play className="w-4 h-4 fill-current" />
+                    <span>
+                      {!isLeader
+                        ? "WAITING FOR PARTY LEADER"
+                        : `FIND ${isCasual ? "CASUAL" : "RANKED"} ${selectedCardMode.toUpperCase()}`}
+                    </span>
+                  </button>
+                </div>
               )}
               {launching && launchMessage && (
                 <div className="text-[11px] text-[#8B94A7] mt-1.5 truncate">{launchMessage}</div>
