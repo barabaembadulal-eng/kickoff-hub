@@ -112,6 +112,7 @@ export interface MatchTelemetrySummary {
   timestamp: number;
   playlist: PlaylistId;
   mode: string;
+  matchFormat?: "long" | "short";
   arena: string;
   won: boolean;
   blueScore: number;
@@ -706,6 +707,7 @@ export function recordCompletedMatchInCareer(summary: MatchTelemetrySummary): Ca
 export interface TelemetrySessionMeta {
   playlist: PlaylistId;
   mode: string;
+  matchFormat?: "long" | "short";
   arena: string;
   playerMmr: number;
   opponentAvgMmr: number;
@@ -718,6 +720,36 @@ export interface TelemetrySessionMeta {
 
 export const MERCY_WARNING_DIFF = 20;
 export const MERCY_CLOSE_DIFF = 21;
+
+/**
+ * Pure FACEIT-style Half-Time Forfeit unlock evaluator.
+ * - Long Match (5:00): unlocks after half the game (2:30 played = 150s elapsed or <= 150s left).
+ * - Short Match (First to 5): unlocks after 1:15 (75s) played OR once opponent reaches 3 goals.
+ */
+export function evaluateForfeitEligibility(params: {
+  matchFormat: "long" | "short";
+  activePlaySeconds: number;
+  gameTimeRemaining: number;
+  oppScore: number;
+  isOvertime?: boolean;
+}): { unlocked: boolean; unlockInSec: number } {
+  if (params.isOvertime) return { unlocked: true, unlockInSec: 0 };
+  const elapsedClock = params.gameTimeRemaining > 0 && params.gameTimeRemaining <= 300
+    ? 300 - params.gameTimeRemaining
+    : params.activePlaySeconds;
+  const effectiveElapsed = Math.max(params.activePlaySeconds, elapsedClock);
+  if (params.matchFormat === "short") {
+    if (params.oppScore >= 3 || effectiveElapsed >= 75) {
+      return { unlocked: true, unlockInSec: 0 };
+    }
+    return { unlocked: false, unlockInSec: Math.max(1, Math.ceil(75 - effectiveElapsed)) };
+  }
+  // Long 5:00 match -> unlocks at 2:30 (150s)
+  if (effectiveElapsed >= 150) {
+    return { unlocked: true, unlockInSec: 0 };
+  }
+  return { unlocked: false, unlockInSec: Math.max(1, Math.ceil(150 - effectiveElapsed)) };
+}
 
 /**
  * Pure deterministic early-leave / forfeit MMR protection evaluator.
@@ -810,8 +842,9 @@ export function computeBotMmrUpdates(params: {
   humanMmr: number;
   playlist: PlaylistId;
   isOvertime: boolean;
+  matchFormat?: "long" | "short";
 }): BotMmrUpdate[] {
-  const { botParticipants, blueScore, orangeScore, humanTeam, humanMmr, playlist, isOvertime } = params;
+  const { botParticipants, blueScore, orangeScore, humanTeam, humanMmr, playlist, isOvertime, matchFormat } = params;
   if (!botParticipants || botParticipants.length === 0) return [];
   const isCasual = playlist.startsWith("casual");
 
@@ -841,6 +874,7 @@ export function computeBotMmrUpdates(params: {
       isCasual,
       matchesPlayed: 20,
       isOvertime,
+      matchFormat,
     });
     return {
       botId: bot.botId,
@@ -889,6 +923,19 @@ export class LiveMatchTelemetryObserver {
   private meta: TelemetrySessionMeta | null = null;
   private onMatchCompleted?: (summary: MatchTelemetrySummary, career: CareerProfile) => void;
   private onMatchVoided?: (event: { reason: string; blueScore: number; orangeScore: number }) => void;
+  private onLiveHudTick?: (payload: {
+    playlist: string;
+    mode: string;
+    matchFormat: "long" | "short";
+    blueScore: number;
+    orangeScore: number;
+    gameTimeRemaining: number;
+    activePlaySeconds: number;
+    isOvertime: boolean;
+    forfeitUnlocked: boolean;
+    forfeitUnlockInSec: number;
+  }) => void;
+  private lastHudEmitWallMs = 0;
   private onMercyWarning?: (event: MercyWarningEvent) => void;
   private onMercyCleared?: () => void;
 
@@ -946,6 +993,18 @@ export class LiveMatchTelemetryObserver {
     onMatchCompleted: (summary: MatchTelemetrySummary, career: CareerProfile) => void,
     hooks?: {
       onMatchVoided?: (event: { reason: string; blueScore: number; orangeScore: number }) => void;
+      onLiveHudTick?: (payload: {
+        playlist: string;
+        mode: string;
+        matchFormat: "long" | "short";
+        blueScore: number;
+        orangeScore: number;
+        gameTimeRemaining: number;
+        activePlaySeconds: number;
+        isOvertime: boolean;
+        forfeitUnlocked: boolean;
+        forfeitUnlockInSec: number;
+      }) => void;
       onMercyWarning?: (event: MercyWarningEvent) => void;
       onMercyCleared?: () => void;
     }
@@ -954,6 +1013,7 @@ export class LiveMatchTelemetryObserver {
     this.meta = meta;
     this.onMatchCompleted = onMatchCompleted;
     this.onMatchVoided = hooks?.onMatchVoided;
+    this.onLiveHudTick = hooks?.onLiveHudTick;
     this.onMercyWarning = hooks?.onMercyWarning;
     this.onMercyCleared = hooks?.onMercyCleared;
     this.active = true;
@@ -1055,6 +1115,7 @@ export class LiveMatchTelemetryObserver {
     this.lastActiveElapsedSec = null;
     this.opponentCarsSeen = 0;
     this.spawnedBotCount = 0;
+    this.lastHudEmitWallMs = 0;
     this.boostSum = 0;
     this.zeroBoostSamples = 0;
     this.fullBoostSamples = 0;
@@ -1198,6 +1259,33 @@ export class LiveMatchTelemetryObserver {
 
     if (gp.matchPhase === 2) {
       this.lastKickoffSec = gp.secondsElapsed;
+    }
+
+    // Emit live FACEIT-style In-Game HUD state at ~2Hz (ultra lightweight)
+    const nowWall = Date.now();
+    if (this.meta && this.onLiveHudTick && nowWall - this.lastHudEmitWallMs >= 500 && gp.matchPhase >= 1 && gp.matchPhase <= 6) {
+      this.lastHudEmitWallMs = nowWall;
+      const oppScoreNow = humanTeam === 0 ? gp.orangeScore : gp.blueScore;
+      const matchFmt = this.meta.matchFormat === "short" ? "short" : "long";
+      const ff = evaluateForfeitEligibility({
+        matchFormat: matchFmt,
+        activePlaySeconds: this.activePlaySeconds,
+        gameTimeRemaining: gp.gameTimeRemaining,
+        oppScore: oppScoreNow,
+        isOvertime: gp.isOvertime,
+      });
+      this.onLiveHudTick({
+        playlist: this.meta.playlist,
+        mode: this.meta.mode,
+        matchFormat: matchFmt,
+        blueScore: gp.blueScore,
+        orangeScore: gp.orangeScore,
+        gameTimeRemaining: Math.max(0, Math.round(gp.gameTimeRemaining)),
+        activePlaySeconds: Math.round(this.activePlaySeconds),
+        isOvertime: gp.isOvertime,
+        forfeitUnlocked: ff.unlocked,
+        forfeitUnlockInSec: ff.unlockInSec,
+      });
     }
 
     // Track per-bot peak scoreboards so every bot's real Goals/Assists/Saves/Shots sync to the Tracker!
@@ -1440,6 +1528,7 @@ export class LiveMatchTelemetryObserver {
     const mmrBefore = plBefore?.mmr ?? this.meta.playerMmr;
     const isCasual = this.meta.playlist.startsWith("casual");
 
+    const matchFormat = this.meta.matchFormat === "short" ? "short" : "long";
     const mmrRes = calculateMmrDelta({
       playerMmr: mmrBefore,
       opponentMmr: this.meta.opponentAvgMmr,
@@ -1449,6 +1538,7 @@ export class LiveMatchTelemetryObserver {
       isCasual,
       matchesPlayed: plBefore?.matchesPlayed ?? 0,
       isOvertime: gp.isOvertime || endReason === "overtime",
+      matchFormat,
     });
 
     const rawBotUpdates = computeBotMmrUpdates({
@@ -1459,6 +1549,7 @@ export class LiveMatchTelemetryObserver {
       humanMmr: mmrBefore,
       playlist: this.meta.playlist,
       isOvertime: gp.isOvertime || endReason === "overtime",
+      matchFormat,
     });
 
     const botMmrUpdates: BotMmrUpdate[] = rawBotUpdates.map((b) => {
@@ -1553,6 +1644,7 @@ export class LiveMatchTelemetryObserver {
       timestamp: Date.now(),
       playlist: this.meta.playlist,
       mode: this.meta.mode,
+      matchFormat,
       arena: this.meta.arena,
       won,
       blueScore: gp.blueScore,
@@ -1581,6 +1673,22 @@ export class LiveMatchTelemetryObserver {
     this.onMatchCompleted?.(summary, updatedCareer);
     this.stop();
     return { summary, career: updatedCareer };
+  }
+
+  getForfeitEligibility(): { unlocked: boolean; unlockInSec: number; active: boolean } {
+    if (!this.active || !this.meta) return { unlocked: false, unlockInSec: 150, active: false };
+    const gp = this.latestPacket;
+    const human = gp?.players.find((p) => !p.isBot) || null;
+    const humanTeam: 0 | 1 = human && human.team === 1 ? 1 : this.lastHumanState?.team ?? 0;
+    const oppScore = gp ? (humanTeam === 0 ? gp.orangeScore : gp.blueScore) : 0;
+    const res = evaluateForfeitEligibility({
+      matchFormat: this.meta.matchFormat === "short" ? "short" : "long",
+      activePlaySeconds: this.activePlaySeconds,
+      gameTimeRemaining: gp?.gameTimeRemaining ?? 300,
+      oppScore,
+      isOvertime: gp?.isOvertime,
+    });
+    return { ...res, active: true };
   }
 
   getSpawnedBotCount(): number {
@@ -1638,6 +1746,7 @@ export class LiveMatchTelemetryObserver {
 export function recordSquadClientMatchResult(params: {
   playlist: PlaylistId;
   mode: string;
+  matchFormat?: "long" | "short";
   arena: string;
   blueScore: number;
   orangeScore: number;
@@ -1667,6 +1776,7 @@ export function recordSquadClientMatchResult(params: {
     isCasual,
     matchesPlayed: plBefore?.matchesPlayed ?? 0,
     isOvertime: params.isOvertime || params.endReason === "overtime",
+    matchFormat: params.matchFormat === "short" ? "short" : "long",
   });
 
   const sb = {
@@ -1684,6 +1794,7 @@ export function recordSquadClientMatchResult(params: {
     timestamp: Date.now(),
     playlist: params.playlist,
     mode: params.mode,
+    matchFormat: params.matchFormat === "short" ? "short" : "long",
     arena: params.arena,
     won,
     blueScore: params.blueScore,

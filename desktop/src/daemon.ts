@@ -46,15 +46,19 @@ import {
 } from "./botHealth.ts";
 import {
   closeHubWindow,
+  hideInGameHud,
   hideMercyWarningPopup,
+  invokeInGameForfeit,
   minimizeHubAndFocusRocketLeague,
+  registerInGameForfeitHandler,
   registerNativeWindowController,
   restoreHubWindow,
   setTrackedHubWindowPid,
   showMercyWarningPopup,
   toggleHubFullscreen,
+  updateInGameHud,
 } from "./windowManager.ts";
-export { registerNativeWindowController };
+export { registerNativeWindowController, invokeInGameForfeit };
 import {
   resolvePermanentBotIdentity,
   selectMmrMatchedBots,
@@ -273,6 +277,41 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
   const exitOnShutdown = options.exitOnShutdown ?? true;
   const defaultSignalingUrl = process.env.KICKOFF_SIGNALING_URL || DEFAULT_CLOUDFLARE_WS;
 
+  const executeInGameForfeit = async (): Promise<{ ok: boolean; message: string }> => {
+    const elig = telemetryObserver.getForfeitEligibility();
+    if (!elig.active) {
+      return { ok: false, message: "No active match to forfeit." };
+    }
+    if (!elig.unlocked) {
+      const m = Math.floor(elig.unlockInSec / 60);
+      const s = String(elig.unlockInSec % 60).padStart(2, "0");
+      return { ok: false, message: `Forfeit unlocks in ${m}:${s}` };
+    }
+    const forced = telemetryObserver.forceFinalize("forfeit");
+    telemetryObserver.stop();
+    hideInGameHud();
+    hideMercyWarningPopup();
+    broadcastSse("mercy-cleared", { ok: true });
+    await rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+    await rlbotController.stopMatch(false).catch(() => {});
+    if (activeHostTunnel) {
+      activeHostTunnel.close();
+      activeHostTunnel = null;
+    }
+    if (activeClientTunnel) {
+      activeClientTunnel.close();
+      activeClientTunnel = null;
+    }
+    restoreHubWindow().catch(() => {});
+    broadcastSse("launch-stage", {
+      stage: "idle",
+      percent: 0,
+      message: forced ? "Match forfeited — returning to Hub" : "Match ended — returning to Hub",
+    });
+    return { ok: true, message: "Match forfeited." };
+  };
+  registerInGameForfeitHandler(executeInGameForfeit);
+
   const server = http.createServer(async (req, res) => {
     const urlObj = new URL(req.url || "/", `http://127.0.0.1:${effectivePort}`);
     const pathname = urlObj.pathname;
@@ -308,7 +347,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.7.0",
+          appVersion: "1.8.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -467,6 +506,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const mode = /^[1-3]v[1-3]$/i.test(String(body.mode || ""))
           ? (String(body.mode).toLowerCase() as "1v1" | "2v2" | "3v3")
           : "2v2";
+        const matchFormat: "long" | "short" = body.matchFormat === "short" ? "short" : "long";
         const teamSize = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
         const mapUpk = String(body.mapUpk || "Stadium_P");
         const isSquad = Boolean(body.isSquad);
@@ -489,6 +529,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           activeClientTunnel = null;
         }
         telemetryObserver.stop();
+        hideInGameHud();
 
         broadcastSse("launch-stage", {
           stage: "verifying_no_eac",
@@ -615,6 +656,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             {
               playlist,
               mode,
+              matchFormat,
               arena: mapUpk,
               playerMmr,
               opponentAvgMmr,
@@ -625,6 +667,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               tournamentMatchId,
             },
             (summary, updatedCareer) => {
+              hideInGameHud();
               hideMercyWarningPopup();
               broadcastSse("mercy-cleared", { ok: true });
               broadcastSse("match-completed", { summary, career: updatedCareer });
@@ -655,6 +698,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             },
             {
               onMatchVoided: (ev) => {
+                hideInGameHud();
                 hideMercyWarningPopup();
                 broadcastSse("mercy-cleared", { ok: true });
                 broadcastSse("match-voided", ev);
@@ -685,6 +729,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                 hideMercyWarningPopup();
                 broadcastSse("mercy-cleared", { ok: true });
               },
+              onLiveHudTick: (hud) => {
+                updateInGameHud(hud);
+              },
             }
           );
         };
@@ -702,7 +749,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             matchLength: "FiveMinutes",
             boostAmount: "NormalBoost",
             gameSpeed: "Default",
-            maxScore: "Unlimited",
+            maxScore: matchFormat === "short" ? "FiveGoals" : "Unlimited",
             skipReplays: false,
             launcher: effectiveLauncher,
             launcherArg: effectiveLauncherArg,
@@ -738,7 +785,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               matchLength: "FiveMinutes",
               boostAmount: "NormalBoost",
               gameSpeed: "Default",
-              maxScore: "Unlimited",
+              maxScore: matchFormat === "short" ? "FiveGoals" : "Unlimited",
               skipReplays: false,
               launcher: "NoLaunch",
             });
@@ -814,7 +861,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               message: "Rocket League ready — creating Private Server...",
             });
           },
-          getCommands: async () => [buildLanHostCommand(mapUpk, [], matchPassword)],
+          getCommands: async () => [
+            buildLanHostCommand(mapUpk, matchFormat === "short" ? ["Max5"] : [], matchPassword),
+          ],
           onSecondFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "spawning_bots",
@@ -836,7 +885,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             matchLength: "FiveMinutes",
             boostAmount: "NormalBoost",
             gameSpeed: "Default",
-            maxScore: "Unlimited",
+            maxScore: matchFormat === "short" ? "FiveGoals" : "Unlimited",
             skipReplays: false,
             launcher: "NoLaunch",
           });
@@ -1089,6 +1138,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             },
             {
               onMatchVoided: (ev) => {
+                hideInGameHud();
                 hideMercyWarningPopup();
                 broadcastSse("mercy-cleared", { ok: true });
                 broadcastSse("match-voided", ev);
@@ -1219,6 +1269,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               botParticipants: customBotParticipants,
             },
             (summary, updatedCareer) => {
+              hideInGameHud();
               hideMercyWarningPopup();
               broadcastSse("mercy-cleared", { ok: true });
               broadcastSse("match-completed", { summary, career: updatedCareer });
@@ -1244,6 +1295,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             },
             {
               onMatchVoided: (ev) => {
+                hideInGameHud();
                 hideMercyWarningPopup();
                 broadcastSse("mercy-cleared", { ok: true });
                 broadcastSse("match-voided", ev);
@@ -1273,6 +1325,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               onMercyCleared: () => {
                 hideMercyWarningPopup();
                 broadcastSse("mercy-cleared", { ok: true });
+              },
+              onLiveHudTick: (hud) => {
+                updateInGameHud(hud);
               },
             }
           );
@@ -1668,6 +1723,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           {
             playlist: joinPlaylist,
             mode: String(body.mode || "2v2"),
+            matchFormat: body.matchFormat === "short" ? "short" : "long",
             arena: String(body.mapUpk || "Stadium_P"),
             playerMmr: joinPlayerMmr,
             opponentAvgMmr: Number(body.opponentAvgMmr) || joinPlayerMmr,
@@ -1675,6 +1731,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             teammates: Array.isArray(body.teammates) ? (body.teammates as string[]) : [],
           },
           (summary, updatedCareer) => {
+            hideInGameHud();
             hideMercyWarningPopup();
             broadcastSse("mercy-cleared", { ok: true });
             broadcastSse("match-completed", { summary, career: updatedCareer });
@@ -1702,6 +1759,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             onMercyCleared: () => {
               hideMercyWarningPopup();
               broadcastSse("mercy-cleared", { ok: true });
+            },
+            onLiveHudTick: (hud) => {
+              updateInGameHud(hud);
             },
           }
         );
@@ -1750,11 +1810,13 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const body = await readJsonBody(req);
         // Stop local observer without double-recording, then record exact result broadcast by Party Leader
         telemetryObserver.stop();
+        hideInGameHud();
         hideMercyWarningPopup();
         broadcastSse("mercy-cleared", { ok: true });
         const recorded = recordSquadClientMatchResult({
           playlist: (String(body.playlist || "ranked_2v2") as PlaylistId),
           mode: String(body.mode || "2v2"),
+          matchFormat: body.matchFormat === "short" ? "short" : "long",
           arena: String(body.arena || "Stadium_P"),
           blueScore: Number(body.blueScore) || 0,
           orangeScore: Number(body.orangeScore) || 0,
@@ -1778,10 +1840,17 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         return;
       }
 
+      if (pathname === "/api/match/forfeit" && req.method === "POST") {
+        const result = await executeInGameForfeit();
+        sendJson(res, result.ok ? 200 : 400, result);
+        return;
+      }
+
       if (pathname === "/api/match/stop" && req.method === "POST") {
         // Always finalize active match BEFORE closing the server so leaving/ending awards/deducts MMR & saves stats!
         const forced = telemetryObserver.forceFinalize("forfeit");
         telemetryObserver.stop();
+        hideInGameHud();
         hideMercyWarningPopup();
         broadcastSse("mercy-cleared", { ok: true });
         // Keep RocketLeague.exe open — cleanly exit the match server back to RL main menu!
@@ -1879,6 +1948,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
   const shutdown = () => {
     if (shutdownRan) return;
     shutdownRan = true;
+    hideInGameHud();
     telemetryObserver.stop();
     rlbotController.shutdown();
     activeHostTunnel?.close();

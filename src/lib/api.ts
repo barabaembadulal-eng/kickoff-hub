@@ -164,6 +164,11 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify(payload),
     }),
+  forfeitMatch: () =>
+    apiFetch<{ ok: boolean; message: string }>("/api/match/forfeit", {
+      method: "POST",
+      body: "{}",
+    }),
   toggleWindowFullscreen: () =>
     apiFetch<{ ok: true; fullscreen: boolean }>("/api/window/toggle-fullscreen", {
       method: "POST",

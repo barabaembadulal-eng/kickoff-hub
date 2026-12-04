@@ -110,11 +110,9 @@ export function TournamentsView() {
           </div>
 
           {tournaments.length === 0 ? (
-            <div className="p-6 rounded bg-[#12151D] border border-[#1E222E] text-center space-y-1.5">
-              <div className="font-fc text-xs text-white">NO ACTIVE TOURNAMENTS</div>
-              <p className="text-[11px] text-[#7D8599]">
-                Create a 1v1, 2v2, or 3v3 bracket above so friends &amp; real players can sign in.
-              </p>
+            <div className="p-6 rounded bg-[#12151D] border border-[#1E222E] text-center space-y-1">
+              <div className="font-fc text-xs text-white">NO TOURNAMENTS YET</div>
+              <p className="text-[11px] text-[#7D8599]">Host a bracket above to start.</p>
             </div>
           ) : (
             tournaments.map((t) => {

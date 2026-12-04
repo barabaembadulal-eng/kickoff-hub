@@ -3,10 +3,11 @@ import {
   Award,
   BarChart3,
   Check,
+  Clock,
   Crosshair,
+  Flame,
   Play,
   Radio,
-  Shield,
   Sliders,
   Swords,
   Users,
@@ -18,10 +19,11 @@ import { ARENA_PRESETS, RANDOM_ALL_ARENA_KEY } from "../lib/catalog";
 import {
   BOT_PLAYSTYLES,
   CALIBRATION_PRESETS,
+  formatRankDisplay,
   getRankFromMmr,
   type PlaylistId,
 } from "../lib/mmrEngine";
-import type { BotPlaystyle } from "../types/hub";
+import type { BotPlaystyle, MatchLengthFormat } from "../types/hub";
 import { RankEmblem } from "../components/RankEmblem";
 import { ControllerGlyph } from "../components/ControllerGlyph";
 import { MatchArenaView } from "./MatchArenaView";
@@ -43,55 +45,40 @@ const REWARD_TIERS = [
 const PLAYLIST_CARDS: Array<{
   mode: "1v1" | "2v2" | "3v3";
   title: string;
-  subtitle: string;
   rankedId: PlaylistId;
   casualId: PlaylistId;
   accentFrom: string;
   accentTo: string;
-  desc: string;
+  glowHex: string;
 }> = [
   {
     mode: "1v1",
     title: "DUEL",
-    subtitle: "1v1 SOLO",
     rankedId: "ranked_1v1",
     casualId: "casual_1v1",
     accentFrom: "#0E2A3B",
-    accentTo: "#0A141E",
-    desc: "Pure 1v1 mechanics & kickoffs vs 1 MMR-matched player with realistic gamertag.",
+    accentTo: "#0A131C",
+    glowHex: "#38BDF8",
   },
   {
     mode: "2v2",
     title: "DOUBLES",
-    subtitle: "2v2 DUO",
     rankedId: "ranked_2v2",
     casualId: "casual_2v2",
     accentFrom: "#1E1638",
     accentTo: "#0D0E19",
-    desc: "Solo queue gives you 1 MMR-matched teammate vs 2 opponents — or queue with your duo.",
+    glowHex: "#A855F7",
   },
   {
     mode: "3v3",
     title: "STANDARD",
-    subtitle: "3v3 TEAM",
     rankedId: "ranked_3v3",
     casualId: "casual_3v3",
-    accentFrom: "#132920",
+    accentFrom: "#112920",
     accentTo: "#0A1311",
-    desc: "Full 3v3 rotations. Solo queue fills 2 teammates + 3 opponents matched to your MMR.",
+    glowHex: "#10B981",
   },
 ];
-
-function describeBracketOpponents(mmr: number): string {
-  if (mmr < 295) return "Bronze Custom Bots (NoobBlack, TensorBot Lite · 38–44% Cons.)";
-  if (mmr < 475) return "Silver Custom Bots (TensorBot, Beast, Kira Rookie · 46–54% Cons.)";
-  if (mmr < 655) return "Gold Custom Bots (Element Gold, ReliefBot Gold · 56–64% Cons.)";
-  if (mmr < 835) return "Platinum Custom Bots (TensorBot, Beast, Kira · 66–73% Cons.)";
-  if (mmr < 1075) return "Diamond Custom Bots (Element, Phoenix CS, ReliefBot · 74–80% Cons.)";
-  if (mmr < 1435) return "Champion Custom Bots (Kilobyte, Necto, Ducky, Willo · 82–88% Cons.)";
-  if (mmr < 1860) return "GC Custom Bots (Wisp, Nexto, Megabyte, Rain · 89–94% Cons.)";
-  return "SSL Custom Bots (Chronos, Galactus, Ripple, Seer, LeBot · 95–98% Cons.)";
-}
 
 function formatQueueClock(totalSec: number): string {
   const s = Math.max(0, Math.floor(totalSec));
@@ -107,11 +94,11 @@ function describeQueueStage(
   onlineInQueue: number
 ): string {
   if (searchStage === "players") {
-    const qNote = onlineInQueue > 1 ? `${onlineInQueue} players searching` : "scanning live players";
-    if (elapsedSec < 5) return `LIVE PLAYER SEARCH · ~${targetMmr} MMR (${qNote})`;
-    return `EXPANDING LIVE PLAYER MMR (±300) · FALLBACK TO BOTS SOON...`;
+    const qNote = onlineInQueue > 1 ? `${onlineInQueue} in queue` : "live players";
+    if (elapsedSec < 5) return `PLAYERS · ~${targetMmr} MMR (${qNote})`;
+    return `EXPANDING ±300 MMR...`;
   }
-  return `NO LIVE PLAYER IN RANGE · MATCHING CUSTOM RANKED BOTS (~${targetMmr} MMR)...`;
+  return `MATCHING BOTS · ~${targetMmr} MMR`;
 }
 
 export function PlayHubView() {
@@ -126,6 +113,8 @@ export function PlayHubView() {
     inOfflineMatch,
     globalBotPlaystyle,
     setGlobalBotPlaystyle,
+    matchFormat,
+    setMatchFormat,
     selectedArena,
     setMatchConfig,
     setMyStatsModalOpen,
@@ -174,16 +163,16 @@ export function PlayHubView() {
           <div className="inline-flex p-0.5 rounded bg-[#12151D] border border-[#222736]">
             {(
               [
-                ["competitive", "COMPETITIVE RANKED"],
+                ["competitive", "RANKED"],
                 ["casual", "CASUAL"],
-                ["custom", "CUSTOM TACTICAL PITCH"],
+                ["custom", "CUSTOM"],
               ] as Array<[PlaySubMode, string]>
             ).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setSubMode(id)}
-                className={`h-8 px-3.5 rounded font-fc text-xs tracking-wider transition-colors ${
+                className={`h-8 px-4 rounded font-fc text-xs tracking-wider transition-colors ${
                   subMode === id ? "bg-[#D9FF3F] text-[#090A0D]" : "text-[#8B94A7] hover:text-white"
                 }`}
               >
@@ -191,8 +180,8 @@ export function PlayHubView() {
               </button>
             ))}
           </div>
-          <span className="text-[11px] text-[#7D8599]">
-            Drag players across kickoff pads, 1v1 PvP, or Press Box Spectators
+          <span className="text-[11px] font-mono-num text-[#7D8599]">
+            CUSTOM PITCH
           </span>
         </div>
         <div className="flex-1 min-h-0 overflow-hidden">
@@ -221,48 +210,39 @@ export function PlayHubView() {
   const nextRewardTier = REWARD_TIERS[Math.min(8, rewardTierIdx + 1)];
 
   const isLeader = !squad || squad.hostUserId === profile?.userId;
-  const squadCount = squad ? squad.members.length : 1;
-  const teamSlots = selectedCardMode === "1v1" ? 1 : selectedCardMode === "2v2" ? 2 : 3;
-  const aiTeammatesCount = Math.max(0, teamSlots - squadCount);
+  const isShort = matchFormat === "short";
 
   return (
     <div
       className="h-full w-full flex flex-col overflow-hidden relative"
       style={{
         background:
-          "radial-gradient(ellipse 80% 60% at 50% 15%, #121B29 0%, #090A0D 68%)",
+          "radial-gradient(ellipse 85% 58% at 50% 8%, #152133 0%, #090A0D 66%)",
       }}
     >
-      {/* Top Sub-Mode Broadcast Strip */}
-      <div className="px-8 py-4 border-b border-[#1E222E] bg-[#0B0C10]/90 flex items-center justify-between gap-4 flex-wrap shrink-0">
-        <div className="flex items-center gap-4">
-          <div className="inline-flex p-1 rounded bg-[#12151D] border border-[#222736]">
-            {(
-              [
-                ["competitive", "COMPETITIVE RANKED"],
-                ["casual", "CASUAL"],
-                ["custom", "CUSTOM PITCH"],
-              ] as Array<[PlaySubMode, string]>
-            ).map(([id, label]) => (
-              <button
-                key={id}
-                type="button"
-                onClick={() => setSubMode(id)}
-                className={`h-8 px-4 rounded font-fc text-xs tracking-wider transition-colors press-scale ${
-                  subMode === id
-                    ? "bg-[#D9FF3F] text-[#090A0D]"
-                    : "text-[#8B94A7] hover:text-white"
-                }`}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-
-          <span className="hidden md:inline-flex items-center gap-1.5 text-[11px] font-medium text-emerald-300/90">
-            <Shield className="w-3.5 h-3.5 text-emerald-400" />
-            <span>100% Private Offline &amp; Friends · Fair MMR Bot Scaling</span>
-          </span>
+      {/* Clean Top Mode & Controls Strip */}
+      <div className="px-8 py-3.5 border-b border-[#1E222E] bg-[#0B0C10]/90 flex items-center justify-between gap-3 flex-wrap shrink-0">
+        <div className="inline-flex p-1 rounded-lg bg-[#12151D] border border-[#222736]">
+          {(
+            [
+              ["competitive", "RANKED"],
+              ["casual", "CASUAL"],
+              ["custom", "CUSTOM"],
+            ] as Array<[PlaySubMode, string]>
+          ).map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              onClick={() => setSubMode(id)}
+              className={`h-8 px-4 rounded-md font-fc text-xs tracking-wider transition-colors press-scale ${
+                subMode === id
+                  ? "bg-[#D9FF3F] text-[#090A0D]"
+                  : "text-[#8B94A7] hover:text-white"
+              }`}
+            >
+              {label}
+            </button>
+          ))}
         </div>
 
         <div className="flex items-center gap-2 flex-wrap">
@@ -270,15 +250,15 @@ export function PlayHubView() {
             value={selectedArena}
             disabled={!isLeader}
             onChange={(e) => setMatchConfig({ arena: e.target.value })}
-            title="Arena Selection (Auto-Rotate cycles through all 42 Rocket League arenas)"
-            className="h-8 max-w-[220px] px-2.5 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] focus:outline-none focus:border-[#D9FF3F]"
+            aria-label="Arena"
+            className="h-8 max-w-[180px] px-2.5 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] focus:outline-none focus:border-[#D9FF3F]"
           >
             <option value={RANDOM_ALL_ARENA_KEY} className="bg-[#0E1015]">
-              Arena: All Maps (Auto-Rotate · {ARENA_PRESETS.length})
+              All Maps ({ARENA_PRESETS.length})
             </option>
             {ARENA_PRESETS.map((a) => (
               <option key={a.upk} value={a.upk} className="bg-[#0E1015]">
-                Arena: {a.name}
+                {a.name}
               </option>
             ))}
           </select>
@@ -286,12 +266,12 @@ export function PlayHubView() {
           <select
             value={globalBotPlaystyle}
             onChange={(e) => setGlobalBotPlaystyle(e.target.value as BotPlaystyle)}
-            title="Custom Bot Playstyle"
-            className="h-8 px-2.5 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] focus:outline-none focus:border-[#D9FF3F]"
+            aria-label="Bot Style"
+            className="h-8 px-2.5 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] focus:outline-none focus:border-[#D9FF3F]"
           >
             {BOT_PLAYSTYLES.map((style) => (
               <option key={style} value={style} className="bg-[#0E1015]">
-                Bot Style: {style}
+                Style: {style}
               </option>
             ))}
           </select>
@@ -299,49 +279,45 @@ export function PlayHubView() {
           <button
             type="button"
             onClick={() => setRankLadderOpen(true)}
-            className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] flex items-center gap-1.5 press-scale"
-            title="View full Bronze–SSL Rank Ladder and exact MMR needed for every Rank & Division"
+            className="h-8 px-3 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] flex items-center gap-1.5 press-scale"
           >
             <Award className="w-3.5 h-3.5 text-[#D9FF3F]" />
-            <span>Rank Ladder</span>
+            <span>Ranks</span>
           </button>
 
           <button
             type="button"
             onClick={() => setMyStatsModalOpen(true)}
-            className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
+            className="h-8 px-3 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
           >
             <BarChart3 className="w-3.5 h-3.5 text-[#D9FF3F]" />
-            <span>My Stats Card</span>
+            <span>Stats</span>
           </button>
 
           <button
             type="button"
             onClick={() => setCalibrateOpen((v) => !v)}
-            className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] flex items-center gap-1.5 press-scale"
+            className="h-8 px-3 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-[#D7DCE7] flex items-center gap-1.5 press-scale"
           >
             <Sliders className="w-3.5 h-3.5 text-[#D9FF3F]" />
-            <span>Set Starting Skill ({selectedRank.shortName})</span>
+            <span>Skill ({selectedRank.shortName})</span>
           </button>
 
           <button
             type="button"
             onClick={() => setFriendsDrawerOpen(true)}
-            className="h-8 px-3 rounded bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
+            className="h-8 px-3 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
           >
             <Users className="w-3.5 h-3.5 text-[#8B94A7]" />
-            <span>{squad ? `Party ${squad.members.length}/3` : "Queue Solo / Invite"}</span>
+            <span>{squad ? `Party ${squad.members.length}/3` : "Party"}</span>
           </button>
         </div>
       </div>
 
-      {/* Optional Starting Rank Calibration Strip */}
+      {/* Starting Skill Calibration Strip */}
       {calibrateOpen && (
-        <div className="px-8 py-3 border-b border-[#222736] bg-[#0F131C] flex items-center justify-between gap-3 flex-wrap shrink-0">
-          <div className="text-xs text-[#C4CBD9]">
-            <span className="font-fc text-white mr-2">SKILL CALIBRATION:</span>
-            Choose your real Rocket League rank so bots start at your exact level (no unfair stomps):
-          </div>
+        <div className="px-8 py-2.5 border-b border-[#222736] bg-[#0F131C] flex items-center justify-between gap-3 flex-wrap shrink-0">
+          <span className="font-fc text-xs text-white tracking-wider">STARTING RANK</span>
           <div className="flex items-center gap-1.5 flex-wrap">
             {CALIBRATION_PRESETS.map((p) => (
               <button
@@ -352,39 +328,69 @@ export function PlayHubView() {
                   setCalibrateOpen(false);
                 }}
                 className="h-7 px-2.5 rounded bg-[#171C28] hover:bg-[#D9FF3F] hover:text-[#090A0D] border border-[#283044] text-[11px] font-semibold text-white transition-colors press-scale"
-                title={p.desc}
               >
-                {p.label} ({p.mmr})
+                {p.label} · {p.mmr}
               </button>
             ))}
           </div>
         </div>
       )}
 
-      {/* MAIN CENTER STAGE: Rocket League Slanted Playlist Cards + Queue Control */}
+      {/* MAIN CENTER STAGE: Visual Playlist Cards + Long/Short Toggle + Queue Bar */}
       <div className="flex-1 min-h-0 flex flex-col justify-between px-8 py-6 overflow-y-auto">
-        <div className="max-w-6xl w-full mx-auto space-y-6 my-auto">
-          {/* Broadcast Watermark Header */}
+        <div className="max-w-5xl w-full mx-auto space-y-6 my-auto">
+          {/* Header + Long vs Short Match Selector */}
           <div className="flex items-end justify-between gap-4 flex-wrap">
-            <div>
-              <div className="text-[11px] font-semibold uppercase tracking-[0.2em] text-[#7D8599]">
-                {isCasual ? "UNRANKED WARMUP PLAYLISTS" : "SEASON 1 · COMPETITIVE PLAYLISTS"}
-              </div>
-              <h1 className="font-fc text-4xl md:text-5xl text-white tracking-[-0.03em] mt-0.5">
-                {isCasual ? "CASUAL ARENA" : "COMPETITIVE RANKED"}
+            <div className="flex items-baseline gap-3">
+              <h1 className="font-fc text-4xl md:text-5xl text-white tracking-[-0.03em] leading-none">
+                {isCasual ? "CASUAL" : "RANKED"}
               </h1>
+              <span className="font-mono-num text-xs font-semibold px-2.5 py-1 rounded-md bg-white/[0.06] border border-white/10 text-[#C4CBD9]">
+                {formatRankDisplay(selectedRank)} · {selectedRank.mmr} MMR
+              </span>
             </div>
-            <div className="text-right">
-              <div className="font-mono-num text-xs text-[#9AA3B5]">
-                {selectedRank.mmr} MMR · {selectedRank.tierName.toUpperCase()} DIV {selectedRank.divisionRoman}
-              </div>
-              <div className="text-[11px] text-[#6D7588] mt-0.5">
-                {describeBracketOpponents(selectedRank.mmr)}
-              </div>
+
+            {/* FACEIT-style Match Length Toggle: Long (5:00 · 100% MMR) vs Short (First to 5 · 50% MMR) */}
+            <div
+              role="group"
+              aria-label="Match Length"
+              className="inline-flex p-1 rounded-lg bg-[#10141E] border border-[#252C3F] gap-1"
+            >
+              {(
+                [
+                  { id: "long" as MatchLengthFormat, title: "LONG · 5:00", tag: "100% MMR", Icon: Clock },
+                  { id: "short" as MatchLengthFormat, title: "SHORT · FT5", tag: "50% MMR", Icon: Flame },
+                ]
+              ).map(({ id, title, tag, Icon }) => {
+                const active = matchFormat === id;
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setMatchFormat(id)}
+                    className={`h-9 px-3.5 rounded-md font-fc text-xs tracking-wider flex items-center gap-2 transition-all press-scale ${
+                      active
+                        ? "bg-[#D9FF3F] text-[#090A0D] shadow-[0_0_18px_rgba(217,255,63,0.22)]"
+                        : "text-[#9AA3B5] hover:text-white hover:bg-white/[0.04]"
+                    }`}
+                  >
+                    <Icon className="w-3.5 h-3.5" />
+                    <span>{title}</span>
+                    <span
+                      className={`text-[10px] font-mono-num px-1.5 py-0.5 rounded ${
+                        active ? "bg-[#090A0D]/15 text-[#090A0D]" : "bg-white/[0.07] text-[#C4CBD9]"
+                      }`}
+                    >
+                      {tag}
+                    </span>
+                  </button>
+                );
+              })}
             </div>
           </div>
 
-          {/* 3 Authentic Rocket League Slanted Playlist Cards */}
+          {/* 3 Clean Visual Playlist Cards (Zero filler descriptions!) */}
           <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
             {PLAYLIST_CARDS.map((card) => {
               const pid = isCasual ? card.casualId : card.rankedId;
@@ -403,52 +409,55 @@ export function PlayHubView() {
                 <button
                   key={card.mode}
                   type="button"
+                  aria-pressed={selected}
                   onClick={() => setSelectedCardMode(card.mode)}
                   style={{
-                    transform: "skewX(-3deg)",
                     background: `linear-gradient(155deg, ${card.accentFrom} 0%, ${card.accentTo} 100%)`,
                   }}
-                  className={`group relative text-left rounded-lg p-6 border-2 transition-all press-scale overflow-hidden ${
+                  className={`group relative text-left rounded-xl p-6 border-2 transition-all press-scale overflow-hidden ${
                     selected
-                      ? "border-white shadow-[0_0_0_1px_rgba(217,255,63,0.5),0_20px_45px_rgba(0,0,0,0.65)] scale-[1.015]"
+                      ? "border-[#D9FF3F] shadow-[0_18px_42px_rgba(0,0,0,0.6),0_0_24px_rgba(217,255,63,0.14)] scale-[1.015]"
                       : "border-[#222938] hover:border-[#3A445C] opacity-85 hover:opacity-100"
                   }`}
                 >
-                  {/* Counter-skewed crisp inner content */}
-                  <div style={{ transform: "skewX(3deg)" }} className="space-y-5">
-                    <div className="flex items-start justify-between gap-3">
+                  {/* Top visual accent bar */}
+                  <div
+                    className="absolute inset-x-0 top-0 h-1 transition-opacity"
+                    style={{
+                      backgroundColor: selected ? "#D9FF3F" : card.glowHex,
+                      opacity: selected ? 1 : 0.45,
+                    }}
+                  />
+
+                  <div className="space-y-6">
+                    <div className="flex items-center justify-between gap-3">
                       <div>
-                        <div className="font-fc text-3xl text-white leading-none">
+                        <div className="font-fc text-4xl text-white leading-none tracking-tight">
                           {card.mode.toUpperCase()}
                         </div>
-                        <div className="font-fc text-lg text-[#D9FF3F] tracking-wide mt-0.5">
+                        <div className="font-fc text-sm text-[#D9FF3F] tracking-[0.14em] mt-1">
                           {card.title}
                         </div>
                       </div>
                       <RankEmblem rank={rank} size="lg" />
                     </div>
 
-                    <p className="text-xs text-[#A9B2C5] leading-relaxed min-h-[36px]">
-                      {card.desc}
-                    </p>
-
-                    <div className="pt-3 border-t border-white/10 space-y-2">
-                      <div className="flex items-baseline justify-between">
+                    <div className="pt-4 border-t border-white/10 space-y-2.5">
+                      <div className="flex items-baseline justify-between gap-2">
                         <span
-                          className="font-fc text-sm tracking-wide"
+                          className="font-fc text-sm tracking-wide whitespace-nowrap"
                           style={{ color: rank.accentHex }}
                         >
-                          {isCasual ? `CASUAL · ${rank.shortName}` : `${rank.tierName.toUpperCase()} · DIV ${rank.divisionRoman}`}
+                          {isCasual ? `CASUAL · ${rank.shortName}` : formatRankDisplay(rank).toUpperCase()}
                         </span>
-                        <span className="font-mono-num text-sm font-bold text-white">
-                          {rec.mmr} MMR
+                        <span className="font-mono-num text-base font-bold text-white tabular-nums">
+                          {rec.mmr}
                         </span>
                       </div>
 
-                      {/* Division Progress Track */}
-                      <div className="h-1.5 w-full rounded-full bg-black/50 overflow-hidden">
+                      <div className="h-2 w-full rounded-full bg-black/50 overflow-hidden">
                         <div
-                          className="h-full transition-all duration-300"
+                          className="h-full rounded-full transition-all duration-300"
                           style={{
                             width: `${Math.max(8, rank.divisionProgressPct)}%`,
                             backgroundColor: rank.colorHex,
@@ -456,7 +465,7 @@ export function PlayHubView() {
                         />
                       </div>
 
-                      <div className="flex items-center justify-between text-[11px] font-mono-num text-[#8B94A7]">
+                      <div className="flex items-center justify-between text-[11px] font-mono-num text-[#9AA3B5]">
                         <span>
                           {rec.wins}W – {rec.losses}L
                         </span>
@@ -474,22 +483,24 @@ export function PlayHubView() {
           </div>
 
           {/* MATCHMAKING QUEUE & PRIMARY ACTION BAR */}
-          <div className="rounded-lg border border-[#222736] bg-[#0E1118]/95 p-5 flex flex-col md:flex-row items-center justify-between gap-4">
-            <div className="space-y-1 min-w-0">
-              <div className="flex items-center gap-2.5">
-                <Swords className="w-4 h-4 text-[#D9FF3F]" />
-                <span className="font-fc text-base text-white tracking-wide">
-                  {isCasual ? "CASUAL" : "RANKED"} {selectedCardMode.toUpperCase()} ·{" "}
-                  {selectedRank.tierName.toUpperCase()} ({selectedRank.mmr} MMR)
-                </span>
-              </div>
-              <div className="text-xs text-[#8B94A7]">
-                {squadCount > 1
-                  ? `Party of ${squadCount} humans${aiTeammatesCount > 0 ? ` + ${aiTeammatesCount} MMR-matched teammate` : ""} vs ${teamSlots} MMR-matched opponents (realistic gamertags).`
-                  : aiTeammatesCount > 0
-                    ? `Solo Queue: You + ${aiTeammatesCount} MMR-matched AI teammate${aiTeammatesCount > 1 ? "s" : ""} vs ${teamSlots} randomized opponents.`
-                    : `Solo Queue 1v1: You vs 1 MMR-matched opponent with randomized gamertag.`}
-              </div>
+          <div className="rounded-xl border border-[#23293A] bg-[#0E1119]/95 p-4 sm:p-5 flex flex-col md:flex-row items-center justify-between gap-4">
+            <div className="flex items-center gap-2.5 flex-wrap min-w-0">
+              <Swords className="w-4 h-4 text-[#D9FF3F] shrink-0" />
+              <span className="font-fc text-base text-white tracking-wide">
+                {isCasual ? "CASUAL" : "RANKED"} {selectedCardMode.toUpperCase()}
+              </span>
+              <span
+                className={`px-2 py-0.5 rounded font-fc text-[11px] tracking-wider border ${
+                  isShort
+                    ? "bg-[#D9FF3F]/15 border-[#D9FF3F]/45 text-[#D9FF3F]"
+                    : "bg-white/[0.06] border-white/15 text-[#D7DCE7]"
+                }`}
+              >
+                {isShort ? "SHORT · FIRST TO 5 · 50% MMR" : "LONG · 5:00 · 100% MMR"}
+              </span>
+              <span className="px-2 py-0.5 rounded bg-[#151A26] border border-[#252D40] font-mono-num text-[10px] text-[#9AA3B5]">
+                IN-GAME FF {isShort ? "@ 1:15 · F9" : "@ 2:30 · F9"}
+              </span>
             </div>
 
             <div className="w-full md:w-[400px] shrink-0">
@@ -647,21 +658,16 @@ export function PlayHubView() {
           </div>
         </div>
 
-        {/* BOTTOM AUTHENTIC ROCKET LEAGUE SEASON REWARD LEVEL BAR */}
-        <div className="max-w-6xl w-full mx-auto pt-4 mt-4 border-t border-[#1A1F2B] flex items-center justify-between gap-6 flex-wrap">
-          <div className="flex items-center gap-3">
-            <Award className="w-5 h-5" style={{ color: rewardTier.color }} />
-            <div>
-              <div className="font-fc text-sm text-white tracking-wide flex items-center gap-2">
-                <span style={{ color: rewardTier.color }}>{rewardTier.name}</span>
-                <span className="text-[10px] font-sans font-semibold uppercase tracking-widest text-[#6D7588]">
-                  SEASON REWARD LEVEL
-                </span>
-              </div>
-              <div className="text-[11px] text-[#7D8599]">
-                Win ranked matches at {nextRewardTier.name} or higher to advance
-              </div>
-            </div>
+        {/* SEASON REWARD PROGRESS BAR */}
+        <div className="max-w-5xl w-full mx-auto pt-4 mt-4 border-t border-[#1A1F2B] flex items-center justify-between gap-6 flex-wrap">
+          <div className="flex items-center gap-2.5">
+            <Award className="w-4 h-4" style={{ color: rewardTier.color }} />
+            <span className="font-fc text-sm tracking-wide" style={{ color: rewardTier.color }}>
+              {rewardTier.name}
+            </span>
+            <span className="text-[10px] font-semibold uppercase tracking-widest text-[#6D7588]">
+              REWARD
+            </span>
           </div>
 
           <div className="flex-1 max-w-md flex items-center gap-1.5">

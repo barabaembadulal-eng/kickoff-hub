@@ -16,6 +16,7 @@ import {
 import {
   computeCompetitorRating,
   describeRankDivisionDelta,
+  formatRankDisplay,
   type PlaylistId,
 } from "../lib/mmrEngine";
 import { useHubStore } from "../store/hubStore";
@@ -113,6 +114,15 @@ export function PostMatchModal({
                 <span className={`font-fc text-3xl tracking-wide leading-none ${accentText}`}>
                   {headline}
                 </span>
+                <span
+                  className={`px-2 py-0.5 rounded font-fc text-[11px] tracking-wider border ${
+                    summary.matchFormat === "short"
+                      ? "bg-[#D9FF3F]/15 border-[#D9FF3F]/45 text-[#D9FF3F]"
+                      : "bg-white/[0.06] border-white/15 text-[#C4CBD9]"
+                  }`}
+                >
+                  {summary.matchFormat === "short" ? "SHORT · FT5 (50% MMR)" : "LONG · 5:00"}
+                </span>
                 {summary.isOvertime && (
                   <span className="px-2 py-0.5 rounded bg-amber-500/15 border border-amber-500/40 text-amber-300 font-fc text-[11px] tracking-wider">
                     OVERTIME
@@ -128,8 +138,6 @@ export function PostMatchModal({
                 <span className="uppercase font-mono-num text-[#B6C0D4]">
                   {summary.playlist.replace("_", " ")} · {summary.mode.toUpperCase()}
                 </span>
-                <span>·</span>
-                <span>Rocket League stayed open — ready for instant next match</span>
               </div>
             </div>
 
@@ -153,7 +161,7 @@ export function PostMatchModal({
               <div>
                 <div className="flex items-center gap-2 flex-wrap">
                   <span className="font-fc text-lg text-white tracking-wide">
-                    {rankAfter.tierName.toUpperCase()} · DIV {rankAfter.divisionRoman}
+                    {formatRankDisplay(rankAfter).toUpperCase()}
                   </span>
                   {promoted && (
                     <span className="px-2 py-0.5 rounded bg-[#D9FF3F]/20 text-[#D9FF3F] font-fc text-[10px] tracking-wider">

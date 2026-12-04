@@ -5,6 +5,7 @@ import type { BotPlaystyle, LeaderboardEntry, TrackerMatchLog } from "../types/h
 import {
   BOT_PLAYSTYLES,
   computeCompetitorRating,
+  formatRankDisplay,
   getHumanConsistencyForMmr,
   getRankFromMmr,
 } from "../lib/mmrEngine";
@@ -243,7 +244,7 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
                           {entry.displayName}
                         </h2>
                         <div className="text-xs text-[#9AA6BD] mt-1 font-mono-num">
-                          #{entry.rank} Global · {stats.rank.tierName} Div {stats.rank.divisionRoman} ·{" "}
+                          #{entry.rank} Global · {formatRankDisplay(stats.rank)} ·{" "}
                           <span className="text-white font-semibold">{entry.peakMmr} Peak MMR</span>
                         </div>
                       </div>

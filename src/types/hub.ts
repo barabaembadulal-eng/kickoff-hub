@@ -1,4 +1,5 @@
 export type HubTab = "match" | "tournaments" | "leaderboard" | "coach" | "public" | "garage";
+export type MatchLengthFormat = "long" | "short";
 export type TeamCount = 1 | 2 | 3 | 4;
 export type GameMode = `${TeamCount}v${TeamCount}`;
 
@@ -448,6 +449,7 @@ export interface MatchTelemetrySummary {
   timestamp: number;
   playlist: string;
   mode: string;
+  matchFormat?: MatchLengthFormat;
   arena: string;
   won: boolean;
   blueScore: number;

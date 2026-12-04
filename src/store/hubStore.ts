@@ -31,6 +31,7 @@ import {
   type BotVoteVerdict,
   type CareerProfile,
   type ComponentStatus,
+  type MatchLengthFormat,
   DetectedInstall,
   type DetectedPlatformAccount,
   DifficultyTier,
@@ -246,6 +247,8 @@ interface HubStore {
   setMyStatsModalOpen: (open: boolean) => void;
   globalBotPlaystyle: BotPlaystyle;
   setGlobalBotPlaystyle: (style: BotPlaystyle) => void;
+  matchFormat: MatchLengthFormat;
+  setMatchFormat: (format: MatchLengthFormat) => void;
   botPlaystyles: Record<string, BotPlaystyle>;
   setBotPlaystyle: (botId: string, style: BotPlaystyle) => void;
   submitBotVote: (payload: {
@@ -769,6 +772,12 @@ export const useHubStore = create<HubStore>((set, get) => ({
     set({ globalBotPlaystyle: style });
     toast.success(`Bot playstyle set to ${style}`);
   },
+  matchFormat: loadLocalPref<MatchLengthFormat>("matchFormat", "long"),
+  setMatchFormat: (format) => {
+    const clean: MatchLengthFormat = format === "short" ? "short" : "long";
+    saveLocalPref("matchFormat", clean);
+    set({ matchFormat: clean });
+  },
   botPlaystyles: loadLocalPref<Record<string, BotPlaystyle>>("botPlaystyles", {}),
   setBotPlaystyle: (botId, style) => {
     const next = { ...get().botPlaystyles, [botId]: style };
@@ -1080,6 +1089,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             platform: st.selectedPlatform,
             playlist,
             mode,
+            matchFormat: st.matchFormat,
             mapUpk: resolvedArena.upk,
             playerMmr: targetMmr,
             liveBotMmrs,
@@ -1745,6 +1755,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
                   platform: st.selectedPlatform,
                   playlist: qPlaylist,
                   mode: qMode,
+                  matchFormat: st.matchFormat,
                   mapUpk: resolvedArena.upk,
                   playerMmr: Number(opp.mmr ?? st.queueState.targetMmr ?? 600),
                   botPlaystyles: st.botPlaystyles,

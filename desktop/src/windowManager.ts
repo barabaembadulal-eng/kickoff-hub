@@ -11,6 +11,19 @@ export interface MercyPopupPayload {
   message: string;
 }
 
+export interface InGameHudPayload {
+  playlist: string;
+  mode: string;
+  matchFormat: "long" | "short";
+  blueScore: number;
+  orangeScore: number;
+  gameTimeRemaining: number;
+  activePlaySeconds: number;
+  isOvertime: boolean;
+  forfeitUnlocked: boolean;
+  forfeitUnlockInSec: number;
+}
+
 export interface NativeWindowController {
   minimize: () => void;
   restore: () => void;
@@ -19,10 +32,24 @@ export interface NativeWindowController {
   isFullscreen: () => boolean;
   showMercyWarning?: (payload: MercyPopupPayload) => void;
   hideMercyWarning?: () => void;
+  updateInGameHud?: (payload: InGameHudPayload) => void;
+  hideInGameHud?: () => void;
 }
 
 let trackedHubPid: number | null = null;
 let nativeWindowController: NativeWindowController | null = null;
+let inGameForfeitHandler: (() => Promise<{ ok: boolean; message?: string }>) | null = null;
+
+export function registerInGameForfeitHandler(
+  handler: (() => Promise<{ ok: boolean; message?: string }>) | null
+) {
+  inGameForfeitHandler = handler;
+}
+
+export async function invokeInGameForfeit(): Promise<{ ok: boolean; message?: string }> {
+  if (!inGameForfeitHandler) return { ok: false, message: "No active match." };
+  return inGameForfeitHandler();
+}
 
 export function setTrackedHubWindowPid(pid: number | null) {
   trackedHubPid = pid;
@@ -55,6 +82,26 @@ export function hideMercyWarningPopup(): void {
       nativeWindowController.hideMercyWarning();
     } catch {
       // ignore overlay error
+    }
+  }
+}
+
+export function updateInGameHud(payload: InGameHudPayload): void {
+  if (nativeWindowController?.updateInGameHud) {
+    try {
+      nativeWindowController.updateInGameHud(payload);
+    } catch {
+      // ignore HUD error
+    }
+  }
+}
+
+export function hideInGameHud(): void {
+  if (nativeWindowController?.hideInGameHud) {
+    try {
+      nativeWindowController.hideInGameHud();
+    } catch {
+      // ignore HUD error
     }
   }
 }

@@ -212,6 +212,11 @@ export function describeRankDivisionDelta(
  * - Casual Win:  +4 to +10 MMR
  * - Casual Loss: -3 to -8 MMR
  */
+export function formatRankDisplay(rank: Pick<RankInfo, "family" | "tierName" | "divisionRoman">): string {
+  if (rank.family === "Supersonic Legend") return rank.tierName;
+  return `${rank.tierName} · Div ${rank.divisionRoman}`;
+}
+
 export function calculateMmrDelta(params: {
   playerMmr: number;
   opponentMmr: number;
@@ -221,6 +226,7 @@ export function calculateMmrDelta(params: {
   isCasual?: boolean;
   matchesPlayed?: number;
   isOvertime?: boolean;
+  matchFormat?: "long" | "short";
 }): { delta: number; newMmr: number; reason: string } {
   const expected = 1 / (1 + Math.pow(10, (params.opponentMmr - params.playerMmr) / 400));
   const actual = params.won ? 1 : 0;
@@ -254,18 +260,26 @@ export function calculateMmrDelta(params: {
       : -Math.max(6, Math.min(14, Math.abs(combined)));
   }
 
+  // Short Match (First to 5 Goals): awards/deducts exactly HALF the MMR of a full 5-minute Long Match
+  const isShort = params.matchFormat === "short";
+  if (isShort) {
+    const halfAbs = Math.max(params.isCasual ? 2 : 3, Math.round(Math.abs(delta) * 0.5));
+    delta = delta >= 0 ? halfAbs : -halfAbs;
+  }
+
   const newMmr = Math.max(100, Math.round(params.playerMmr + delta));
-  const reason = params.won
+  const baseReason = params.won
     ? goalMargin >= 4
       ? `Dominant +${goalMargin} goal win`
       : params.isOvertime
         ? "Overtime clutch win"
         : "Solid match win"
     : params.isOvertime || goalMargin <= 1
-      ? "Close 1-goal loss (reduced MMR drop)"
+      ? "Close 1-goal loss"
       : goalMargin >= 4
         ? "Heavy loss"
-        : "Standard match loss";
+        : "Match loss";
+  const reason = isShort ? `Short (FT5 · 50% MMR) · ${baseReason}` : baseReason;
 
   return { delta, newMmr, reason };
 }

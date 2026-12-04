@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { Activity, AlertTriangle, CheckCircle2, MapPin, Play, Target, TrendingUp } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
-import { getRankFromMmr } from "../lib/mmrEngine";
+import { formatRankDisplay, getRankFromMmr } from "../lib/mmrEngine";
 import { getArenaDisplayName } from "../lib/catalog";
 import { RankEmblem } from "../components/RankEmblem";
 
@@ -92,12 +92,9 @@ export function CoachAnalysisView() {
     return (
       <div className="h-full w-full flex flex-col items-center justify-center p-10 text-center bg-[#090A0D]">
         <Activity className="w-10 h-10 text-[#D9FF3F] mb-3" />
-        <h1 className="font-fc text-3xl text-white">LIVE GAMEPLAY COACH</h1>
-        <p className="text-xs text-[#8B94A7] max-w-md mt-2 leading-relaxed">
-          Every Ranked, Casual, or Tournament match is recorded directly from RLBot&apos;s 120Hz{" "}
-          <span className="text-white font-medium">GamePacket</span> physics stream — measuring real
-          boost starvation, supersonic speed, overcommits leading to conceded goals, teammate
-          double-commits, and kickoff leaks. Complete your first match to see your 100% real report.
+        <h1 className="font-fc text-3xl text-white">COACH</h1>
+        <p className="text-xs text-[#8B94A7] max-w-sm mt-2">
+          Play a match to unlock real boost, speed, defense &amp; positioning telemetry.
         </p>
         <button
           type="button"
@@ -105,7 +102,7 @@ export function CoachAnalysisView() {
           className="mt-5 h-10 px-5 rounded bg-[#D9FF3F] text-[#090A0D] font-fc text-xs tracking-wide flex items-center gap-2 press-scale"
         >
           <Play className="w-3.5 h-3.5 fill-current" />
-          <span>QUEUE YOUR FIRST MATCH</span>
+          <span>PLAY MATCH</span>
         </button>
       </div>
     );
@@ -143,6 +140,7 @@ export function CoachAnalysisView() {
                   >
                     {m.won ? "WIN" : "LOSS"} {m.blueScore}–{m.orangeScore}
                     {m.isOvertime ? " OT" : ""}
+                    {m.matchFormat === "short" ? " · FT5" : ""}
                   </span>
                   <span
                     className={`font-mono-num text-xs font-bold ${
@@ -170,10 +168,10 @@ export function CoachAnalysisView() {
             <div className="flex items-center justify-between gap-3 flex-wrap">
               <div>
                 <div className="font-fc text-sm text-[#D9FF3F] tracking-wide">
-                  CAREER COACH OVERVIEW · ALL {careerCoachStats.totalMatches} MATCH{careerCoachStats.totalMatches === 1 ? "" : "ES"} TRACKED
+                  CAREER COACH · {careerCoachStats.totalMatches} MATCH{careerCoachStats.totalMatches === 1 ? "" : "ES"}
                 </div>
                 <div className="text-[11px] text-[#8B94A7] mt-0.5">
-                  Saved permanently across Ranked, Casual, Custom Pitch, Tournaments &amp; Cloud · {careerCoachStats.uniqueArenas} arena{careerCoachStats.uniqueArenas === 1 ? "" : "s"} played
+                  {careerCoachStats.uniqueArenas} arena{careerCoachStats.uniqueArenas === 1 ? "" : "s"} played
                 </div>
               </div>
               <div className="flex items-center gap-2 font-mono-num text-xs">
@@ -274,7 +272,7 @@ export function CoachAnalysisView() {
               <RankEmblem rank={rankAfter} size="md" />
               <div>
                 <div className="font-fc text-base text-white">
-                  {rankAfter.tierName} {rankAfter.divisionRoman}
+                  {formatRankDisplay(rankAfter)}
                 </div>
                 <div className="font-mono-num text-xs flex items-center gap-2">
                   <span className="text-[#C4CBD9]">{active.mmrAfter} MMR</span>

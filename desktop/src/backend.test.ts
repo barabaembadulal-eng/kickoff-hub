@@ -52,6 +52,7 @@ import {
   calculateMmrDelta,
   computeCompetitorRating,
   describeRankDivisionDelta,
+  formatRankDisplay,
   getHumanConsistencyForMmr,
   getRankDivisions,
   getRankFromMmr,
@@ -62,6 +63,7 @@ import {
 import {
   computeBotMmrUpdates,
   createDefaultCareerProfile,
+  evaluateForfeitEligibility,
   evaluateForfeitOutcome,
   evaluateMatchEndCondition,
   generateWeakPointDiagnostics,
@@ -1136,4 +1138,106 @@ test("v1.7.0 selectMmrMatchedBots strictly excludes 1v1-only bots in 2v2/3v3, 3v
     pickedWithBlacklist.every((b) => !b.configPath.includes("phoenix")),
     "AFK-flagged bot must never be selected for that broken mode!"
   );
+});
+
+test("Short Match (First to 5) awards/deducts 50% MMR of Long Match (5:00) for both wins and losses", () => {
+  const longWin = calculateMmrDelta({
+    playerMmr: 950,
+    opponentMmr: 950,
+    won: true,
+    goalsFor: 5,
+    goalsAgainst: 2,
+    matchesPlayed: 20,
+    matchFormat: "long",
+  });
+  const shortWin = calculateMmrDelta({
+    playerMmr: 950,
+    opponentMmr: 950,
+    won: true,
+    goalsFor: 5,
+    goalsAgainst: 2,
+    matchesPlayed: 20,
+    matchFormat: "short",
+  });
+  assert.equal(shortWin.delta, Math.round(longWin.delta * 0.5));
+  assert.ok(shortWin.delta >= 3 && shortWin.delta <= 8);
+  assert.ok(shortWin.reason.includes("50% MMR"));
+
+  const longLoss = calculateMmrDelta({
+    playerMmr: 950,
+    opponentMmr: 950,
+    won: false,
+    goalsFor: 1,
+    goalsAgainst: 5,
+    matchesPlayed: 20,
+    matchFormat: "long",
+  });
+  const shortLoss = calculateMmrDelta({
+    playerMmr: 950,
+    opponentMmr: 950,
+    won: false,
+    goalsFor: 1,
+    goalsAgainst: 5,
+    matchesPlayed: 20,
+    matchFormat: "short",
+  });
+  assert.equal(shortLoss.delta, -Math.max(3, Math.round(Math.abs(longLoss.delta) * 0.5)));
+  assert.ok(shortLoss.delta <= -3 && shortLoss.delta >= -8);
+});
+
+test("FACEIT-style Half-Time Forfeit unlocks at 2:30 in Long Match and 1:15 or 3 goals down in Short Match", () => {
+  // Long Match: locked at 2:00 (120s played, 180s remaining)
+  const longEarly = evaluateForfeitEligibility({
+    matchFormat: "long",
+    activePlaySeconds: 120,
+    gameTimeRemaining: 180,
+    oppScore: 3,
+  });
+  assert.equal(longEarly.unlocked, false);
+  assert.equal(longEarly.unlockInSec, 30);
+
+  // Long Match: unlocked right at 2:30 (150s played, 150s remaining)
+  const longHalf = evaluateForfeitEligibility({
+    matchFormat: "long",
+    activePlaySeconds: 150,
+    gameTimeRemaining: 150,
+    oppScore: 1,
+  });
+  assert.equal(longHalf.unlocked, true);
+  assert.equal(longHalf.unlockInSec, 0);
+
+  // Short Match: locked at 0:45 with opponent at 2 goals
+  const shortEarly = evaluateForfeitEligibility({
+    matchFormat: "short",
+    activePlaySeconds: 45,
+    gameTimeRemaining: 255,
+    oppScore: 2,
+  });
+  assert.equal(shortEarly.unlocked, false);
+  assert.equal(shortEarly.unlockInSec, 30);
+
+  // Short Match: unlocked at 1:15 (75s)
+  const shortHalf = evaluateForfeitEligibility({
+    matchFormat: "short",
+    activePlaySeconds: 75,
+    gameTimeRemaining: 225,
+    oppScore: 1,
+  });
+  assert.equal(shortHalf.unlocked, true);
+
+  // Short Match: also unlocked immediately if opponent hits 3 goals
+  const shortDown3 = evaluateForfeitEligibility({
+    matchFormat: "short",
+    activePlaySeconds: 30,
+    gameTimeRemaining: 270,
+    oppScore: 3,
+  });
+  assert.equal(shortDown3.unlocked, true);
+});
+
+test("formatRankDisplay omits redundant 'I' on Supersonic Legend and formats tiered divisions cleanly", () => {
+  assert.equal(formatRankDisplay(getRankFromMmr(2100)), "Supersonic Legend");
+  assert.equal(formatRankDisplay(getRankFromMmr(1900)), "Supersonic Legend");
+  assert.equal(formatRankDisplay(getRankFromMmr(1840)), "Grand Champ III · Div IV");
+  assert.equal(formatRankDisplay(getRankFromMmr(629)), "Gold III · Div III");
 });

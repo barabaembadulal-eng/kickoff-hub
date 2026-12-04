@@ -16,6 +16,7 @@ import {
 import { useHubStore } from "../store/hubStore";
 import {
   computeCompetitorRating,
+  formatRankDisplay,
   getHumanConsistencyForMmr,
   getRankFromMmr,
 } from "../lib/mmrEngine";
@@ -95,40 +96,35 @@ export function LeaderboardView() {
 
   return (
     <div className="h-full w-full flex flex-col overflow-hidden bg-[#090A0D]">
-      <div className="px-8 py-5 border-b border-[#1E222E] bg-[#0B0C10] flex items-center justify-between gap-4 flex-wrap shrink-0">
-        <div>
-          <div className="text-[11px] font-semibold uppercase tracking-[0.18em] text-[#7D8599]">
-            LIVE GLOBAL STANDINGS · CLICK ANY PLAYER OR BOT FOR PRO STAT CARD &amp; TRACKER
-          </div>
-          <h1 className="font-fc text-3xl text-white tracking-[-0.03em]">LEADERBOARD &amp; TRACKER</h1>
-        </div>
+      <div className="px-8 py-4 border-b border-[#1E222E] bg-[#0B0C10] flex items-center justify-between gap-4 flex-wrap shrink-0">
+        <h1 className="font-fc text-3xl text-white tracking-[-0.03em]">LEADERBOARD</h1>
 
-        <div className="flex items-center gap-3 flex-wrap">
+        <div className="flex items-center gap-2.5 flex-wrap">
           {!profile?.verified && (
             <button
               type="button"
               onClick={() => setAccountModalOpen(true)}
-              className="h-9 px-3 rounded bg-[#151A26] hover:bg-[#1E2536] border border-sky-400/45 text-sky-200 font-fc text-xs tracking-wider flex items-center gap-1.5 press-scale"
+              className="h-9 px-3 rounded-md bg-[#151A26] hover:bg-[#1E2536] border border-sky-400/45 text-sky-200 font-fc text-xs tracking-wider flex items-center gap-1.5 press-scale"
             >
               <ShieldCheck className="w-3.5 h-3.5 text-sky-400" />
-              <span>LINK STEAM / EPIC</span>
+              <span>VERIFY</span>
             </button>
           )}
           <button
             type="button"
             onClick={() => setRankLadderOpen(true)}
-            className="h-9 px-3 rounded bg-[#151A26] hover:bg-[#1E2536] border border-[#2A3348] text-[#D7DCE7] hover:text-white font-fc text-xs tracking-wider flex items-center gap-1.5 press-scale"
+            className="h-9 px-3 rounded-md bg-[#151A26] hover:bg-[#1E2536] border border-[#2A3348] text-[#D7DCE7] hover:text-white font-fc text-xs tracking-wider flex items-center gap-1.5 press-scale"
           >
             <Award className="w-3.5 h-3.5 text-[#D9FF3F]" />
-            <span>RANK LADDER</span>
+            <span>RANKS</span>
           </button>
           <button
             type="button"
             onClick={() => setMyStatsModalOpen(true)}
-            className="h-9 px-3.5 rounded bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-xs tracking-wider flex items-center gap-1.5 press-scale"
+            className="h-9 px-3.5 rounded-md bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D] font-fc text-xs tracking-wider flex items-center gap-1.5 press-scale"
           >
             <BarChart3 className="w-3.5 h-3.5" />
-            <span>MY STATS CARD</span>
+            <span>MY CARD</span>
           </button>
 
           {/* Quick Tracker Search */}
@@ -138,17 +134,17 @@ export function LeaderboardView() {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="Search player, bot, role, rank..."
-              className="h-9 pl-8 pr-3 w-56 rounded bg-[#12151D] border border-[#222736] focus:border-[#D9FF3F]/70 focus:outline-none text-xs text-white placeholder:text-[#636C80]"
+              placeholder="Search..."
+              className="h-9 pl-8 pr-3 w-44 rounded-md bg-[#12151D] border border-[#222736] focus:border-[#D9FF3F]/70 focus:outline-none text-xs text-white placeholder:text-[#636C80]"
             />
           </div>
 
           {/* Real Players vs Bots Filter */}
-          <div className="inline-flex p-1 rounded bg-[#12151D] border border-[#222736]">
+          <div className="inline-flex p-1 rounded-md bg-[#12151D] border border-[#222736]">
             {(
               [
                 ["all", `ALL (${counts.all})`],
-                ["players", `REAL PLAYERS (${counts.players})`],
+                ["players", `PLAYERS (${counts.players})`],
                 ["bots", `BOTS (${counts.bots})`],
               ] as Array<[BoardFilter, string]>
             ).map(([id, label]) => (
@@ -156,7 +152,7 @@ export function LeaderboardView() {
                 key={id}
                 type="button"
                 onClick={() => setFilterBy(id)}
-                className={`h-8 px-3 rounded font-fc text-xs tracking-wider transition-colors ${
+                className={`h-7 px-2.5 rounded font-fc text-xs tracking-wider transition-colors ${
                   filterBy === id
                     ? id === "players"
                       ? "bg-emerald-400 text-[#090A0D]"
@@ -170,21 +166,21 @@ export function LeaderboardView() {
           </div>
 
           {/* Playlist / Metric Sort */}
-          <div className="inline-flex p-1 rounded bg-[#12151D] border border-[#222736]">
+          <div className="inline-flex p-1 rounded-md bg-[#12151D] border border-[#222736]">
             {(
               [
-                ["peak", "OVERALL PEAK"],
-                ["1v1", "1V1 DUEL"],
-                ["2v2", "2V2 DOUBLES"],
-                ["3v3", "3V3 STANDARD"],
-                ["tournaments", "TROPHIES"],
+                ["peak", "PEAK"],
+                ["1v1", "1V1"],
+                ["2v2", "2V2"],
+                ["3v3", "3V3"],
+                ["tournaments", "CUPS"],
               ] as Array<[BoardSort, string]>
             ).map(([id, label]) => (
               <button
                 key={id}
                 type="button"
                 onClick={() => setSortBy(id)}
-                className={`h-8 px-3.5 rounded font-fc text-xs tracking-wider transition-colors ${
+                className={`h-7 px-3 rounded font-fc text-xs tracking-wider transition-colors ${
                   sortBy === id ? "bg-[#D9FF3F] text-[#090A0D]" : "text-[#8B94A7] hover:text-white"
                 }`}
               >
@@ -274,8 +270,8 @@ export function LeaderboardView() {
                           {consistency}% CONS · {rating.toFixed(2)} RTG
                         </span>
                       </div>
-                      <div className="font-mono-num text-xs text-[#9AA3B5] mt-2">
-                        {mmr} MMR · {rank.tierName} {rank.divisionRoman}
+                      <div className="font-mono-num text-xs text-[#9AA3B5] mt-2 whitespace-nowrap">
+                        {mmr} MMR · {formatRankDisplay(rank)}
                       </div>
                       <div className="text-[11px] font-mono-num text-[#6D7588] mt-1 flex items-center gap-3">
                         <span>
@@ -393,11 +389,11 @@ export function LeaderboardView() {
                             )}
                           </div>
                         </td>
-                        <td className="py-3 px-4">
+                        <td className="py-3 px-4 whitespace-nowrap">
                           <div className="flex items-center gap-2">
                             <RankEmblem rank={rank} size="sm" />
-                            <span className="text-[#C4CBD9]">
-                              {rank.tierName} {rank.divisionRoman}
+                            <span className="text-[#C4CBD9] whitespace-nowrap">
+                              {formatRankDisplay(rank)}
                             </span>
                           </div>
                         </td>
