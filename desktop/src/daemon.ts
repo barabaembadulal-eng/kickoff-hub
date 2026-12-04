@@ -404,10 +404,10 @@ export async function startDesktopDaemon() {
             mode,
           });
 
-          // Allocate PASSWORD-LOCKED RocketHost match in parallel while RLBotServer launches Rocket League!
+          // Allocate third-party RocketHost cloud match in parallel while RLBotServer launches Rocket League
           broadcastSse("launch-stage", {
             stage: "waiting_game",
-            message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & locking Private Cloud Server...`,
+            message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & allocating Public Cloud Server...`,
           });
 
           const rhostPromise = requestRocketHostMatch({
@@ -437,14 +437,14 @@ export async function startDesktopDaemon() {
             onFieldInfo: () => {
               broadcastSse("launch-stage", {
                 stage: "joining_match",
-                message: "Rocket League ready via RLBot — connecting to Password-Locked Match...",
+                message: "Rocket League ready via RLBot — connecting to Public Cloud Match...",
               });
             },
             getCommands: async () => {
               allocatedAddress = await rhostPromise;
               broadcastSse("launch-stage", {
                 stage: "joining_match",
-                message: `Sending you into Private Match (${allocatedAddress})...`,
+                message: `Sending you into Public Cloud Match (${allocatedAddress})...`,
               });
               return [`start ${allocatedAddress}/?Lan?Password=${matchPassword}`];
             },
@@ -460,14 +460,15 @@ export async function startDesktopDaemon() {
 
           broadcastSse("launch-stage", {
             stage: "in_match",
-            message: "In Private Password-Locked Match (RLBot No-EAC Verified)",
+            message: "In Public Cloud Match (RocketHost · Visible in BakkesMod RLLobby)",
           });
           sendJson(res, 200, {
             ok: true,
             transport: "rockethost",
             rocketHostAddress: allocatedAddress,
             matchPassword,
-            privateLocked: true,
+            privateLocked: false,
+            publicRllobbyListed: true,
             mapUpk,
             mode,
             difficulty,
@@ -490,7 +491,7 @@ export async function startDesktopDaemon() {
 
         if (orangeBotCount > 0 && orangePick.selected.length === 0) {
           throw new Error(
-            "Local RLBot v5 Botpack is not installed yet. Either switch Host Engine to RocketHost Cloud (0 MB download, 0% CPU) or install the Botpack in Setup."
+            "Local RLBot v5 Botpack is not installed yet. Install the Botpack in Packages (~3 min once) for 100% Private Hosting that strangers cannot join."
           );
         }
 
@@ -524,7 +525,10 @@ export async function startDesktopDaemon() {
           });
           rlbotController.deprioritizeBotProcesses().catch(() => {});
 
-          broadcastSse("launch-stage", { stage: "in_match", message: "Offline Match Active (RLBot No-EAC Verified)" });
+          broadcastSse("launch-stage", {
+            stage: "in_match",
+            message: "100% Private Local Match Active (Hidden from BakkesMod & RLLobby · No-EAC)",
+          });
           sendJson(res, 200, {
             ok: true,
             transport: "p2p",
@@ -603,7 +607,7 @@ export async function startDesktopDaemon() {
 
         broadcastSse("launch-stage", {
           stage: "in_match",
-          message: "Private Password-Locked Match Active (RLBot No-EAC Verified)",
+          message: "100% Private Encrypted Squad Match Active (Hidden from BakkesMod & RLLobby)",
         });
         sendJson(res, 200, {
           ok: true,
@@ -722,6 +726,26 @@ export async function startDesktopDaemon() {
         if (activeHostTunnel) activeHostTunnel.ingestRelayFrame(payloadB64);
         if (activeClientTunnel) activeClientTunnel.ingestRelayFrame(payloadB64);
         sendJson(res, 200, { ok: true });
+        return;
+      }
+
+      if (pathname === "/api/tunnel/punch" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const peerId = String(body.peerId || "").trim();
+        const endpoint = String(body.endpoint || "").trim();
+        let punched = false;
+        if (activeHostTunnel && peerId && endpoint.includes(":")) {
+          const idx = endpoint.lastIndexOf(":");
+          const ip = endpoint.slice(0, idx);
+          const port = Number(endpoint.slice(idx + 1));
+          if (ip && Number.isFinite(port) && port > 0 && port < 65536) {
+            punched = activeHostTunnel.punchPeer(peerId, ip, port);
+          }
+        }
+        if (activeClientTunnel) {
+          activeClientTunnel.sendPunch();
+        }
+        sendJson(res, 200, { ok: true, punched });
         return;
       }
 

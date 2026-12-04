@@ -13,6 +13,7 @@ export function TopBroadcastBar() {
     activeTab,
     setActiveTab,
     safety,
+    selectedTransport,
     provisioning,
     latestVersions,
     squad,
@@ -82,13 +83,21 @@ export function TopBroadcastBar() {
             <ShieldAlert className="w-3.5 h-3.5" />
             <span>Close EAC RL</span>
           </button>
-        ) : (
+        ) : selectedTransport === "p2p" ? (
           <div
             className="hidden md:flex items-center gap-2 px-2.5 h-8 text-[11px] font-medium text-[#8B94A7]"
-            title="Offline No-EAC mode active & matches are password-locked"
+            title="100% Private Local/Encrypted Host — Hidden from BakkesMod & RLLobby. Zero strangers can join."
           >
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
-            <span>No-EAC Private</span>
+            <span>No-EAC · Private</span>
+          </div>
+        ) : (
+          <div
+            className="hidden md:flex items-center gap-2 px-2.5 h-8 rounded bg-amber-500/10 border border-amber-500/30 text-[11px] font-medium text-amber-300"
+            title="RocketHost Cloud auto-lists matches on BakkesMod's public RLLobby browser — switch to Private Host to block strangers."
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-amber-400" />
+            <span>Public Cloud (Open)</span>
           </div>
         )}
 

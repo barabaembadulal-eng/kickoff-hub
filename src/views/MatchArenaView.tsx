@@ -3,7 +3,6 @@ import { AnimatePresence, motion } from "motion/react";
 import {
   Check,
   Cloud,
-  Cpu,
   Crown,
   Dices,
   Download,
@@ -139,7 +138,7 @@ export function MatchArenaView() {
   } = useHubStore();
 
   const [mutatorsOpen, setMutatorsOpen] = useState(false);
-  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("all");
+  const [sourceFilter, setSourceFilter] = useState<SourceFilter>("p2p");
   const [rankFilter, setRankFilter] = useState<RankFilter>("all");
   const [botQuery, setBotQuery] = useState("");
   const [targetSlot, setTargetSlot] = useState<{ side: "blue" | "orange"; index: number } | "all_orange">("all_orange");
@@ -481,36 +480,74 @@ export function MatchArenaView() {
 
           {/* 3. Server, Arena & Mutators */}
           <div className="p-5 space-y-3">
-            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
-              Host Engine & Arena
+            <div className="flex items-center justify-between">
+              <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#7D8599]">
+                Host Engine & Arena
+              </span>
+              <span
+                className={`text-[10px] font-semibold uppercase tracking-wider ${
+                  selectedTransport === "p2p" ? "text-emerald-400" : "text-amber-400"
+                }`}
+              >
+                {selectedTransport === "p2p" ? "100% Locked" : "Public List"}
+              </span>
             </div>
 
             <div className="grid grid-cols-2 gap-1 p-1 rounded bg-[#151821] border border-[#222633]">
               <button
                 type="button"
                 disabled={!isLeader}
-                onClick={() => setMatchConfig({ transport: "rockethost" })}
-                className={`h-8 rounded text-xs font-semibold transition-colors press-scale ${
-                  selectedTransport === "rockethost"
-                    ? "bg-[#242938] text-white"
+                onClick={() => {
+                  setMatchConfig({ transport: "p2p" });
+                  setSourceFilter("p2p");
+                }}
+                className={`h-8 rounded text-xs font-semibold transition-colors press-scale flex items-center justify-center gap-1.5 ${
+                  selectedTransport === "p2p"
+                    ? "bg-emerald-500/20 text-emerald-200 border border-emerald-500/40"
                     : "text-[#7D8599] hover:text-white"
                 }`}
               >
-                Cloud ({cloudCards.length})
+                <Lock className="w-3 h-3" />
+                <span>Private ({localCards.length})</span>
               </button>
               <button
                 type="button"
                 disabled={!isLeader}
-                onClick={() => setMatchConfig({ transport: "p2p" })}
-                className={`h-8 rounded text-xs font-semibold transition-colors press-scale ${
-                  selectedTransport === "p2p"
-                    ? "bg-[#242938] text-white"
+                onClick={() => {
+                  setMatchConfig({ transport: "rockethost" });
+                  setSourceFilter("rockethost");
+                }}
+                className={`h-8 rounded text-xs font-semibold transition-colors press-scale flex items-center justify-center gap-1.5 ${
+                  selectedTransport === "rockethost"
+                    ? "bg-amber-500/15 text-amber-200 border border-amber-500/40"
                     : "text-[#7D8599] hover:text-white"
                 }`}
               >
-                Local ({localCards.length})
+                <Cloud className="w-3 h-3" />
+                <span>Cloud ({cloudCards.length})</span>
               </button>
             </div>
+
+            {selectedTransport === "rockethost" ? (
+              <div className="rounded bg-amber-500/10 border border-amber-500/30 px-2.5 py-2 text-[11px] text-amber-200/90 leading-snug">
+                <span className="font-semibold text-amber-300">Public BakkesMod Server:</span> RocketHost lists every match on RLLobby so strangers can join. Switch to{" "}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMatchConfig({ transport: "p2p" });
+                    setSourceFilter("p2p");
+                  }}
+                  className="underline font-semibold text-white hover:text-[#D9FF3F]"
+                >
+                  Private
+                </button>{" "}
+                for 100% locked matches.
+              </div>
+            ) : (
+              <div className="rounded bg-emerald-500/10 border border-emerald-500/25 px-2.5 py-2 text-[11px] text-emerald-200/90 leading-snug">
+                Hosted on your PC via encrypted tunnel. Hidden from BakkesMod &amp; RLLobby — only invited squad friends can join.
+              </div>
+            )}
 
             <div className="grid grid-cols-2 gap-2">
               <select
@@ -545,8 +582,8 @@ export function MatchArenaView() {
                   ))}
                 </select>
               ) : (
-                <div className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] flex items-center text-xs text-[#9AA3B5]">
-                  Local LAN P2P
+                <div className="h-9 px-2.5 rounded bg-[#151821] border border-[#242937] flex items-center text-xs text-emerald-300 font-medium">
+                  Encrypted P2P
                 </div>
               )}
             </div>
@@ -691,7 +728,9 @@ export function MatchArenaView() {
             <span className="truncate">
               {launching && launchMessage
                 ? launchMessage
-                : "Password-locked private lobby · No-EAC"}
+                : selectedTransport === "p2p"
+                  ? "100% Private · Hidden from BakkesMod · No-EAC"
+                  : "Public RocketHost · Visible in BakkesMod · No-EAC"}
             </span>
             {activeServer?.latencyMs && selectedTransport === "rockethost" && (
               <span className="font-mono-num shrink-0 ml-2">{activeServer.latencyMs}ms</span>
@@ -886,9 +925,9 @@ export function MatchArenaView() {
               <div className="inline-flex p-0.5 rounded bg-[#12151D] border border-[#222736]">
                 {(
                   [
+                    ["p2p", `Private (${localCards.length})`],
+                    ["rockethost", `Public Cloud (${cloudCards.length})`],
                     ["all", `All (${totalBotCount})`],
-                    ["rockethost", `Cloud (${cloudCards.length})`],
-                    ["p2p", `Local (${localCards.length})`],
                   ] as Array<[SourceFilter, string]>
                 ).map(([id, label]) => (
                   <button
@@ -1054,13 +1093,13 @@ export function MatchArenaView() {
                         <div className="flex items-center gap-1.5 text-[10px] text-[#7D8599]">
                           {bot.source === "rockethost" ? (
                             <>
-                              <Cloud className="w-3 h-3 text-sky-400" />
-                              <span>Cloud · 0% CPU</span>
+                              <Cloud className="w-3 h-3 text-amber-400" />
+                              <span className="text-amber-300/90">Public Cloud · Open</span>
                             </>
                           ) : (
                             <>
-                              <Cpu className="w-3 h-3 text-amber-400" />
-                              <span>Local Botpack</span>
+                              <Lock className="w-3 h-3 text-emerald-400" />
+                              <span className="text-emerald-300/90">Private Host · Locked</span>
                             </>
                           )}
                           {bot.mechanics.length > 0 && (

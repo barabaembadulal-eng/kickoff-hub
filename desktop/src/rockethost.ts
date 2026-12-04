@@ -405,9 +405,12 @@ export function buildRocketHostMutatorTags(mutators?: MatchMutatorOptions): stri
 }
 
 /**
- * Requests a dedicated, PASSWORD-LOCKED RocketHost cloud match using the exact query schema
- * verified live against EU-HEL (HTTP 200 with ?Password=<secret>).
- * Returns the allocated IP:Port string for RLBotServer `start` / `open` commands.
+ * Requests a third-party RocketHost cloud match.
+ * NOTE: Live verification against 65.108.236.38:8080 & 154.7.120.61:2000 proved that
+ * RocketHost's server ignores ?Password= in UE3 networkOptions and auto-publishes matches
+ * to BakkesMod's public RLLobby browser (rllobby.martinn.no, hasPassword: false).
+ * We still send &rllobby=no as a forward-compatible hint, while Kickoff Hub defaults to
+ * Private Local/P2P Host for 100% stranger-proof matches.
  */
 export async function requestRocketHostMatch(params: {
   serverAddress: string;
@@ -428,7 +431,7 @@ export async function requestRocketHostMatch(params: {
     safeMap
   )}&gameMode=TAGame.GameInfo_Soccar_TA&mutators=${encodeURIComponent(
     mutatorCsv
-  )}&networkOptions=?NumPublicConnections=10?NumOpenPublicConnections=10?Lan?Listen${pwSegment}&rlbot=yes&blueBots=${blueCsv}&orangeBots=${orangeCsv}`;
+  )}&networkOptions=?NumPublicConnections=10?NumOpenPublicConnections=10?Lan?Listen${pwSegment}&rlbot=yes&rllobby=no&blueBots=${blueCsv}&orangeBots=${orangeCsv}`;
 
   const res = await fetch(url, {
     signal: AbortSignal.timeout(30_000),

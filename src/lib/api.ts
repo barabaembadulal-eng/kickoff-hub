@@ -92,6 +92,11 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify({ payloadB64 }),
     }),
+  punchTunnelPeer: (peerId: string, endpoint: string) =>
+    apiFetch<{ ok: true; punched: boolean }>("/api/tunnel/punch", {
+      method: "POST",
+      body: JSON.stringify({ peerId, endpoint }),
+    }),
   applyGarageLoadout: (loadout: unknown) =>
     apiFetch<{
       ok: boolean;

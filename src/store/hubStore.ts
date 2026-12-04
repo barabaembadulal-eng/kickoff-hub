@@ -359,7 +359,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
   selectedDifficulty: "medium",
   selectedHardSubTier: "ssl",
   selectedArena: "Stadium_P",
-  selectedTransport: "rockethost",
+  selectedTransport: "p2p",
   selectedPreferredBot: "",
   fillTeammateBots: true,
   customBlueBots: [],
@@ -707,9 +707,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
             const match = msg.match;
             const meId = get().profile?.userId || "";
             const myTeam = match.teamAssignments?.[meId] || "blue";
-            toast.info("Host launched offline match — auto-joining in No-EAC mode...");
+            const hostId = get().squad?.hostUserId || "";
+            toast.info("Host launched private offline match — auto-joining in No-EAC mode...");
             try {
-              await desktopApi.joinMatch({
+              const joinRes = await desktopApi.joinMatch({
                 platform: get().selectedPlatform,
                 mapUpk: match.mapUpk || "Stadium_P",
                 transport: match.transport,
@@ -718,12 +719,38 @@ export const useHubStore = create<HubStore>((set, get) => ({
                 hostPublicUdp: match.hostPublicUdp,
                 sessionKeyB64: match.sessionKeyB64,
                 peerId: meId,
-                hostUserId: get().squad?.hostUserId || "",
+                hostUserId: hostId,
                 team: myTeam,
               });
+              // Simultaneous NAT hole-punching: share our STUN endpoint ONLY with the Party Leader
+              if (
+                match.transport === "p2p" &&
+                hostId &&
+                joinRes?.tunnel?.publicEndpoint &&
+                signalingWs?.readyState === WebSocket.OPEN
+              ) {
+                signalingWs.send(
+                  JSON.stringify({
+                    type: "P2P_SIGNAL",
+                    targetUserId: hostId,
+                    signal: {
+                      kind: "client_udp",
+                      endpoint: joinRes.tunnel.publicEndpoint,
+                    },
+                  })
+                );
+              }
               set({ inOfflineMatch: true, activeMatchInfo: match });
             } catch (err) {
               toast.error(err instanceof Error ? err.message : "Auto-join failed");
+            }
+            break;
+          }
+          case "P2P_SIGNAL": {
+            const fromUserId = String(msg.fromUserId || "");
+            const endpoint = String(msg.signal?.endpoint || "");
+            if (msg.signal?.kind === "client_udp" && fromUserId && endpoint) {
+              desktopApi.punchTunnelPeer(fromUserId, endpoint).catch(() => {});
             }
             break;
           }
@@ -890,7 +917,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
     if (s.selectedTransport === "p2p" && !get().provisioning?.localHostReady) {
       set({ setupModalOpen: true });
       toast.info(
-        "Private P2P hosting requires the local Botpack, OR switch to RocketHost Cloud for 0 MB download & 0% CPU!"
+        "Install the Local Botpack & PyTorch in Packages (~3 min once) for 100% Private Hosting that strangers cannot join."
       );
       return;
     }

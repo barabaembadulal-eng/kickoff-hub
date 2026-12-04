@@ -165,9 +165,7 @@ export class HostUdpTunnel {
     this.sessionKey = options.sessionKey;
     this.rlTargetPort = options.rlTargetPort ?? 7777;
     this.allowedPeerIds =
-      options.allowedPeerIds && options.allowedPeerIds.length > 0
-        ? new Set(options.allowedPeerIds)
-        : null;
+      options.allowedPeerIds !== undefined ? new Set(options.allowedPeerIds) : null;
     this.onRelayOut = options.onRelayOut;
     this.externalSock = dgram.createSocket("udp4");
   }
@@ -213,11 +211,14 @@ export class HostUdpTunnel {
   }
 
   /**
-   * Sends simultaneous NAT hole-punching packets toward a peer's STUN endpoint.
+   * Sends simultaneous NAT hole-punching packets toward a verified squad peer's STUN endpoint.
    */
-  punchPeer(peerId: string, remoteIp: string, remotePort: number) {
+  punchPeer(peerId: string, remoteIp: string, remotePort: number): boolean {
+    if (this.allowedPeerIds && !this.allowedPeerIds.has(peerId)) {
+      return false;
+    }
     const frame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_PUNCH, peerId, Buffer.from("PUNCH"));
-    for (let i = 0; i < 3; i++) {
+    for (let i = 0; i < 4; i++) {
       setTimeout(() => {
         try {
           this.externalSock.send(frame, remotePort, remoteIp);
@@ -226,6 +227,7 @@ export class HostUdpTunnel {
         }
       }, i * 120);
     }
+    return true;
   }
 
   private getOrCreatePeerSocket(peerId: string) {

@@ -338,3 +338,54 @@ test("Custom asymmetric matchups (1v4, 3v2, 2v4) compute exact human, bot, and s
   assert.equal(twoVFour.spectators.length, 1);
   assert.equal(twoVFour.orangeBots.length, 4);
 });
+
+test("Private HostUdpTunnel strictly blocks uninvited strangers and empty allowlists", async () => {
+  const mockRlServer = dgram.createSocket("udp4");
+  await new Promise<void>((r) => mockRlServer.bind(0, "127.0.0.1", r));
+  const mockRlPort = mockRlServer.address().port;
+
+  const receivedPayloads: string[] = [];
+  mockRlServer.on("message", (msg) => {
+    receivedPayloads.push(msg.toString("utf8"));
+  });
+
+  const sessionKey = generateSessionKey();
+  const hostTunnel = new HostUdpTunnel({
+    sessionKey,
+    rlTargetPort: mockRlPort,
+    allowedPeerIds: ["invited-friend"],
+  });
+  const { localPort: hostExtPort } = await hostTunnel.start(0);
+
+  // Uninvited stranger tries to punch and send encrypted packet (even with leaked key!)
+  assert.equal(hostTunnel.punchPeer("random-stranger", "127.0.0.1", 55555), false);
+  assert.equal(hostTunnel.punchPeer("invited-friend", "127.0.0.1", 55555), true);
+
+  const strangerFrame = encryptTunnelFrame(sessionKey, 0x4b, "random-stranger", Buffer.from("STRANGER_PACKET"));
+  const friendFrame = encryptTunnelFrame(sessionKey, 0x4b, "invited-friend", Buffer.from("FRIEND_PACKET"));
+
+  const sender = dgram.createSocket("udp4");
+  sender.send(strangerFrame, hostExtPort, "127.0.0.1");
+  hostTunnel.ingestRelayFrame(strangerFrame.toString("base64"));
+  sender.send(friendFrame, hostExtPort, "127.0.0.1");
+
+  await new Promise((r) => setTimeout(r, 200));
+  assert.deepEqual(receivedPayloads, ["FRIEND_PACKET"]);
+
+  // Empty allowlist must reject ALL peers (never default to allow-all)
+  const lockedSoloTunnel = new HostUdpTunnel({
+    sessionKey,
+    rlTargetPort: mockRlPort,
+    allowedPeerIds: [],
+  });
+  await lockedSoloTunnel.start(0);
+  assert.equal(lockedSoloTunnel.punchPeer("invited-friend", "127.0.0.1", 55555), false);
+  lockedSoloTunnel.ingestRelayFrame(friendFrame.toString("base64"));
+  await new Promise((r) => setTimeout(r, 120));
+  assert.deepEqual(receivedPayloads, ["FRIEND_PACKET"]);
+
+  sender.close();
+  lockedSoloTunnel.close();
+  hostTunnel.close();
+  mockRlServer.close();
+});

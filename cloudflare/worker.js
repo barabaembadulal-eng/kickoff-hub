@@ -65,7 +65,7 @@ function tallyVotes(members, hostUserId, tieBreakMode) {
       difficulty: "medium",
       hardSubTier: "ssl",
       arena: "Stadium_P",
-      transport: "rockethost",
+      transport: "p2p",
       preferredBot: "",
       wasTieBreak: false,
       modeCounts: { "1v1": 0, "2v2": 0, "3v3": 0 },
@@ -103,7 +103,7 @@ function tallyVotes(members, hostUserId, tieBreakMode) {
   const diffRes = pickWinner((v) => v.difficulty, "medium");
   const subRes = pickWinner((v) => v.hardSubTier, "ssl");
   const arenaRes = pickWinner((v) => v.arena, "Stadium_P");
-  const transportRes = pickWinner((v) => v.transport, "rockethost");
+  const transportRes = pickWinner((v) => v.transport, "p2p");
   const botRes = pickWinner((v) => v.preferredBot || "", "");
 
   return {
@@ -826,7 +826,7 @@ export class KickoffHubDO extends DurableObject {
           difficulty: ["easy", "medium", "hard"].includes(msg.difficulty) ? msg.difficulty : "medium",
           hardSubTier: msg.hardSubTier === "ssl" ? "ssl" : "gc",
           arena: typeof msg.arena === "string" && msg.arena ? msg.arena : "Stadium_P",
-          transport: msg.transport === "p2p" ? "p2p" : "rockethost",
+          transport: msg.transport === "rockethost" ? "rockethost" : "p2p",
           preferredBot: typeof msg.preferredBot === "string" ? msg.preferredBot.trim().slice(0, 48) : "",
         };
         room.status = "voting";
