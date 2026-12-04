@@ -741,15 +741,98 @@ export function scanInstalledBots(): DiscoveredBot[] {
 }
 
 /**
+ * Maps any Rocket League MMR (100..2200+) to the exact KilobyteReduced CLI `--skill` level (1..22):
+ * 1..3 = Bronze I–III, 4..6 = Silver I–III, 7..9 = Gold I–III, 10..12 = Plat I–III,
+ * 13..15 = Diamond I–III, 16..18 = Champ I–III, 19..21 = GC I–III, 22 = SSL.
+ */
+export function mmrToKilobyteSkill(mmr: number): number {
+  const m = Number.isFinite(mmr) ? mmr : 600;
+  if (m < 175) return 1;   // Bronze I
+  if (m < 235) return 2;   // Bronze II
+  if (m < 295) return 3;   // Bronze III
+  if (m < 355) return 4;   // Silver I
+  if (m < 415) return 5;   // Silver II
+  if (m < 475) return 6;   // Silver III
+  if (m < 535) return 7;   // Gold I
+  if (m < 595) return 8;   // Gold II
+  if (m < 655) return 9;   // Gold III
+  if (m < 715) return 10;  // Platinum I
+  if (m < 775) return 11;  // Platinum II
+  if (m < 835) return 12;  // Platinum III
+  if (m < 915) return 13;  // Diamond I
+  if (m < 995) return 14;  // Diamond II
+  if (m < 1075) return 15; // Diamond III
+  if (m < 1195) return 16; // Champion I
+  if (m < 1315) return 17; // Champion II
+  if (m < 1435) return 18; // Champion III
+  if (m < 1575) return 19; // Grand Champion I
+  if (m < 1715) return 20; // Grand Champion II
+  if (m < 1860) return 21; // Grand Champion III
+  return 22;               // Supersonic Legend
+}
+
+/**
+ * Generates a headless, exact-rank wrapper `.bot.toml` for `KilobyteReduced` (`--skill N --no-ui`)
+ * so Kilobyte plays at the EXACT target MMR rank (Bronze I..SSL) in 1v1/2v2/3v3 with ZERO popup windows
+ * and 100% pure Rocket League physics! Returns the original configPath for all non-Kilobyte bots.
+ */
+export function prepareKilobyteConfigIfNeeded(
+  configPath: string,
+  targetMmr: number,
+  tempDir: string
+): string {
+  if (!configPath) return configPath;
+  const low = configPath.toLowerCase();
+  if (!low.includes("kilobytereduced")) return configPath;
+
+  const skill = Math.max(1, Math.min(22, mmrToKilobyteSkill(targetMmr)));
+  const botDir = path.dirname(configPath);
+  const esc = (p: string) => p.replace(/\\/g, "/");
+  const loadoutPath = path.join(botDir, "loadout.toml");
+  const hasLoadout = fs.existsSync(loadoutPath);
+
+  fs.mkdirSync(tempDir, { recursive: true });
+  const wrapperPath = path.join(tempDir, `kilobyte_skill_${skill}.bot.toml`);
+  const tomlLines = [
+    "[details]",
+    `description = "Kilobyte calibrated to skill ${skill} (headless --no-ui)."`,
+    'developer = "SubparNova"',
+    'language = "C++"',
+    'tags = ["1v1", "2v2", "3v3", "3v2", "2v1"]',
+    "",
+    "[settings]",
+    `agent_id = "SubparNova/KilobyteReduced/skill-${skill}"`,
+    "hivemind = true",
+    ...(hasLoadout ? [`loadout_file = "${esc(loadoutPath)}"`] : []),
+    `name = "Kilobyte[Skill ${skill}]"`,
+    `root_dir = "${esc(botDir)}"`,
+    `run_command = 'x86_64-pc-windows-msvc\\\\GGLBot.exe --skill ${skill} --no-ui'`,
+    `run_command_linux = "x86_64-unknown-linux-gnu/GGLBot --skill ${skill} --no-ui"`,
+    "",
+  ];
+  fs.writeFileSync(wrapperPath, tomlLines.join("\n"), "utf8");
+  return wrapperPath;
+}
+
+/**
  * Returns the validated bot.toml path for RLBotServer.exe.
- * RLBot v5 botpack (r-59+) ships standalone KilobyteReduced & Megabyte configs without popups.
+ * For `KilobyteReduced`, generates a headless `--skill N --no-ui` wrapper calibrated to the exact MMR/tier!
  */
 export function prepareBotConfigPath(
   bot: DiscoveredBot,
-  _requestedTier: "easy" | "medium" | "hard",
-  _tempDir: string
+  requestedTier: "easy" | "medium" | "hard",
+  tempDir: string,
+  targetMmr?: number
 ): string {
-  return bot.configPath;
+  const fallbackMmr =
+    typeof targetMmr === "number" && Number.isFinite(targetMmr)
+      ? targetMmr
+      : requestedTier === "easy"
+        ? 950
+        : requestedTier === "medium"
+          ? 1180
+          : 1600;
+  return prepareKilobyteConfigIfNeeded(bot.configPath, fallbackMmr, tempDir);
 }
 
 export interface TomlCarSpec {

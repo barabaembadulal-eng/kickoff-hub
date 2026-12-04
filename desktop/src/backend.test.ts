@@ -23,7 +23,10 @@ import {
   encodeStartCommand,
   InterfaceMessageTag,
   mapPlatformToRlbotLauncher,
+  mmrToKilobyteSkill,
+  prepareKilobyteConfigIfNeeded,
   sanitizeUe3PlayerName,
+  scanInstalledBots,
 } from "./rlbotClient.ts";
 import {
   buildRocketHostMutatorTags,
@@ -1525,4 +1528,69 @@ test("v1.9.3 telemetryAnalyzer contains ZERO mid-air bot downward velocity fling
   assert.ok(!src.includes("velZ:"), "Bot physics MUST NOT inject downward velZ overrides!");
   assert.ok(!src.includes("aerialCeilingZ"), "Bot physics MUST NOT enforce artificial aerial ceiling!");
   assert.ok(!src.includes("encodeDesiredBotConsistencyNudge"), "Observer MUST NOT tamper with live bot car physics!");
+});
+
+test("v1.9.4 mmrToKilobyteSkill & headless Kilobyte --skill N --no-ui wrapper calibrate exact Bronze..SSL ranks", () => {
+  assert.equal(mmrToKilobyteSkill(150), 1);   // Bronze I
+  assert.equal(mmrToKilobyteSkill(320), 4);   // Silver I
+  assert.equal(mmrToKilobyteSkill(580), 8);   // Gold II
+  assert.equal(mmrToKilobyteSkill(630), 9);   // Gold III
+  assert.equal(mmrToKilobyteSkill(750), 11);  // Plat II
+  assert.equal(mmrToKilobyteSkill(950), 14);  // Diamond II
+  assert.equal(mmrToKilobyteSkill(1150), 16); // Champ I
+  assert.equal(mmrToKilobyteSkill(1500), 19); // GC I
+  assert.equal(mmrToKilobyteSkill(2050), 22); // SSL
+
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "kickoff-kilo-194-"));
+  try {
+    const fakeKiloPath = path.join(tmpDir, "KilobyteReduced", "bot.toml");
+    fs.mkdirSync(path.dirname(fakeKiloPath), { recursive: true });
+    fs.writeFileSync(fakeKiloPath, "", "utf8");
+    const wrapped = prepareKilobyteConfigIfNeeded(fakeKiloPath, 580, tmpDir);
+    assert.ok(wrapped.endsWith("kilobyte_skill_8.bot.toml"));
+    const content = fs.readFileSync(wrapped, "utf8");
+    assert.ok(content.includes("--skill 8 --no-ui"));
+    assert.ok(content.includes('agent_id = "SubparNova/KilobyteReduced/skill-8"'));
+
+    // Non-Kilobyte bot config is returned untouched
+    const otherPath = path.join(tmpDir, "Nexto", "bot.toml");
+    assert.equal(prepareKilobyteConfigIfNeeded(otherPath, 580, tmpDir), otherPath);
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true });
+  }
+
+  // Verify live installed bots on this PC select mode-safe, rank-calibrated bots for Gold 2v2!
+  const installed = scanInstalledBots();
+  if (installed.length > 0) {
+    const gold2v2 = selectMmrMatchedBots({
+      targetMmr: 600,
+      count: 2,
+      mode: "2v2",
+      installedBots: installed,
+    });
+    assert.equal(gold2v2.length, 2);
+    for (const b of gold2v2) {
+      assert.ok(b.estimatedMmr <= 690, `Gold 2v2 bot ${b.gamertag} MMR (${b.estimatedMmr}) must stay in Gold range`);
+      assert.ok(
+        !b.configPath.toLowerCase().includes("element") &&
+          !b.configPath.toLowerCase().includes("tensor") &&
+          !b.configPath.toLowerCase().includes("beast") &&
+          !b.configPath.toLowerCase().includes("kira") &&
+          !b.configPath.toLowerCase().includes("chadgpt"),
+        `Gold 2v2 MUST NOT spawn 1v1-only or 3v3-only bot: ${b.configPath}`
+      );
+    }
+  }
+});
+
+test("v1.9.4 Cloudflare Worker strictly separates Casual vs Ranked and Long vs Short queues", () => {
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  assert.ok(
+    workerSrc.includes("WHERE user_id != ? AND playlist = ? AND mode = ? AND match_format = ?"),
+    "QUICK_QUEUE_JOIN must strictly require exact playlist + mode + match_format match"
+  );
+  assert.ok(
+    !workerSrc.includes('playlist.startsWith("quick") ||\n            cand.playlist.startsWith("quick")'),
+    "Legacy quick wildcard that mixed Casual and Ranked MUST be removed"
+  );
 });

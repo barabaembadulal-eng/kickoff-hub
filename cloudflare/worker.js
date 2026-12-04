@@ -291,6 +291,7 @@ export class KickoffHubDO extends DurableObject {
           arena TEXT NOT NULL DEFAULT 'RANDOM_ALL',
           squad_id TEXT NOT NULL DEFAULT '',
           member_ids_json TEXT NOT NULL DEFAULT '[]',
+          match_format TEXT NOT NULL DEFAULT 'long',
           joined_at INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS quick_matches (
@@ -330,6 +331,7 @@ export class KickoffHubDO extends DurableObject {
         "ALTER TABLE leaderboard ADD COLUMN platform_id TEXT NOT NULL DEFAULT '';",
         "ALTER TABLE leaderboard ADD COLUMN platform_handle TEXT NOT NULL DEFAULT '';",
         "ALTER TABLE leaderboard ADD COLUMN verified INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE quick_queue ADD COLUMN match_format TEXT NOT NULL DEFAULT 'long';",
       ];
       for (const sql of alterCols) {
         try {
@@ -912,17 +914,27 @@ export class KickoffHubDO extends DurableObject {
 
   broadcastQuickQueueCounts() {
     const online = this.getOnlineSocketMap();
-    const rows = this.ctx.storage.sql.exec("SELECT user_id, mode, playlist FROM quick_queue").toArray();
+    const rows = this.ctx.storage.sql
+      .exec("SELECT user_id, mode, playlist, match_format FROM quick_queue")
+      .toArray();
     for (const r of rows) {
       const ws = online.get(r.user_id);
       if (!ws) continue;
-      const sameMode = rows.filter((x) => x.mode === r.mode).length;
+      const fmt = r.match_format === "short" ? "short" : "long";
+      // Strictly count players in the EXACT same Ranked/Casual playlist, mode, and Long/Short format!
+      const sameBucket = rows.filter(
+        (x) =>
+          x.playlist === r.playlist &&
+          x.mode === r.mode &&
+          (x.match_format === "short" ? "short" : "long") === fmt
+      ).length;
       this.sendJson(ws, {
         type: "QUICK_QUEUE_STATUS",
         queued: true,
         mode: r.mode,
         playlist: r.playlist,
-        onlineInQueue: sameMode,
+        matchFormat: fmt,
+        onlineInQueue: sameBucket,
         totalInQueue: rows.length,
       });
     }
@@ -1484,31 +1496,52 @@ export class KickoffHubDO extends DurableObject {
 
       case "QUICK_QUEUE_JOIN": {
         this.pruneStaleQuickQueue();
-        const playlist = String(msg.playlist || "ranked_2v2");
         const mode = normalizeMode(msg.mode || "2v2", "2v2");
+        const teamSize = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+        const rawPlaylist = String(msg.playlist || `ranked_${mode}`).trim().toLowerCase();
+        // STRICT SEPARATION: Casual ONLY matches Casual; Ranked ONLY matches Ranked!
+        // Legacy "quick_<mode>" normalizes strictly to "ranked_<mode>" (NEVER matches Casual!).
+        const isCasual = rawPlaylist.startsWith("casual");
+        const playlist = `${isCasual ? "casual" : "ranked"}_${mode}`;
+        const matchFormat = msg.matchFormat === "short" ? "short" : "long";
         const mmr = Math.max(100, Math.min(2500, Math.round(Number(msg.mmr || 600))));
         const arena = String(msg.arena || "RANDOM_ALL");
         const mySquad = this.findSquadByUser(me.userId);
         const squadId = mySquad?.squadId || "";
-        const memberIds = mySquad ? mySquad.members.map((m) => m.userId) : [me.userId];
+        const rawMembers = mySquad
+          ? [
+              me.userId,
+              ...mySquad.members
+                .filter((m) => m.userId !== me.userId && m.team !== "spectator")
+                .map((m) => m.userId),
+            ]
+          : [me.userId];
+        const memberIds = rawMembers.slice(0, teamSize);
+        const myMemberSet = new Set(memberIds);
         const now = Date.now();
 
-        // Check for a waiting live player in the same mode within MMR range!
+        // Check for a waiting live player in the EXACT same Ranked/Casual playlist, mode, and Long/Short format!
         const candidates = this.ctx.storage.sql
-          .exec("SELECT * FROM quick_queue WHERE user_id != ? AND mode = ? ORDER BY joined_at ASC", me.userId, mode)
+          .exec(
+            "SELECT * FROM quick_queue WHERE user_id != ? AND playlist = ? AND mode = ? AND match_format = ? ORDER BY joined_at ASC",
+            me.userId,
+            playlist,
+            mode,
+            matchFormat
+          )
           .toArray();
         const onlineMap = this.getOnlineSocketMap();
         let matched = null;
         for (const cand of candidates) {
           if (!onlineMap.has(cand.user_id)) continue;
           if (squadId && cand.squad_id === squadId) continue;
-          // Compatible playlists: quick matches anything, ranked matches ranked, casual matches casual
-          const sameBucket =
-            playlist.startsWith("quick") ||
-            cand.playlist.startsWith("quick") ||
-            (playlist.startsWith("ranked") && cand.playlist.startsWith("ranked")) ||
-            (playlist.startsWith("casual") && cand.playlist.startsWith("casual"));
-          if (!sameBucket) continue;
+          let candMembers = [cand.user_id];
+          try {
+            const parsed = JSON.parse(cand.member_ids_json || "[]");
+            if (Array.isArray(parsed) && parsed.length > 0) candMembers = parsed;
+          } catch {}
+          // Never match overlapping party members against themselves
+          if (candMembers.some((id) => myMemberSet.has(id))) continue;
           const waitedMs = now - Number(cand.joined_at || now);
           const maxDiff = waitedMs >= 4000 ? 320 : 175;
           if (Math.abs(Number(cand.mmr || 600) - mmr) <= maxDiff) {
@@ -1523,14 +1556,15 @@ export class KickoffHubDO extends DurableObject {
           let blueUserIds = [matched.user_id];
           try {
             const parsed = JSON.parse(matched.member_ids_json || "[]");
-            if (Array.isArray(parsed) && parsed.length > 0) blueUserIds = parsed;
+            if (Array.isArray(parsed) && parsed.length > 0) blueUserIds = parsed.slice(0, teamSize);
           } catch {}
           const orangeUserIds = memberIds;
 
           const qmRecord = {
             matchId,
-            playlist: playlist.startsWith("quick") ? matched.playlist : playlist,
+            playlist,
             mode,
+            matchFormat,
             arena: matched.arena && matched.arena !== "RANDOM_ALL" ? matched.arena : arena,
             hostUserId: matched.user_id,
             clientUserId: me.userId,
@@ -1552,6 +1586,7 @@ export class KickoffHubDO extends DurableObject {
             role: "host",
             playlist: qmRecord.playlist,
             mode,
+            matchFormat,
             arena: qmRecord.arena,
             blueHumanCount: blueUserIds.length,
             orangeHumanCount: orangeUserIds.length,
@@ -1571,6 +1606,7 @@ export class KickoffHubDO extends DurableObject {
             role: "client",
             playlist: qmRecord.playlist,
             mode,
+            matchFormat,
             arena: qmRecord.arena,
             blueHumanCount: blueUserIds.length,
             orangeHumanCount: orangeUserIds.length,
@@ -1586,15 +1622,21 @@ export class KickoffHubDO extends DurableObject {
           };
           if (hostWs) this.sendJson(hostWs, hostPayload);
           this.sendJson(ws, clientPayload);
+          // Also notify any non-leader party teammates on either team so their UI shows Match Found immediately
+          for (const mateId of [...blueUserIds, ...orangeUserIds]) {
+            if (mateId === matched.user_id || mateId === me.userId) continue;
+            const mateWs = onlineMap.get(mateId);
+            if (mateWs) this.sendJson(mateWs, clientPayload);
+          }
           this.broadcastQuickQueueCounts();
           break;
         }
 
-        // Not matched immediately — enter live player search queue!
+        // Not matched immediately — enter live player search queue in this EXACT Ranked/Casual + format bucket!
         this.ctx.storage.sql.exec(
           `INSERT OR REPLACE INTO quick_queue
-           (user_id, display_name, platform, platform_handle, verified, playlist, mode, mmr, arena, squad_id, member_ids_json, joined_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+           (user_id, display_name, platform, platform_handle, verified, playlist, mode, mmr, arena, squad_id, member_ids_json, match_format, joined_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           me.userId,
           me.displayName,
           me.platform || "",
@@ -1606,6 +1648,7 @@ export class KickoffHubDO extends DurableObject {
           arena,
           squadId,
           JSON.stringify(memberIds),
+          matchFormat,
           now
         );
         this.broadcastQuickQueueCounts();

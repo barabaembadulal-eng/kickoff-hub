@@ -378,54 +378,54 @@ export function computeCompetitorRating(params: {
  * - Human-like consistency scaling (38% Bronze -> 98% Top SSL #1 only).
  */
 export const PERSISTENT_BOT_ROSTER: PersistentBotPersona[] = [
-  // Bronze (100–294 MMR | 38–44% consistency — Custom Entry Bots)
-  { botId: "bot:noob_1", gamertag: "whiff_king", botEngine: "NoobBlack", kind: "rlbot", matchKeywords: ["noobblack", "noob"], baseMmr: 170, consistency: 38, role: "All-Rounder", avatarColor: "#B45309" },
-  { botId: "bot:noob_2", gamertag: "OpenNetMiss", botEngine: "NoobBlack Rush", kind: "rlbot", matchKeywords: ["noobblack", "noob"], baseMmr: 195, consistency: 40, role: "Striker", avatarColor: "#B45309" },
-  { botId: "bot:noob_3", gamertag: "kickoff_loser", botEngine: "NoobBlack Guard", kind: "rlbot", matchKeywords: ["noobblack", "noob"], baseMmr: 225, consistency: 41, role: "3rd Man Anchor", avatarColor: "#B45309" },
-  { botId: "bot:noob_4", gamertag: "PostMagnet", botEngine: "NoobBlack Pass", kind: "rlbot", matchKeywords: ["noobblack", "noob"], baseMmr: 255, consistency: 43, role: "Playmaker", avatarColor: "#B45309" },
-  { botId: "bot:noobblack", gamertag: "boost_starved", botEngine: "TensorBot Lite", kind: "rlbot", matchKeywords: ["tensor", "noobblack"], baseMmr: 280, consistency: 44, role: "Disruptor", avatarColor: "#B45309" },
+  // Bronze (100–294 MMR | 38–44% consistency — Kilobyte Bronze I–III headless calibrated!)
+  { botId: "bot:noob_1", gamertag: "whiff_king", botEngine: "Kilobyte Bronze I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 165, consistency: 38, role: "All-Rounder", avatarColor: "#B45309" },
+  { botId: "bot:noob_2", gamertag: "OpenNetMiss", botEngine: "Kilobyte Bronze II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 195, consistency: 40, role: "Striker", avatarColor: "#B45309" },
+  { botId: "bot:noob_3", gamertag: "kickoff_loser", botEngine: "Kilobyte Bronze II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 225, consistency: 41, role: "3rd Man Anchor", avatarColor: "#B45309" },
+  { botId: "bot:noob_4", gamertag: "PostMagnet", botEngine: "Kilobyte Bronze III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 255, consistency: 43, role: "Playmaker", avatarColor: "#B45309" },
+  { botId: "bot:noobblack", gamertag: "boost_starved", botEngine: "Kilobyte Bronze III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 280, consistency: 44, role: "Disruptor", avatarColor: "#B45309" },
 
-  // Silver (295–474 MMR | 46–54% consistency — Custom Beginner-Trained Bots)
-  { botId: "bot:silver_1", gamertag: "NoBoostNoProb", botEngine: "TensorBot Rookie", kind: "rlbot", matchKeywords: ["tensor"], baseMmr: 310, consistency: 46, role: "All-Rounder", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_2", gamertag: "BallChaserPro", botEngine: "Beast Rookie", kind: "rlbot", matchKeywords: ["beast"], baseMmr: 340, consistency: 48, role: "Striker", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_3", gamertag: "CrossbarHero", botEngine: "Kira Rookie", kind: "rlbot", matchKeywords: ["kira"], baseMmr: 375, consistency: 50, role: "Playmaker", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_4", gamertag: "RuleOneAlways", botEngine: "ReliefBot Lite", kind: "rlbot", matchKeywords: ["relief"], baseMmr: 405, consistency: 52, role: "Disruptor", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_5", gamertag: "WhatASave_xD", botEngine: "Element Lite", kind: "rlbot", matchKeywords: ["element"], baseMmr: 440, consistency: 53, role: "3rd Man Anchor", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_6", gamertag: "CloseOne99", botEngine: "Phoenix Lite", kind: "rlbot", matchKeywords: ["phoenix"], baseMmr: 465, consistency: 54, role: "All-Rounder", avatarColor: "#94A3B8" },
+  // Silver (295–474 MMR | 46–54% consistency — Kilobyte Silver I–III headless calibrated!)
+  { botId: "bot:silver_1", gamertag: "NoBoostNoProb", botEngine: "Kilobyte Silver I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 310, consistency: 46, role: "All-Rounder", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_2", gamertag: "BallChaserPro", botEngine: "Kilobyte Silver I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 340, consistency: 48, role: "Striker", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_3", gamertag: "CrossbarHero", botEngine: "Kilobyte Silver II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 375, consistency: 50, role: "Playmaker", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_4", gamertag: "RuleOneAlways", botEngine: "Kilobyte Silver II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 405, consistency: 52, role: "Disruptor", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_5", gamertag: "WhatASave_xD", botEngine: "Kilobyte Silver III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 440, consistency: 53, role: "3rd Man Anchor", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_6", gamertag: "CloseOne99", botEngine: "Kilobyte Silver III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 465, consistency: 54, role: "All-Rounder", avatarColor: "#94A3B8" },
 
-  // Gold (475–654 MMR | 56–64% consistency — Custom Gold-Calibrated Bots)
-  { botId: "bot:gold_1", gamertag: "MustyFlick99", botEngine: "TensorBot Gold", kind: "rlbot", matchKeywords: ["tensor"], baseMmr: 490, consistency: 56, role: "Striker", avatarColor: "#EAB308" },
-  { botId: "bot:gold_2", gamertag: "BackpostOnly", botEngine: "Element Gold", kind: "rlbot", matchKeywords: ["element"], baseMmr: 515, consistency: 58, role: "3rd Man Anchor", avatarColor: "#EAB308" },
-  { botId: "bot:gold_3", gamertag: "HalfFlipHero", botEngine: "Phoenix Gold", kind: "rlbot", matchKeywords: ["phoenix"], baseMmr: 540, consistency: 59, role: "Playmaker", avatarColor: "#EAB308" },
-  { botId: "bot:gold_4", gamertag: "DemoChaser42", botEngine: "Beast Gold", kind: "rlbot", matchKeywords: ["beast"], baseMmr: 565, consistency: 60, role: "Disruptor", avatarColor: "#EAB308" },
-  { botId: "bot:gold_5", gamertag: "NordicOctane", botEngine: "ReliefBot Gold", kind: "rlbot", matchKeywords: ["relief"], baseMmr: 590, consistency: 61, role: "All-Rounder", avatarColor: "#EAB308" },
-  { botId: "bot:gold_6", gamertag: "RotateBackpost", botEngine: "Kira Gold", kind: "rlbot", matchKeywords: ["kira"], baseMmr: 615, consistency: 62, role: "3rd Man Anchor", avatarColor: "#EAB308" },
-  { botId: "bot:gold_7", gamertag: "ShadowDefend", botEngine: "TensorBot Press", kind: "rlbot", matchKeywords: ["tensor"], baseMmr: 635, consistency: 63, role: "Playmaker", avatarColor: "#EAB308" },
-  { botId: "bot:gold_8", gamertag: "Calculated07", botEngine: "Beast Striker", kind: "rlbot", matchKeywords: ["beast"], baseMmr: 650, consistency: 64, role: "Striker", avatarColor: "#EAB308" },
+  // Gold (475–654 MMR | 56–64% consistency — Kilobyte Gold I–III in all modes + TensorBot/Beast in 1v1!)
+  { botId: "bot:gold_1", gamertag: "MustyFlick99", botEngine: "TensorBot Gold", kind: "rlbot", matchKeywords: ["tensor", "kilobyte"], baseMmr: 495, consistency: 56, role: "Striker", avatarColor: "#EAB308" },
+  { botId: "bot:gold_2", gamertag: "BackpostOnly", botEngine: "Kilobyte Gold I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 515, consistency: 58, role: "3rd Man Anchor", avatarColor: "#EAB308" },
+  { botId: "bot:gold_3", gamertag: "HalfFlipHero", botEngine: "Kilobyte Gold II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 545, consistency: 59, role: "Playmaker", avatarColor: "#EAB308" },
+  { botId: "bot:gold_4", gamertag: "DemoChaser42", botEngine: "Beast Gold", kind: "rlbot", matchKeywords: ["beast", "kilobyte"], baseMmr: 565, consistency: 60, role: "Disruptor", avatarColor: "#EAB308" },
+  { botId: "bot:gold_5", gamertag: "NordicOctane", botEngine: "Kilobyte Gold II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 590, consistency: 61, role: "All-Rounder", avatarColor: "#EAB308" },
+  { botId: "bot:gold_6", gamertag: "RotateBackpost", botEngine: "Kilobyte Gold III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 615, consistency: 62, role: "3rd Man Anchor", avatarColor: "#EAB308" },
+  { botId: "bot:gold_7", gamertag: "ShadowDefend", botEngine: "TensorBot Press", kind: "rlbot", matchKeywords: ["tensor", "kilobyte"], baseMmr: 635, consistency: 63, role: "Playmaker", avatarColor: "#EAB308" },
+  { botId: "bot:gold_8", gamertag: "Calculated07", botEngine: "Beast Striker", kind: "rlbot", matchKeywords: ["beast", "kilobyte"], baseMmr: 650, consistency: 64, role: "Striker", avatarColor: "#EAB308" },
 
-  // Platinum (655–834 MMR | 66–73% consistency — Custom Plat-Calibrated Bots)
-  { botId: "bot:plat_1", gamertag: "OctaneMain_EU", botEngine: "Element Plat", kind: "rlbot", matchKeywords: ["element"], baseMmr: 675, consistency: 66, role: "All-Rounder", avatarColor: "#06B6D4" },
-  { botId: "bot:plat_2", gamertag: "PassPlayPlease", botEngine: "Phoenix Plat", kind: "rlbot", matchKeywords: ["phoenix"], baseMmr: 700, consistency: 68, role: "Playmaker", avatarColor: "#06B6D4" },
-  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "TensorBot", kind: "rlbot", matchKeywords: ["tensor"], baseMmr: 725, consistency: 69, role: "Striker", avatarColor: "#06B6D4" },
-  { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", kind: "rlbot", matchKeywords: ["beast"], baseMmr: 760, consistency: 71, role: "Disruptor", avatarColor: "#06B6D4" },
-  { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", kind: "rlbot", matchKeywords: ["kira"], baseMmr: 795, consistency: 72, role: "Striker", avatarColor: "#06B6D4" },
-  { botId: "bot:plat_3", gamertag: "3rdManLife", botEngine: "ReliefBot Plat", kind: "rlbot", matchKeywords: ["relief"], baseMmr: 820, consistency: 73, role: "3rd Man Anchor", avatarColor: "#06B6D4" },
+  // Platinum (655–834 MMR | 66–73% consistency — Kilobyte Plat I–III in all modes + Beast/Kira in 1v1!)
+  { botId: "bot:plat_1", gamertag: "OctaneMain_EU", botEngine: "Kilobyte Plat I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 675, consistency: 66, role: "All-Rounder", avatarColor: "#06B6D4" },
+  { botId: "bot:plat_2", gamertag: "PassPlayPlease", botEngine: "Kilobyte Plat I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 700, consistency: 68, role: "Playmaker", avatarColor: "#06B6D4" },
+  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "Kilobyte Plat II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 730, consistency: 69, role: "Striker", avatarColor: "#06B6D4" },
+  { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", kind: "rlbot", matchKeywords: ["beast", "kilobyte"], baseMmr: 760, consistency: 71, role: "Disruptor", avatarColor: "#06B6D4" },
+  { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", kind: "rlbot", matchKeywords: ["kira", "kilobyte"], baseMmr: 795, consistency: 72, role: "Striker", avatarColor: "#06B6D4" },
+  { botId: "bot:plat_3", gamertag: "3rdManLife", botEngine: "Kilobyte Plat III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 820, consistency: 73, role: "3rd Man Anchor", avatarColor: "#06B6D4" },
 
-  // Diamond (835–1074 MMR | 74–80% consistency — Grounded rotations, NO robotic flip-resets!)
-  { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", kind: "rlbot", matchKeywords: ["element"], baseMmr: 865, consistency: 74, role: "All-Rounder", avatarColor: "#3B82F6" },
-  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Phoenix CS", kind: "rlbot", matchKeywords: ["phoenix"], baseMmr: 910, consistency: 76, role: "Playmaker", avatarColor: "#3B82F6" },
-  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "ReliefBot", kind: "rlbot", matchKeywords: ["relief"], baseMmr: 950, consistency: 77, role: "Striker", avatarColor: "#3B82F6" },
-  { botId: "bot:diamond_anchor", gamertag: "SquishySave", botEngine: "Element Anchor", kind: "rlbot", matchKeywords: ["element"], baseMmr: 985, consistency: 78, role: "3rd Man Anchor", avatarColor: "#3B82F6" },
-  { botId: "bot:diamond_striker", gamertag: "PinchMaster_SE", botEngine: "Kira Striker", kind: "rlbot", matchKeywords: ["kira"], baseMmr: 1020, consistency: 79, role: "Striker", avatarColor: "#3B82F6" },
-  { botId: "bot:diamond_playmaker", gamertag: "ScandinaviaRL", botEngine: "Phoenix Play", kind: "rlbot", matchKeywords: ["phoenix"], baseMmr: 1055, consistency: 80, role: "Playmaker", avatarColor: "#3B82F6" },
+  // Diamond (835–1074 MMR | 74–80% consistency — Kilobyte Diamond I–III, Element in 1v1, Ducky in Diamond III!)
+  { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", kind: "rlbot", matchKeywords: ["element", "kilobyte"], baseMmr: 875, consistency: 74, role: "All-Rounder", avatarColor: "#3B82F6" },
+  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Kilobyte Diamond I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 910, consistency: 76, role: "Playmaker", avatarColor: "#3B82F6" },
+  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "Kilobyte Diamond II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 950, consistency: 77, role: "Striker", avatarColor: "#3B82F6" },
+  { botId: "bot:diamond_anchor", gamertag: "SquishySave", botEngine: "Element Anchor", kind: "rlbot", matchKeywords: ["element", "kilobyte"], baseMmr: 985, consistency: 78, role: "3rd Man Anchor", avatarColor: "#3B82F6" },
+  { botId: "bot:diamond_striker", gamertag: "PinchMaster_SE", botEngine: "Kilobyte Diamond III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1020, consistency: 79, role: "Striker", avatarColor: "#3B82F6" },
+  { botId: "bot:diamond_playmaker", gamertag: "ScandinaviaRL", botEngine: "Ducky Diamond III", kind: "rlbot", matchKeywords: ["ducky", "kilobyte"], baseMmr: 1055, consistency: 80, role: "Playmaker", avatarColor: "#3B82F6" },
 
-  // Champion (1075–1434 MMR | 82–88% consistency)
-  { botId: "bot:kilobyte", gamertag: "champtears", botEngine: "Kilobyte", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1120, consistency: 82, role: "3rd Man Anchor", avatarColor: "#A855F7" },
+  // Champion (1075–1434 MMR | 82–88% consistency — Ducky, Necto, & Kilobyte Champ I–III!)
+  { botId: "bot:kilobyte", gamertag: "champtears", botEngine: "Kilobyte Champ I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1120, consistency: 82, role: "3rd Man Anchor", avatarColor: "#A855F7" },
   { botId: "bot:necto", gamertag: "KuxirPinch", botEngine: "Necto", kind: "rlbot", matchKeywords: ["necto"], baseMmr: 1190, consistency: 84, role: "All-Rounder", avatarColor: "#A855F7" },
-  { botId: "bot:ducky", gamertag: "FlipResetAndy", botEngine: "Ducky", kind: "rlbot", matchKeywords: ["ducky"], baseMmr: 1255, consistency: 85, role: "Striker", avatarColor: "#A855F7" },
-  { botId: "bot:willo", gamertag: "AirDribbleGod", botEngine: "Willo 24k", kind: "rlbot", matchKeywords: ["willo"], baseMmr: 1315, consistency: 86, role: "Playmaker", avatarColor: "#A855F7" },
-  { botId: "bot:champ_disruptor", gamertag: "TTV_WaveDash", botEngine: "Necto Press", kind: "rlbot", matchKeywords: ["necto_press"], baseMmr: 1365, consistency: 87, role: "Disruptor", avatarColor: "#A855F7" },
-  { botId: "bot:champ_anchor", gamertag: "BreeziBoy", botEngine: "Kilobyte Guard", kind: "rlbot", matchKeywords: ["kilobyte_guard"], baseMmr: 1410, consistency: 88, role: "3rd Man Anchor", avatarColor: "#A855F7" },
+  { botId: "bot:ducky", gamertag: "FlipResetAndy", botEngine: "Ducky", kind: "rlbot", matchKeywords: ["ducky"], baseMmr: 1245, consistency: 85, role: "Striker", avatarColor: "#A855F7" },
+  { botId: "bot:willo", gamertag: "AirDribbleGod", botEngine: "Kilobyte Champ II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1300, consistency: 86, role: "Playmaker", avatarColor: "#A855F7" },
+  { botId: "bot:champ_disruptor", gamertag: "TTV_WaveDash", botEngine: "Necto Press", kind: "rlbot", matchKeywords: ["necto_press", "necto"], baseMmr: 1355, consistency: 87, role: "Disruptor", avatarColor: "#A855F7" },
+  { botId: "bot:champ_anchor", gamertag: "BreeziBoy", botEngine: "Kilobyte Champ III", kind: "rlbot", matchKeywords: ["kilobyte_guard", "kilobyte"], baseMmr: 1405, consistency: 88, role: "3rd Man Anchor", avatarColor: "#A855F7" },
 
   // Grand Champion (1435–1859 MMR | 89–94% consistency)
   { botId: "bot:wisp", gamertag: "gc_peaker", botEngine: "Wisp", kind: "rlbot", matchKeywords: ["wisp"], baseMmr: 1475, consistency: 89, role: "Playmaker", avatarColor: "#EF4444" },
@@ -505,9 +505,14 @@ export function resolvePermanentBotIdentity(bot: DiscoveredBot): {
   role: BotRole;
 } {
   const hay = `${bot.name} ${bot.agentId}`.toLowerCase();
-  for (const persona of PERSISTENT_BOT_ROSTER) {
+  // Prefer canonical engine identity entries (e.g. bot:kilobyte, bot:element, bot:beast, bot:kira) over Bronze/Silver calibrated aliases
+  const preferredOrder = [
+    ...PERSISTENT_BOT_ROSTER.filter((p) => !p.botId.startsWith("bot:noob_") && !p.botId.startsWith("bot:silver_") && !p.botId.startsWith("bot:gold_") && !p.botId.startsWith("bot:plat_")),
+    ...PERSISTENT_BOT_ROSTER.filter((p) => p.botId.startsWith("bot:noob_") || p.botId.startsWith("bot:silver_") || p.botId.startsWith("bot:gold_") || p.botId.startsWith("bot:plat_")),
+  ];
+  for (const persona of preferredOrder) {
     if (persona.kind !== "rlbot" || persona.matchKeywords.length === 0) continue;
-    if (persona.matchKeywords.some((kw) => hay.includes(kw))) {
+    if (persona.matchKeywords[0] && hay.includes(persona.matchKeywords[0])) {
       return {
         botId: persona.botId,
         gamertag: persona.gamertag,

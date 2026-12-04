@@ -23,6 +23,7 @@ import {
   buildMatchToml,
   mapPlatformToRlbotLauncher,
   prepareBotConfigPath,
+  prepareKilobyteConfigIfNeeded,
   RLBotServerController,
   sanitizeUe3PlayerName,
   scanInstalledBots,
@@ -367,7 +368,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "1.9.3",
+          appVersion: "1.9.4",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -609,18 +610,20 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           brokenBotModes,
         });
 
+        const { rlbotRoot: queueRlbotRoot } = getRlbotPaths();
+        const queueTempDir = path.join(queueRlbotRoot, "tmp");
         const customCars: TomlCarSpec[] = [
           ...blueAssigned.map((b): TomlCarSpec => ({
             team: 0,
             type: "rlbot",
             name: b.gamertag,
-            configPath: b.configPath,
+            configPath: prepareKilobyteConfigIfNeeded(b.configPath, b.estimatedMmr, queueTempDir),
           })),
           ...orangeAssigned.map((b): TomlCarSpec => ({
             team: 1,
             type: "rlbot",
             name: b.gamertag,
-            configPath: b.configPath,
+            configPath: prepareKilobyteConfigIfNeeded(b.configPath, b.estimatedMmr, queueTempDir),
           })),
         ];
 

@@ -1,7 +1,7 @@
 {
   "name": "kickoff-hub",
   "private": true,
-  "version": "1.9.3",
+  "version": "1.9.4",
   "license": "MIT",
   "repository": "github:barabaembadulal-eng/kickoff-hub",
   "description": "Ultra-lightweight native Windows Rocket League Offline Training & RLBot Multiplayer Hub",

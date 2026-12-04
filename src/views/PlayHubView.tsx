@@ -462,7 +462,7 @@ export function PlayHubView() {
                           ? `LIVE: ${queueState.matchedHumanOpponent.displayName}`
                           : queueState.phase === "found"
                             ? `MATCH FOUND · ${queueState.countdownSec}...`
-                            : `QUICK QUEUE ${queueState.mode.toUpperCase()} · ${formatQueueClock(queueState.elapsedSec)}`}
+                            : `${queueState.playlist.startsWith("casual") ? "CASUAL" : "RANKED"} ${queueState.mode.toUpperCase()} · ${isShort ? "FT5" : "5:00"} · ${formatQueueClock(queueState.elapsedSec)}`}
                       </div>
                       <div className="font-mono-num text-[10px] text-[#8B94A7] truncate">
                         {queueState.matchedHumanOpponent

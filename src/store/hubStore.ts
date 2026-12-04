@@ -916,6 +916,18 @@ export const useHubStore = create<HubStore>((set, get) => ({
       );
       return;
     }
+    const modeMaxParty = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+    const playingPartyCount = s.squad
+      ? s.squad.members.filter((m) => m.team !== "spectator").length
+      : 1;
+    if (playingPartyCount > modeMaxParty) {
+      toast.error(
+        mode === "1v1"
+          ? `1v1 requires a solo queue — switch to 2v2/3v3 or leave your ${playingPartyCount}-player party.`
+          : `${mode.toUpperCase()} fits up to ${modeMaxParty} party players (you have ${playingPartyCount}). Switch mode or move extras to Spectator.`
+      );
+      return;
+    }
 
     const targetMmr = s.career?.playlists?.[playlist]?.mmr ?? 600;
     // Phase 1: Search live real players with similar MMR first (8s in Quick Queue, 10s in Ranked/Casual)
@@ -941,11 +953,12 @@ export const useHubStore = create<HubStore>((set, get) => ({
       },
     });
 
-    // Enter live Cloudflare real-player matchmaking queue using the EXACT Ranked/Casual playlist!
+    // Enter live Cloudflare real-player matchmaking queue using EXACT Ranked/Casual playlist + Long/Short format!
     sendSignalingReliable({
       type: "QUICK_QUEUE_JOIN",
       playlist,
       mode,
+      matchFormat: s.matchFormat,
       mmr: targetMmr,
       arena: s.selectedArena,
     });
@@ -1734,12 +1747,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
               const peerUserIds = Array.isArray(msg.peerUserIds) ? (msg.peerUserIds as string[]) : [];
               try {
                 const hostUserId = st.profile?.userId || "";
+                const qFormat = msg.matchFormat === "short" ? "short" : msg.matchFormat === "long" ? "long" : st.matchFormat;
                 const result = await desktopApi.launchQueuedMatch({
                   platform: st.selectedPlatform,
                   playerName: st.profile?.displayName || st.displayName || "Player",
                   playlist: qPlaylist,
                   mode: qMode,
-                  matchFormat: st.matchFormat,
+                  matchFormat: qFormat,
                   mapUpk: resolvedArena.upk,
                   playerMmr: Number(opp.mmr ?? st.queueState.targetMmr ?? 600),
                   botPlaystyles: st.botPlaystyles,
@@ -1769,7 +1783,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
                     ...result,
                     hostUserId,
                     teamAssignments,
-                    matchFormat: st.matchFormat,
+                    matchFormat: qFormat,
                   },
                 });
               } catch (err) {
