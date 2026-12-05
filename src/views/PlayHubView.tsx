@@ -18,6 +18,8 @@ import { ARENA_PRESETS, RANDOM_ALL_ARENA_KEY } from "../lib/catalog";
 import {
   formatRankDisplay,
   getRankFromMmr,
+  isPlacementPlaylist,
+  PLACEMENT_MATCHES_REQUIRED,
   type PlaylistId,
 } from "../lib/mmrEngine";
 import type { MatchLengthFormat } from "../types/hub";
@@ -295,7 +297,9 @@ export function PlayHubView() {
                 {isCasual ? "CASUAL" : "RANKED"}
               </h1>
               <span className="font-mono-num text-xs font-semibold px-2.5 py-1 rounded-md bg-white/[0.06] border border-white/10 text-[#C4CBD9]">
-                {formatRankDisplay(selectedRank)} · {selectedRank.mmr} MMR
+                {!isCasual && isPlacementPlaylist(plRecord.matchesPlayed, false)
+                  ? `UNRANKED · ${plRecord.matchesPlayed}/${PLACEMENT_MATCHES_REQUIRED} PLACEMENTS · ${selectedRank.mmr} MMR`
+                  : `${formatRankDisplay(selectedRank)} · ${selectedRank.mmr} MMR`}
               </span>
             </div>
 
@@ -352,6 +356,7 @@ export function PlayHubView() {
                 winStreak: 0,
               };
               const rank = getRankFromMmr(rec.mmr);
+              const inPlacements = !isCasual && isPlacementPlaylist(rec.matchesPlayed, false);
               const selected = selectedCardMode === card.mode;
 
               return (
@@ -394,33 +399,53 @@ export function PlayHubView() {
                       <div className="flex items-baseline justify-between gap-2">
                         <span
                           className="font-fc text-sm tracking-wide whitespace-nowrap"
-                          style={{ color: rank.accentHex }}
+                          style={{ color: inPlacements ? "#94A3B8" : rank.accentHex }}
                         >
-                          {isCasual ? `CASUAL · ${rank.shortName}` : formatRankDisplay(rank).toUpperCase()}
+                          {isCasual
+                            ? `CASUAL · ${rank.shortName}`
+                            : inPlacements
+                              ? `UNRANKED · ${rec.matchesPlayed}/${PLACEMENT_MATCHES_REQUIRED}`
+                              : formatRankDisplay(rank).toUpperCase()}
                         </span>
                         <span className="font-mono-num text-base font-bold text-white tabular-nums">
                           {rec.mmr}
                         </span>
                       </div>
 
-                      <div className="h-2 w-full rounded-full bg-black/50 overflow-hidden">
-                        <div
-                          className="h-full rounded-full transition-all duration-300"
-                          style={{
-                            width: `${Math.max(8, rank.divisionProgressPct)}%`,
-                            backgroundColor: rank.colorHex,
-                          }}
-                        />
-                      </div>
+                      {inPlacements ? (
+                        <div className="flex items-center gap-1">
+                          {Array.from({ length: PLACEMENT_MATCHES_REQUIRED }).map((_, i) => (
+                            <div
+                              key={i}
+                              className="h-2 flex-1 rounded-sm transition-colors"
+                              style={{
+                                backgroundColor: i < rec.matchesPlayed ? "#D9FF3F" : "rgba(0,0,0,0.5)",
+                              }}
+                            />
+                          ))}
+                        </div>
+                      ) : (
+                        <div className="h-2 w-full rounded-full bg-black/50 overflow-hidden">
+                          <div
+                            className="h-full rounded-full transition-all duration-300"
+                            style={{
+                              width: `${Math.max(8, rank.divisionProgressPct)}%`,
+                              backgroundColor: rank.colorHex,
+                            }}
+                          />
+                        </div>
+                      )}
 
                       <div className="flex items-center justify-between text-[11px] font-mono-num text-[#9AA3B5]">
                         <span>
                           {rec.wins}W – {rec.losses}L
                         </span>
                         <span>
-                          {rank.nextDivisionLabel
-                            ? `+${rank.mmrToNextDivision} → ${rank.nextDivisionLabel}`
-                            : `PEAK ${rec.peakMmr}`}
+                          {inPlacements
+                            ? `${PLACEMENT_MATCHES_REQUIRED - rec.matchesPlayed} LEFT TO RANK`
+                            : rank.nextDivisionLabel
+                              ? `+${rank.mmrToNextDivision} → ${rank.nextDivisionLabel}`
+                              : `PEAK ${rec.peakMmr}`}
                         </span>
                       </div>
                     </div>

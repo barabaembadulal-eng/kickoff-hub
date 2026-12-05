@@ -6,8 +6,10 @@ import * as flatbuffers from "flatbuffers";
 import {
   CoreMessageTag,
   encodeConnectionSettings,
+  encodeDesiredGameStateConsoleCommands,
   encodeDisconnectSignal,
   encodeInitComplete,
+  sanitizeUe3PlayerName,
 } from "./rlbotClient.ts";
 import {
   calculateMmrDelta,
@@ -753,6 +755,42 @@ function sanitizeCareerPlaylists(
   return out;
 }
 
+/**
+ * Collapses duplicate match entries (e.g. legacy Long + FT5 double-saves or synthetic `m-sq-*`
+ * copies alongside a real `m-*` telemetry entry within 45 seconds for the same mode, arena, and score).
+ * Always preserves the richer real telemetry match so Coach NEVER shows double entries!
+ */
+export function deduplicateMatchHistory(history: MatchTelemetrySummary[]): MatchTelemetrySummary[] {
+  if (!Array.isArray(history) || history.length <= 1) return Array.isArray(history) ? history : [];
+  const kept: MatchTelemetrySummary[] = [];
+
+  for (const item of history) {
+    if (!item || typeof item !== "object") continue;
+    const dupIdx = kept.findIndex(
+      (k) =>
+        Math.abs((k.timestamp || 0) - (item.timestamp || 0)) <= 45_000 &&
+        k.arena === item.arena &&
+        k.blueScore === item.blueScore &&
+        k.orangeScore === item.orangeScore &&
+        k.mode === item.mode
+    );
+    if (dupIdx === -1) {
+      kept.push(item);
+      continue;
+    }
+    const existing = kept[dupIdx];
+    const existingSynthetic = String(existing.matchId || "").startsWith("m-sq-");
+    const itemSynthetic = String(item.matchId || "").startsWith("m-sq-");
+    const existingSamples = existing.metrics?.samplesCollected ?? 0;
+    const itemSamples = item.metrics?.samplesCollected ?? 0;
+    // Prefer real telemetry match over synthetic m-sq-*, or higher sample count
+    if ((existingSynthetic && !itemSynthetic) || (existingSynthetic === itemSynthetic && itemSamples > existingSamples)) {
+      kept[dupIdx] = item;
+    }
+  }
+  return kept;
+}
+
 export function loadCareerProfile(): CareerProfile {
   const file = getCareerFilePath();
   if (!fs.existsSync(file)) return createDefaultCareerProfile(600);
@@ -765,8 +803,9 @@ export function loadCareerProfile(): CareerProfile {
       return fresh;
     }
     const playlists = sanitizeCareerPlaylists(parsed.playlists as Record<string, PlaylistCareerRecord> | undefined);
-    const matchHistory = Array.isArray(parsed.matchHistory) ? parsed.matchHistory.slice(0, 250) : [];
-    return {
+    const rawHistory = Array.isArray(parsed.matchHistory) ? parsed.matchHistory.slice(0, 250) : [];
+    const matchHistory = deduplicateMatchHistory(rawHistory);
+    const profile: CareerProfile = {
       seasonEpoch: CURRENT_SEASON_EPOCH,
       playlists,
       seasonRewardTierIndex: Number(parsed.seasonRewardTierIndex ?? 0),
@@ -775,6 +814,11 @@ export function loadCareerProfile(): CareerProfile {
       lifetimeStats: backfillLifetimeStats(playlists, matchHistory, parsed.lifetimeStats),
       matchHistory,
     };
+    // Auto-clean historical double Long/FT5 entries once on load so Coach is immediately tidy
+    if (matchHistory.length !== rawHistory.length) {
+      saveCareerProfile(profile);
+    }
+    return profile;
   } catch {
     return createDefaultCareerProfile(600);
   }
@@ -782,7 +826,9 @@ export function loadCareerProfile(): CareerProfile {
 
 export function replaceCareerProfile(incoming: Partial<CareerProfile>): CareerProfile {
   const playlists = sanitizeCareerPlaylists(incoming.playlists as Record<string, PlaylistCareerRecord> | undefined);
-  const matchHistory = Array.isArray(incoming.matchHistory) ? incoming.matchHistory.slice(0, 250) : [];
+  const matchHistory = deduplicateMatchHistory(
+    Array.isArray(incoming.matchHistory) ? incoming.matchHistory.slice(0, 250) : []
+  );
   const next: CareerProfile = {
     seasonEpoch: CURRENT_SEASON_EPOCH,
     playlists,
@@ -817,6 +863,34 @@ export function recordCompletedMatchInCareer(summary: MatchTelemetrySummary): Ca
   const career = loadCareerProfile();
   const normalizedPlaylist = normalizePlaylistId(summary.playlist);
   const normalizedSummary: MatchTelemetrySummary = { ...summary, playlist: normalizedPlaylist };
+
+  // Universal Deduplication Guard: NEVER save a duplicate version (e.g. both Long & FT5, or real + m-sq-*)
+  // for the same match within 45 seconds!
+  const dupIdx = career.matchHistory.findIndex(
+    (m) =>
+      Math.abs((m.timestamp || 0) - (normalizedSummary.timestamp || Date.now())) <= 45_000 &&
+      m.arena === normalizedSummary.arena &&
+      m.blueScore === normalizedSummary.blueScore &&
+      m.orangeScore === normalizedSummary.orangeScore &&
+      m.mode === normalizedSummary.mode
+  );
+  if (dupIdx !== -1) {
+    const existing = career.matchHistory[dupIdx];
+    const existingSynthetic = String(existing.matchId || "").startsWith("m-sq-");
+    const incomingSynthetic = String(normalizedSummary.matchId || "").startsWith("m-sq-");
+    if (existingSynthetic && !incomingSynthetic) {
+      // Upgrade synthetic entry in-place with richer real telemetry WITHOUT double-counting MMR/wins/losses
+      career.matchHistory[dupIdx] = {
+        ...normalizedSummary,
+        mmrBefore: existing.mmrBefore,
+        mmrAfter: existing.mmrAfter,
+        mmrDelta: existing.mmrDelta,
+      };
+      saveCareerProfile(career);
+    }
+    return career;
+  }
+
   const pl = career.playlists[normalizedPlaylist] || createDefaultPlaylistRecord(600);
   pl.mmr = normalizedSummary.mmrAfter;
   pl.peakMmr = Math.max(pl.peakMmr, normalizedSummary.mmrAfter);
@@ -866,13 +940,135 @@ export interface TelemetrySessionMeta {
   opponentAvgMmr: number;
   opponents: string[];
   teammates: string[];
-  /** Authoritative local player team (0 = Blue, 1 = Orange). Prevents PvP team inversion! */
+  /** Authoritative local player team (0 = Blue, 1 = Orange). Prevents PvP team inversion & enforces team-lock! */
   expectedHumanTeam?: 0 | 1;
-  /** Local player's display name for deterministic car matching in multi-human matches. */
+  /** Local player's Hub display name for deterministic car matching & forced Epic/Steam SetName! */
   localPlayerName?: string;
+  /** True when spectating a friend's live match (0 MMR, locked to spectate, custom Leave Spectate HUD). */
+  isSpectator?: boolean;
+  /** Display name of the friend being spectated. */
+  spectatingFriendName?: string;
+  /** Enforce strict team lock (prevents mid-match team-switching exploits). Default true for ranked/casual. */
+  lockTeam?: boolean;
   botParticipants?: BotParticipantSpec[];
   tournamentId?: string;
   tournamentMatchId?: string;
+}
+
+/**
+ * Pure Anti-Cheat Score Integrity Detector:
+ * Flags Match Admin score tampering if a team's score jumps by >1 goal in a single tick
+ * or decreases mid-match (impossible in legitimate Rocket League Soccar gameplay!).
+ */
+export function detectScoreTampering(params: {
+  prevBlue: number;
+  prevOrange: number;
+  nextBlue: number;
+  nextOrange: number;
+  matchPhase: number;
+}): { tampered: boolean; reason?: string } {
+  if (params.matchPhase < 2 || params.matchPhase > 6) return { tampered: false };
+  const dBlue = params.nextBlue - params.prevBlue;
+  const dOrange = params.nextOrange - params.prevOrange;
+  if (dBlue < 0 || dOrange < 0) {
+    return {
+      tampered: true,
+      reason: `Score decreased mid-match (${params.prevBlue}-${params.prevOrange} -> ${params.nextBlue}-${params.nextOrange}) — Match Admin tamper detected`,
+    };
+  }
+  if (dBlue > 1 || dOrange > 1 || (dBlue >= 1 && dOrange >= 1)) {
+    return {
+      tampered: true,
+      reason: `Impossible multi-goal jump (${params.prevBlue}-${params.prevOrange} -> ${params.nextBlue}-${params.nextOrange}) — Match Admin tamper detected`,
+    };
+  }
+  return { tampered: false };
+}
+
+/**
+ * Pure Team-Lock Anti-Cheat Evaluator:
+ * Guarantees players stay locked on their assigned team (or in `spectate` mode when spectating)
+ * and cannot switch teams mid-match to cheat stats or farm MMR.
+ */
+export function checkTeamLockViolation(params: {
+  expectedHumanTeam?: 0 | 1;
+  isSpectator?: boolean;
+  localPlayerName?: string;
+  players: DecodedPlayerFrame[];
+}): { violated: boolean; correctiveCommand?: string } {
+  const humans = params.players.filter((p) => !p.isBot);
+  if (humans.length === 0) return { violated: false };
+  const nameKey = normalizePlayerNameKey(params.localPlayerName);
+
+  if (params.isSpectator) {
+    const localCar = nameKey
+      ? humans.find((p) => normalizePlayerNameKey(p.name) === nameKey)
+      : humans.length === 1
+        ? humans[0]
+        : null;
+    if (localCar && (localCar.team === 0 || localCar.team === 1)) {
+      return { violated: true, correctiveCommand: "spectate" };
+    }
+    return { violated: false };
+  }
+
+  if (params.expectedHumanTeam === 0 || params.expectedHumanTeam === 1) {
+    const onExpected = humans.some(
+      (p) =>
+        p.team === params.expectedHumanTeam &&
+        (!nameKey || normalizePlayerNameKey(p.name) === nameKey)
+    );
+    if (onExpected) return { violated: false };
+    const wrongCar = nameKey
+      ? humans.find((p) => normalizePlayerNameKey(p.name) === nameKey && p.team !== params.expectedHumanTeam)
+      : humans.length === 1 && humans[0].team !== params.expectedHumanTeam
+        ? humans[0]
+        : null;
+    if (wrongCar) {
+      return {
+        violated: true,
+        correctiveCommand: `ChangeTeam ${params.expectedHumanTeam}`,
+      };
+    }
+  }
+  return { violated: false };
+}
+
+/**
+ * Detects when Rocket League (especially Epic Games No-EAC on Match #1) defaulted the local player's
+ * in-game name to "Player" / blank instead of their Kickoff Hub display name.
+ */
+export function needsDisplayNameEnforce(
+  currentInGameName: string | undefined,
+  expectedDisplayName: string | undefined
+): boolean {
+  const safeExpected = sanitizeUe3PlayerName(expectedDisplayName || "");
+  if (!safeExpected || safeExpected.toLowerCase() === "player") return false;
+  const cur = String(currentInGameName || "").trim();
+  if (!cur) return true;
+  if (/^player(\s*\d+)?$/i.test(cur)) return true;
+  return normalizePlayerNameKey(cur) !== normalizePlayerNameKey(safeExpected);
+}
+
+/**
+ * Evaluates whether a losing bot played horribly (horrible stats in a blowout)
+ * so it drops much more MMR and the dominant winner gains much more MMR.
+ */
+export function isTerribleBotPerformance(params: {
+  goalsFor: number;
+  goalsAgainst: number;
+  stats?: { score: number; goals: number; assists: number; saves: number; shots: number };
+  stoodStill?: boolean;
+}): boolean {
+  if (params.stoodStill) return true;
+  const deficit = params.goalsAgainst - params.goalsFor;
+  if (deficit < 4) return false;
+  const st = params.stats;
+  if (!st) return deficit >= 7;
+  if (st.goals === 0 && st.saves === 0 && st.score < 120) return true;
+  if (deficit >= 6 && st.score < 170 && st.shots <= 1) return true;
+  if (deficit >= 8) return true;
+  return false;
 }
 
 export const MERCY_WARNING_DIFF = 20;
@@ -1000,8 +1196,21 @@ export function computeBotMmrUpdates(params: {
   playlist: PlaylistId;
   isOvertime: boolean;
   matchFormat?: "long" | "short";
+  botScoreboards?: Map<string, { score: number; goals: number; assists: number; saves: number; shots: number }>;
+  stoodStillBots?: Set<string>;
 }): BotMmrUpdate[] {
-  const { botParticipants, blueScore, orangeScore, humanTeam, humanMmr, playlist, isOvertime, matchFormat } = params;
+  const {
+    botParticipants,
+    blueScore,
+    orangeScore,
+    humanTeam,
+    humanMmr,
+    playlist,
+    isOvertime,
+    matchFormat,
+    botScoreboards,
+    stoodStillBots,
+  } = params;
   if (!botParticipants || botParticipants.length === 0) return [];
   const isCasual = playlist.startsWith("casual");
 
@@ -1022,6 +1231,10 @@ export function computeBotMmrUpdates(params: {
     const goalsFor = bot.team === 0 ? blueScore : orangeScore;
     const goalsAgainst = bot.team === 0 ? orangeScore : blueScore;
     const oppAvgMmr = bot.team === 0 ? avgOrange : avgBlue;
+    const key = bot.gamertag.toLowerCase();
+    const st = botScoreboards?.get(key);
+    const stoodStill = Boolean(stoodStillBots?.has(key));
+    const terrible = !botWon && isTerribleBotPerformance({ goalsFor, goalsAgainst, stats: st, stoodStill });
     const res = calculateMmrDelta({
       playerMmr: bot.mmrBefore,
       opponentMmr: oppAvgMmr,
@@ -1032,6 +1245,7 @@ export function computeBotMmrUpdates(params: {
       matchesPlayed: 20,
       isOvertime,
       matchFormat,
+      ownTerribleStats: terrible,
     });
     return {
       botId: bot.botId,
@@ -1084,6 +1298,7 @@ export class LiveMatchTelemetryObserver {
     playlist: string;
     mode: string;
     matchFormat: "long" | "short";
+    arena: string;
     blueScore: number;
     orangeScore: number;
     gameTimeRemaining: number;
@@ -1092,9 +1307,17 @@ export class LiveMatchTelemetryObserver {
     isPaused: boolean;
     forfeitUnlocked: boolean;
     forfeitUnlockInSec: number;
+    isSpectator?: boolean;
+    spectatingFriendName?: string;
   }) => void;
   private lastHudEmitWallMs = 0;
   private lastHudPaused = false;
+  private lastScoreObserved: { blue: number; orange: number } | null = null;
+  private integrityTampered = false;
+  private tamperReason = "";
+  private lastTeamEnforceWallMs = 0;
+  private lastNameEnforceWallMs = 0;
+  private nameEnforceAttempts = 0;
   private onMercyWarning?: (event: MercyWarningEvent) => void;
   private onMercyCleared?: () => void;
 
@@ -1156,6 +1379,7 @@ export class LiveMatchTelemetryObserver {
         playlist: string;
         mode: string;
         matchFormat: "long" | "short";
+        arena: string;
         blueScore: number;
         orangeScore: number;
         gameTimeRemaining: number;
@@ -1164,6 +1388,8 @@ export class LiveMatchTelemetryObserver {
         isPaused: boolean;
         forfeitUnlocked: boolean;
         forfeitUnlockInSec: number;
+        isSpectator?: boolean;
+        spectatingFriendName?: string;
       }) => void;
       onMercyWarning?: (event: MercyWarningEvent) => void;
       onMercyCleared?: () => void;
@@ -1276,6 +1502,12 @@ export class LiveMatchTelemetryObserver {
     this.opponentCarsSeen = 0;
     this.spawnedBotCount = 0;
     this.lastHudEmitWallMs = 0;
+    this.lastScoreObserved = null;
+    this.integrityTampered = false;
+    this.tamperReason = "";
+    this.lastTeamEnforceWallMs = 0;
+    this.lastNameEnforceWallMs = 0;
+    this.nameEnforceAttempts = 0;
     this.boostSum = 0;
     this.zeroBoostSamples = 0;
     this.fullBoostSamples = 0;
@@ -1356,8 +1588,71 @@ export class LiveMatchTelemetryObserver {
       this.lastKickoffSec = gp.secondsElapsed;
     }
 
-    // Emit live Broadcast Scoreboard + instant Pause Menu transition state
     const nowWall = Date.now();
+
+    // Anti-Cheat Layer 1: Detect impossible Match Admin score manipulation (>1 goal jump in 1 tick or score drop)
+    if (!this.meta?.isSpectator && gp.matchPhase >= 2 && gp.matchPhase <= 6) {
+      if (this.lastScoreObserved) {
+        const tamper = detectScoreTampering({
+          prevBlue: this.lastScoreObserved.blue,
+          prevOrange: this.lastScoreObserved.orange,
+          nextBlue: gp.blueScore,
+          nextOrange: gp.orangeScore,
+          matchPhase: gp.matchPhase,
+        });
+        if (tamper.tampered && !this.integrityTampered) {
+          this.integrityTampered = true;
+          this.tamperReason = tamper.reason || "Match Admin score manipulation detected";
+        }
+      }
+      this.lastScoreObserved = { blue: gp.blueScore, orange: gp.orangeScore };
+    }
+
+    // Anti-Cheat Layer 2: Active Team-Lock Enforcement (blocks mid-match team-switch exploits & locks spectators)
+    if (
+      this.meta &&
+      this.sock &&
+      (this.meta.isSpectator || this.meta.lockTeam !== false) &&
+      nowWall - this.lastTeamEnforceWallMs >= 1200 &&
+      gp.matchPhase >= 1 &&
+      gp.matchPhase <= 6
+    ) {
+      const teamCheck = checkTeamLockViolation({
+        expectedHumanTeam: this.meta.expectedHumanTeam,
+        isSpectator: this.meta.isSpectator,
+        localPlayerName: this.meta.localPlayerName,
+        players: gp.players,
+      });
+      if (teamCheck.violated && teamCheck.correctiveCommand) {
+        this.lastTeamEnforceWallMs = nowWall;
+        try {
+          this.sock.write(encodeDesiredGameStateConsoleCommands([teamCheck.correctiveCommand]));
+        } catch {}
+      }
+    }
+
+    // Reactive Epic/Steam Hub Display Name Enforcement:
+    // Guarantees Epic No-EAC players NEVER stay stuck as "Player" on Match #1!
+    if (
+      this.meta?.localPlayerName &&
+      !this.meta.isSpectator &&
+      this.sock &&
+      human &&
+      this.nameEnforceAttempts < 10 &&
+      nowWall - this.lastNameEnforceWallMs >= 1200 &&
+      needsDisplayNameEnforce(human.name, this.meta.localPlayerName)
+    ) {
+      this.lastNameEnforceWallMs = nowWall;
+      this.nameEnforceAttempts += 1;
+      const safeName = sanitizeUe3PlayerName(this.meta.localPlayerName);
+      if (safeName) {
+        try {
+          this.sock.write(encodeDesiredGameStateConsoleCommands([`SetName ${safeName}`]));
+        } catch {}
+      }
+    }
+
+    // Emit live Broadcast Scoreboard + instant Pause Menu / Spectator Bar state
     const isPausedNow = gp.matchPhase === 6;
     const pauseChanged = isPausedNow !== this.lastHudPaused;
     if (
@@ -1382,6 +1677,7 @@ export class LiveMatchTelemetryObserver {
         playlist: this.meta.playlist,
         mode: this.meta.mode,
         matchFormat: matchFmt,
+        arena: this.meta.arena,
         blueScore: gp.blueScore,
         orangeScore: gp.orangeScore,
         gameTimeRemaining: Math.max(0, Math.round(gp.gameTimeRemaining)),
@@ -1390,7 +1686,14 @@ export class LiveMatchTelemetryObserver {
         isPaused: isPausedNow,
         forfeitUnlocked: ff.unlocked,
         forfeitUnlockInSec: ff.unlockInSec,
+        isSpectator: Boolean(this.meta.isSpectator),
+        spectatingFriendName: this.meta.spectatingFriendName,
       });
+    }
+
+    // In Spectator mode, never trigger match-end MMR recording or mercy-rule actions!
+    if (this.meta?.isSpectator) {
+      return;
     }
 
     // Track per-bot peak scoreboards so every bot's real Goals/Assists/Saves/Shots sync to the Tracker!
@@ -1587,6 +1890,10 @@ export class LiveMatchTelemetryObserver {
     endReason: "normal" | "overtime" | "mercy_rule" | "forfeit"
   ): { summary: MatchTelemetrySummary; career: CareerProfile } | null {
     if (!this.meta || this.finished) return null;
+    if (this.meta.isSpectator) {
+      this.stop();
+      return null;
+    }
     this.finished = true;
     if (this.otGoldenGoalTimer) {
       clearTimeout(this.otGoldenGoalTimer);
@@ -1632,11 +1939,39 @@ export class LiveMatchTelemetryObserver {
       forfeitReasonOverride = fEval.reason;
     }
 
+    // Anti-Cheat Integrity Void: if Match Admin score tampering was detected, void MMR completely!
+    if (this.integrityTampered) {
+      this.onMatchVoided?.({
+        reason: `Integrity violation (${this.tamperReason}) — 0 MMR awarded.`,
+        blueScore: gp.blueScore,
+        orangeScore: gp.orangeScore,
+      });
+      this.stop();
+      return null;
+    }
+
     const careerBefore = loadCareerProfile();
     const effectivePlaylist = normalizePlaylistId(this.meta.playlist);
     const plBefore = careerBefore.playlists[effectivePlaylist];
     const mmrBefore = plBefore?.mmr ?? this.meta.playerMmr;
     const isCasual = effectivePlaylist.startsWith("casual");
+
+    // Pre-detect any bots that stood still or played horribly so blowout MMR scaling applies accurately!
+    const stoodStillBots = new Set<string>();
+    const oppTeam: 0 | 1 = humanTeam === 0 ? 1 : 0;
+    let oppBotTerrible = false;
+    for (const b of this.meta.botParticipants || []) {
+      const key = b.gamertag.toLowerCase();
+      const mv = this.botMovementMap.get(key);
+      const stoodStill = Boolean(this.activePlaySeconds >= 15 && mv && mv.totalDist < 220);
+      if (stoodStill) stoodStillBots.add(key);
+      if (b.team === oppTeam && won) {
+        const st = this.peakBotScoreboards.get(key);
+        if (isTerribleBotPerformance({ goalsFor: oppScore, goalsAgainst: myScore, stats: st, stoodStill })) {
+          oppBotTerrible = true;
+        }
+      }
+    }
 
     const matchFormat = this.meta.matchFormat === "short" ? "short" : "long";
     const mmrRes = calculateMmrDelta({
@@ -1649,6 +1984,7 @@ export class LiveMatchTelemetryObserver {
       matchesPlayed: plBefore?.matchesPlayed ?? 0,
       isOvertime: gp.isOvertime || endReason === "overtime",
       matchFormat,
+      opponentTerribleStats: oppBotTerrible,
     });
 
     const rawBotUpdates = computeBotMmrUpdates({
@@ -1660,6 +1996,8 @@ export class LiveMatchTelemetryObserver {
       playlist: effectivePlaylist,
       isOvertime: gp.isOvertime || endReason === "overtime",
       matchFormat,
+      botScoreboards: this.peakBotScoreboards,
+      stoodStillBots,
     });
 
     const botMmrUpdates: BotMmrUpdate[] = rawBotUpdates.map((b) => {

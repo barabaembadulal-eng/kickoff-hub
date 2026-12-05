@@ -51,26 +51,36 @@ import {
 } from "../../src/lib/catalog.ts";
 import {
   RANK_BANDS,
+  PLACEMENT_MATCHES_REQUIRED,
   calculateMmrDelta,
   computeCompetitorRating,
+  computePlacementTargetMmr,
+  computeRealPlayerConsistency,
   describeRankDivisionDelta,
   formatRankDisplay,
+  getBotSupportedModes,
   getHumanConsistencyForMmr,
   getRankDivisions,
   getRankFromMmr,
   getSupportedBotPlaystyles,
+  isPlacementPlaylist,
   PERSISTENT_BOT_ROSTER,
   pickAdaptiveBotStyle,
   resolvePermanentBotIdentity,
   selectMmrMatchedBots,
 } from "../../src/lib/mmrEngine.ts";
 import {
+  checkTeamLockViolation,
   computeBotMmrUpdates,
   createDefaultCareerProfile,
+  deduplicateMatchHistory,
+  detectScoreTampering,
   evaluateForfeitEligibility,
   evaluateForfeitOutcome,
   evaluateMatchEndCondition,
   generateWeakPointDiagnostics,
+  isTerribleBotPerformance,
+  needsDisplayNameEnforce,
   normalizePlaylistId,
   recordSquadClientMatchResult,
   resolveLocalHumanTarget,
@@ -1660,4 +1670,260 @@ test("v1.9.5 Host Pre-Match Barrier & Client Verified Join Rollback are wired en
   assert.ok(daemonSrc.includes('pathname === "/api/match/barrier-release"'));
   assert.ok(daemonSrc.includes('pathname === "/api/match/client-ready-team"'));
   assert.ok(daemonSrc.includes('pathname === "/api/match/abort"'));
+});
+
+test("v2.0.0 buildMatchToml disables all bot visual debug lines (enable_rendering = AlwaysOff)", () => {
+  const toml = buildMatchToml({
+    mapUpk: "Stadium_P",
+    existingMatchBehavior: "Restart",
+    blueBotConfigPaths: [],
+    orangeBotConfigPaths: [],
+    includeLocalHumanBlue: true,
+  });
+  assert.ok(toml.includes('enable_rendering = "AlwaysOff"'));
+  assert.ok(!toml.includes('enable_rendering = "OnByDefault"'));
+});
+
+test("v2.0.0 10-match Unranked Placements start at 600, shift -100 per loss / +100 per win, with high placement MMR volatility", () => {
+  assert.equal(PLACEMENT_MATCHES_REQUIRED, 10);
+  assert.equal(isPlacementPlaylist(0, false), true);
+  assert.equal(isPlacementPlaylist(9, false), true);
+  assert.equal(isPlacementPlaylist(10, false), false);
+  assert.equal(isPlacementPlaylist(0, true), false); // Casual is never unranked placements
+
+  // Losing drops matched opponent target by -100 per net loss!
+  assert.equal(computePlacementTargetMmr({ currentMmr: 600, wins: 0, losses: 0, matchesPlayed: 0 }), 600);
+  assert.equal(computePlacementTargetMmr({ currentMmr: 550, wins: 0, losses: 1, matchesPlayed: 1 }), 500);
+  assert.equal(computePlacementTargetMmr({ currentMmr: 480, wins: 0, losses: 2, matchesPlayed: 2 }), 400);
+  assert.equal(computePlacementTargetMmr({ currentMmr: 420, wins: 0, losses: 3, matchesPlayed: 3 }), 300);
+
+  // Winning ramps matched opponent target UP by +100 per net win!
+  assert.equal(computePlacementTargetMmr({ currentMmr: 660, wins: 1, losses: 0, matchesPlayed: 1 }), 700);
+  assert.equal(computePlacementTargetMmr({ currentMmr: 790, wins: 3, losses: 0, matchesPlayed: 3 }), 900);
+  assert.equal(computePlacementTargetMmr({ currentMmr: 1050, wins: 7, losses: 0, matchesPlayed: 7 }), 1300);
+
+  // Placement MMR wins grant big volatility (+48..+88 Long, 50% Short) so winning all 10 climbs smoothly!
+  const longPlaceWin = calculateMmrDelta({
+    playerMmr: 600,
+    opponentMmr: 600,
+    won: true,
+    goalsFor: 6,
+    goalsAgainst: 1,
+    isCasual: false,
+    matchesPlayed: 0,
+    matchFormat: "long",
+  });
+  const shortPlaceWin = calculateMmrDelta({
+    playerMmr: 600,
+    opponentMmr: 600,
+    won: true,
+    goalsFor: 5,
+    goalsAgainst: 0,
+    isCasual: false,
+    matchesPlayed: 0,
+    matchFormat: "short",
+  });
+  assert.ok(longPlaceWin.delta >= 48 && longPlaceWin.delta <= 88, `Expected +48..+88 placement win, got ${longPlaceWin.delta}`);
+  assert.ok(shortPlaceWin.delta >= 24 && shortPlaceWin.delta <= 44, `Expected Short FT5 = 50% placement win, got ${shortPlaceWin.delta}`);
+
+  assert.equal(
+    formatRankDisplay(getRankFromMmr(600), { matchesPlayed: 3, isCasual: false }),
+    "Unranked (3/10)"
+  );
+});
+
+test("v2.0.0 Stomp blowout vs horrible bot awards big human MMR gain & drops bot much more MMR", () => {
+  const normalWin = calculateMmrDelta({
+    playerMmr: 700,
+    opponentMmr: 700,
+    won: true,
+    goalsFor: 3,
+    goalsAgainst: 2,
+    matchesPlayed: 20,
+    matchFormat: "long",
+  });
+  const stompWin = calculateMmrDelta({
+    playerMmr: 700,
+    opponentMmr: 700,
+    won: true,
+    goalsFor: 12,
+    goalsAgainst: 0,
+    matchesPlayed: 20,
+    matchFormat: "long",
+    opponentTerribleStats: true,
+  });
+  assert.ok(stompWin.delta >= 22 && stompWin.delta > normalWin.delta + 8, `Stomp win (${stompWin.delta}) must far exceed normal win (${normalWin.delta})`);
+
+  const botStats = new Map([["badbot", { score: 45, goals: 0, assists: 0, saves: 0, shots: 0 }]]);
+  assert.equal(isTerribleBotPerformance({ goalsFor: 0, goalsAgainst: 10, stats: botStats.get("badbot") }), true);
+
+  const botUpdates = computeBotMmrUpdates({
+    botParticipants: [
+      { botId: "bot:gold_6", gamertag: "BadBot", botEngine: "Kilobyte Gold III", team: 1, mmrBefore: 615 },
+    ],
+    blueScore: 10,
+    orangeScore: 0,
+    humanTeam: 0,
+    humanMmr: 650,
+    playlist: "ranked_1v1",
+    isOvertime: false,
+    matchFormat: "long",
+    botScoreboards: botStats,
+  });
+  assert.equal(botUpdates.length, 1);
+  assert.ok(botUpdates[0].mmrDelta <= -24, `Horrible bot crushed 10-0 must drop >=24 MMR, got ${botUpdates[0].mmrDelta}`);
+});
+
+test("v2.0.0 Mode-specific bot leaderboard filtering excludes 3v3-only ChadGPT from 1v1/2v2 and 1v1-only bots from 2v2/3v3", () => {
+  assert.deepEqual(getBotSupportedModes("bot:chadgpt", "ChadGPT"), ["3v3"]);
+  assert.deepEqual(getBotSupportedModes("bot:dice", "Dice"), ["1v1", "2v2"]);
+  assert.deepEqual(getBotSupportedModes("bot:element", "Element"), ["1v1"]);
+  assert.deepEqual(getBotSupportedModes("bot:beast", "Beast"), ["1v1"]);
+  assert.deepEqual(getBotSupportedModes("bot:kira", "Kira"), ["1v1"]);
+  assert.deepEqual(getBotSupportedModes("bot:kilobyte", "Kilobyte Champ I"), ["1v1", "2v2", "3v3"]);
+});
+
+test("v2.0.0 Real player consistency returns null at 0 matches (ZERO fake stats) and real measured % after played matches", () => {
+  assert.equal(computeRealPlayerConsistency([]), null);
+  const measured = computeRealPlayerConsistency([
+    { won: true, pillars: { boost: 80, speed: 78, positioning: 82, defense: 85, offense: 90, kickoffs: 88 } },
+    { won: true, pillars: { boost: 76, speed: 75, positioning: 80, defense: 82, offense: 86, kickoffs: 84 } },
+  ]);
+  assert.ok(measured !== null && measured >= 70 && measured <= 90, `Expected real measured consistency ~80, got ${measured}`);
+});
+
+test("v2.0.0 Anti-Cheat Team-Lock, Match Admin Score-Tamper Detector, and Epic Forced Display Name", () => {
+  // 1. Score tamper detection catches Match Admin multi-goal jumps & score reductions
+  assert.equal(
+    detectScoreTampering({ prevBlue: 1, prevOrange: 1, nextBlue: 2, nextOrange: 1, matchPhase: 3 }).tampered,
+    false
+  );
+  assert.equal(
+    detectScoreTampering({ prevBlue: 1, prevOrange: 1, nextBlue: 5, nextOrange: 1, matchPhase: 3 }).tampered,
+    true
+  );
+  assert.equal(
+    detectScoreTampering({ prevBlue: 3, prevOrange: 1, nextBlue: 2, nextOrange: 1, matchPhase: 3 }).tampered,
+    true
+  );
+
+  // 2. Team lock catches unauthorized mid-match team switch & forces player back to assigned team (or spectate)
+  const switchedCar: DecodedPlayerFrame = {
+    name: "Dreccan",
+    team: 1,
+    isBot: false,
+    boost: 33,
+    isSupersonic: false,
+    airState: 0,
+    locX: 0,
+    locY: 0,
+    locZ: 17,
+    speed: 0,
+    score: 0,
+    goals: 0,
+    ownGoals: 0,
+    assists: 0,
+    saves: 0,
+    shots: 0,
+    demolitions: 0,
+  };
+  const lockCheck = checkTeamLockViolation({
+    expectedHumanTeam: 0,
+    localPlayerName: "Dreccan",
+    players: [switchedCar],
+  });
+  assert.equal(lockCheck.violated, true);
+  assert.equal(lockCheck.correctiveCommand, "ChangeTeam 0");
+
+  const specCheck = checkTeamLockViolation({
+    isSpectator: true,
+    localPlayerName: "Dreccan",
+    players: [switchedCar],
+  });
+  assert.equal(specCheck.violated, true);
+  assert.equal(specCheck.correctiveCommand, "spectate");
+
+  // 3. Epic Match #1 "Player" default name detection forces SetName <HubDisplayName>
+  assert.equal(needsDisplayNameEnforce("Player", "Samtares"), true);
+  assert.equal(needsDisplayNameEnforce("Player 1", "MR.Lean"), true);
+  assert.equal(needsDisplayNameEnforce("", "Samtares"), true);
+  assert.equal(needsDisplayNameEnforce("Samtares", "Samtares"), false);
+});
+
+test("v2.0.0 Universal Coach match deduplication collapses duplicate Long + FT5 entries into ONE real entry", () => {
+  const baseTime = Date.now();
+  const realMatch = {
+    matchId: "m-1001",
+    timestamp: baseTime,
+    playlist: "ranked_3v3" as const,
+    mode: "3v3",
+    matchFormat: "short" as const,
+    arena: "UtopiaStadium_P",
+    won: true,
+    blueScore: 5,
+    orangeScore: 0,
+    humanTeam: 0 as const,
+    isOvertime: false,
+    endReason: "normal" as const,
+    durationSeconds: 180,
+    mmrBefore: 600,
+    mmrAfter: 608,
+    mmrDelta: 8,
+    mmrReason: "Short win",
+    opponentAvgMmr: 600,
+    opponents: ["BotA"],
+    teammates: [],
+    botMmrUpdates: [],
+    scoreboard: { score: 500, goals: 5, assists: 0, saves: 1, shots: 6, demos: 0, ownGoals: 0 },
+    metrics: {
+      samplesCollected: 1200,
+      avgBoost: 45,
+      zeroBoostPct: 10,
+      fullBoostPct: 10,
+      avgSpeedUu: 1400,
+      supersonicPct: 20,
+      slowPct: 10,
+      airbornePct: 15,
+      defensiveThirdPct: 30,
+      midfieldPct: 40,
+      offensiveThirdPct: 30,
+      avgBallDistUu: 1200,
+      doubleCommitPct: 5,
+      overcommitsLeadingToGoals: 0,
+      kickoffGoalsConceded: 0,
+      shotAccuracyPct: 83,
+      saveRatePct: 100,
+    },
+    pillars: { boost: 80, speed: 80, positioning: 80, defense: 85, offense: 95, kickoffs: 90 },
+    weakPoints: [],
+  };
+  const dupSyntheticLong = {
+    ...realMatch,
+    matchId: "m-sq-1002",
+    timestamp: baseTime + 2500,
+    matchFormat: "long" as const,
+    mmrDelta: 14,
+    metrics: { ...realMatch.metrics, samplesCollected: 120 },
+  };
+  const deduped = deduplicateMatchHistory([dupSyntheticLong, realMatch]);
+  assert.equal(deduped.length, 1, "Duplicate Long + FT5 match MUST collapse to exactly 1 entry");
+  assert.equal(deduped[0].matchId, "m-1001", "Must keep the real telemetry entry over synthetic m-sq-*");
+});
+
+test("v2.0.0 HostUdpTunnel.allowPeer dynamically authorizes live friend spectators & Cloudflare presence/spectate wired", async () => {
+  const sessionKey = generateSessionKey();
+  const host = new HostUdpTunnel({ sessionKey, rlTargetPort: 7777, allowedPeerIds: ["squadmate-1"] });
+  await host.start(0);
+  host.allowPeer("friend-spectator-99");
+  const info = host.getConnectionInfo();
+  assert.equal(info.sessionKeyB64, sessionKey.toString("base64"));
+  assert.ok(info.localPort > 0);
+  host.close();
+
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  assert.ok(workerSrc.includes('case "LIVE_MATCH_PRESENCE":'));
+  assert.ok(workerSrc.includes('case "REQUEST_SPECTATE_FRIEND":'));
+  assert.ok(workerSrc.includes('case "SPECTATE_HOST_READY":'));
+  assert.ok(workerSrc.includes("areSpectatePeers("));
+  assert.ok(workerSrc.includes("cleanup_v2_0"));
 });

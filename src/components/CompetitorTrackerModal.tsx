@@ -96,36 +96,52 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
   const stats = useMemo(() => {
     if (!entry) return null;
     const totalGames = entry.wins + entry.losses;
-    const winPct = totalGames > 0 ? Math.round((entry.wins / totalGames) * 100) : 50;
-    const consistency = entry.consistency ?? getHumanConsistencyForMmr(entry.peakMmr);
+    const isRealHuman = !entry.isBot;
+    const winPct = totalGames > 0 ? Math.round((entry.wins / totalGames) * 100) : isRealHuman ? 0 : 50;
+    const consistency = isRealHuman
+      ? totalGames > 0 && typeof entry.consistency === "number" && entry.consistency > 0
+        ? entry.consistency
+        : 0
+      : (entry.consistency ?? getHumanConsistencyForMmr(entry.peakMmr));
     const rank = getRankFromMmr(entry.peakMmr);
     const gpg =
       totalGames > 0 && typeof entry.goals === "number"
         ? Math.round((entry.goals / totalGames) * 10) / 10
-        : Math.round((0.8 + (entry.peakMmr / 2200) * 1.4) * 10) / 10;
+        : isRealHuman
+          ? 0
+          : Math.round((0.8 + (entry.peakMmr / 2200) * 1.4) * 10) / 10;
     const apg =
       totalGames > 0 && typeof entry.assists === "number"
         ? Math.round((entry.assists / totalGames) * 10) / 10
-        : Math.round((0.4 + (entry.peakMmr / 2200) * 0.7) * 10) / 10;
+        : isRealHuman
+          ? 0
+          : Math.round((0.4 + (entry.peakMmr / 2200) * 0.7) * 10) / 10;
     const svpg =
       totalGames > 0 && typeof entry.saves === "number"
         ? Math.round((entry.saves / totalGames) * 10) / 10
-        : Math.round((0.8 + (entry.peakMmr / 2200) * 1.5) * 10) / 10;
+        : isRealHuman
+          ? 0
+          : Math.round((0.8 + (entry.peakMmr / 2200) * 1.5) * 10) / 10;
     const shpg =
       totalGames > 0 && typeof entry.shots === "number"
         ? Math.round((entry.shots / totalGames) * 10) / 10
-        : Math.round((2.2 + (entry.peakMmr / 2200) * 3.1) * 10) / 10;
+        : isRealHuman
+          ? 0
+          : Math.round((2.2 + (entry.peakMmr / 2200) * 3.1) * 10) / 10;
 
-    const rating = computeCompetitorRating({
-      wins: entry.wins,
-      losses: entry.losses,
-      goalsPerGame: gpg,
-      assistsPerGame: apg,
-      savesPerGame: svpg,
-      shotsPerGame: shpg,
-      consistency,
-      mmr: entry.peakMmr,
-    });
+    const rating =
+      isRealHuman && totalGames === 0
+        ? 0
+        : computeCompetitorRating({
+            wins: entry.wins,
+            losses: entry.losses,
+            goalsPerGame: gpg,
+            assistsPerGame: apg,
+            savesPerGame: svpg,
+            shotsPerGame: shpg,
+            consistency: consistency || undefined,
+            mmr: entry.peakMmr,
+          });
 
     const offenseScore = Math.min(99, Math.round(35 + gpg * 20 + apg * 10 + (entry.peakMmr / 2200) * 20));
     const defenseScore = Math.min(99, Math.round(36 + svpg * 18 + (consistency / 100) * 24));

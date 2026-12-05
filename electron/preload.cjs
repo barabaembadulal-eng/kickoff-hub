@@ -7,5 +7,6 @@ contextBridge.exposeInMainWorld("kickoffNative", {
   minimize: () => ipcRenderer.invoke("kickoff:minimize"),
   exitApp: () => ipcRenderer.invoke("kickoff:exit"),
   triggerInGameForfeit: () => ipcRenderer.invoke("kickoff:hud-forfeit"),
+  leaveSpectate: () => ipcRenderer.invoke("kickoff:hud-leave-spectate"),
   closePauseOverlay: () => ipcRenderer.invoke("kickoff:hud-close-pause"),
 });

@@ -212,7 +212,44 @@ export function describeRankDivisionDelta(
  * - Casual Win:  +4 to +10 MMR
  * - Casual Loss: -3 to -8 MMR
  */
-export function formatRankDisplay(rank: Pick<RankInfo, "family" | "tierName" | "divisionRoman">): string {
+export const PLACEMENT_MATCHES_REQUIRED = 10;
+
+export function isPlacementPlaylist(matchesPlayed?: number, isCasual?: boolean): boolean {
+  if (isCasual) return false;
+  return Math.max(0, Math.floor(Number(matchesPlayed ?? 0))) < PLACEMENT_MATCHES_REQUIRED;
+}
+
+/**
+ * Authentic Rocket League 10-Match Placement Opponent Target MMR:
+ * - Starts at 600 MMR (UNRANKED 0/10).
+ * - Each net loss drops matched opponent MMR by -100 (e.g. 0-1 -> 500, 0-2 -> 400, 0-3 -> 300).
+ * - Each net win ramps matched opponent MMR up by +100 (e.g. 1-0 -> 700, 3-0 -> 900, 8-0 -> 1400)
+ *   so skilled players meet progressively stronger opponents and climb cleanly to their real rank!
+ */
+export function computePlacementTargetMmr(params: {
+  currentMmr: number;
+  wins: number;
+  losses: number;
+  matchesPlayed: number;
+  isCasual?: boolean;
+}): number {
+  const cur = Math.max(100, Math.min(2400, Math.round(params.currentMmr || 600)));
+  if (!isPlacementPlaylist(params.matchesPlayed, params.isCasual)) {
+    return cur;
+  }
+  const netRecord = (params.wins || 0) - (params.losses || 0);
+  const rampTarget = 600 + netRecord * 100;
+  const blended = netRecord >= 0 ? Math.max(cur, rampTarget) : Math.min(cur, rampTarget);
+  return Math.max(150, Math.min(2150, Math.round(blended)));
+}
+
+export function formatRankDisplay(
+  rank: Pick<RankInfo, "family" | "tierName" | "divisionRoman">,
+  options?: { matchesPlayed?: number; isCasual?: boolean }
+): string {
+  if (options && typeof options.matchesPlayed === "number" && isPlacementPlaylist(options.matchesPlayed, options.isCasual)) {
+    return `Unranked (${options.matchesPlayed}/${PLACEMENT_MATCHES_REQUIRED})`;
+  }
   if (rank.family === "Supersonic Legend") return rank.tierName;
   return `${rank.tierName} · Div ${rank.divisionRoman}`;
 }
@@ -227,24 +264,52 @@ export function calculateMmrDelta(params: {
   matchesPlayed?: number;
   isOvertime?: boolean;
   matchFormat?: "long" | "short";
+  /** True when the opponent played horribly (e.g. bot had 0 goals, 0 saves, <120 score) */
+  opponentTerribleStats?: boolean;
+  /** True when THIS participant (e.g. a losing bot) played horribly and deserves an extra MMR drop */
+  ownTerribleStats?: boolean;
 }): { delta: number; newMmr: number; reason: string } {
   const expected = 1 / (1 + Math.pow(10, (params.opponentMmr - params.playerMmr) / 400));
   const actual = params.won ? 1 : 0;
-  const isPlacement = !params.isCasual && (params.matchesPlayed ?? 10) < 10;
-  const baseK = params.isCasual ? 13 : isPlacement ? 22 : 18;
+  const isPlacement = !params.isCasual && (params.matchesPlayed ?? PLACEMENT_MATCHES_REQUIRED) < PLACEMENT_MATCHES_REQUIRED;
+  const baseK = params.isCasual ? 13 : isPlacement ? 82 : 20;
 
   const rawElo = baseK * (actual - expected);
   const goalMargin = Math.abs(params.goalsFor - params.goalsAgainst);
 
-  // Subtle goal-differential modifier: rewards dominant wins (+1..+3), softens tight 1-goal / OT losses (+1..+2)
+  // Stomp / blowout & terrible-opponent scaling:
+  // - Normal wins (+1..+3): +1..+2
+  // - Dominant wins (+4..+6): +4..+6
+  // - Blowout stomps (+7..+9): +8..+11
+  // - Complete annihilation (+10+ or terrible opponent stats): up to +15 extra!
   let gdMod = 0;
   if (params.won) {
-    if (goalMargin >= 4) gdMod = 3;
-    else if (goalMargin >= 2) gdMod = 1.5;
+    if (goalMargin >= 10) gdMod = 13;
+    else if (goalMargin >= 7) gdMod = 9;
+    else if (goalMargin >= 4) gdMod = 5;
+    else if (goalMargin >= 2) gdMod = 2;
     else if (params.isOvertime) gdMod = 0;
+
+    if (params.opponentTerribleStats && goalMargin >= 4) {
+      gdMod += 4;
+    }
+    if (isPlacement) {
+      // Extra placement ramp so winning placements moves quickly toward true rank
+      gdMod = Math.round(gdMod * 1.4);
+    }
   } else {
-    if (params.isOvertime || goalMargin <= 1) gdMod = 1.5; // close loss hurts slightly less
-    else if (goalMargin >= 4) gdMod = -2;
+    if (params.isOvertime || goalMargin <= 1) {
+      gdMod = 2; // close loss hurts slightly less
+    } else if (goalMargin >= 10) {
+      gdMod = -14;
+    } else if (goalMargin >= 7) {
+      gdMod = -10;
+    } else if (goalMargin >= 4) {
+      gdMod = -5;
+    }
+    if (params.ownTerribleStats) {
+      gdMod -= goalMargin >= 5 ? 14 : 9;
+    }
   }
 
   const combined = Math.round(rawElo + gdMod);
@@ -252,12 +317,22 @@ export function calculateMmrDelta(params: {
   let delta: number;
   if (params.isCasual) {
     delta = params.won
-      ? Math.max(4, Math.min(10, combined))
-      : -Math.max(3, Math.min(8, Math.abs(combined)));
-  } else {
+      ? Math.max(4, Math.min(12, combined))
+      : -Math.max(3, Math.min(10, Math.abs(combined)));
+  } else if (isPlacement) {
+    // High-volatility 10-match placements: +48..+88 on Long Win, -42..-78 on Long Loss
     delta = params.won
-      ? Math.max(6, Math.min(15, combined))
-      : -Math.max(6, Math.min(14, Math.abs(combined)));
+      ? Math.max(48, Math.min(88, Math.round(combined + 24)))
+      : -Math.max(42, Math.min(78, Math.abs(Math.round(combined - 18))));
+  } else if (params.ownTerribleStats && !params.won) {
+    // Underperforming bot getting crushed loses MUCH more MMR (-18..-45 Long)
+    delta = -Math.max(18, Math.min(45, Math.abs(combined)));
+  } else {
+    const maxWin = goalMargin >= 7 || (params.opponentTerribleStats && goalMargin >= 4) ? 28 : goalMargin >= 4 ? 20 : 15;
+    const maxLoss = goalMargin >= 7 ? 26 : goalMargin >= 4 ? 18 : 14;
+    delta = params.won
+      ? Math.max(7, Math.min(maxWin, combined))
+      : -Math.max(6, Math.min(maxLoss, Math.abs(combined)));
   }
 
   // Short Match (First to 5 Goals): awards/deducts exactly HALF the MMR of a full 5-minute Long Match
@@ -268,17 +343,25 @@ export function calculateMmrDelta(params: {
   }
 
   const newMmr = Math.max(100, Math.round(params.playerMmr + delta));
-  const baseReason = params.won
-    ? goalMargin >= 4
-      ? `Dominant +${goalMargin} goal win`
-      : params.isOvertime
-        ? "Overtime clutch win"
-        : "Solid match win"
-    : params.isOvertime || goalMargin <= 1
-      ? "Close 1-goal loss"
-      : goalMargin >= 4
-        ? "Heavy loss"
-        : "Match loss";
+  const baseReason = isPlacement
+    ? params.won
+      ? `Placement win (${(params.matchesPlayed ?? 0) + 1}/${PLACEMENT_MATCHES_REQUIRED})`
+      : `Placement loss (${(params.matchesPlayed ?? 0) + 1}/${PLACEMENT_MATCHES_REQUIRED})`
+    : params.won
+      ? goalMargin >= 7 || (params.opponentTerribleStats && goalMargin >= 4)
+        ? `Crushing +${goalMargin} stomp win`
+        : goalMargin >= 4
+          ? `Dominant +${goalMargin} goal win`
+          : params.isOvertime
+            ? "Overtime clutch win"
+            : "Solid match win"
+      : params.ownTerribleStats
+        ? `Heavy blowout loss (-${goalMargin})`
+        : params.isOvertime || goalMargin <= 1
+          ? "Close 1-goal loss"
+          : goalMargin >= 4
+            ? "Heavy loss"
+            : "Match loss";
   const reason = isShort ? `Short (FT5 · 50% MMR) · ${baseReason}` : baseReason;
 
   return { delta, newMmr, reason };
@@ -315,6 +398,7 @@ export interface PersistentBotPersona {
   botEngine: string;
   kind: "rlbot";
   matchKeywords: string[];
+  supportedModes: Array<"1v1" | "2v2" | "3v3">;
   baseMmr: number;
   consistency: number; // Human-like consistency % (38% Bronze -> 98% Top SSL #1 only)
   role: BotRole;
@@ -372,79 +456,163 @@ export function computeCompetitorRating(params: {
 }
 
 /**
- * Canonical 51-Bot Persistent Roster — 100% Custom RLBot v5 Bots (ZERO Psyonix default bots!).
- * - Same bot NEVER gets a different name.
- * - Strict rank ceilings: Bronze–Diamond custom bots play authentically at their rank (no robotic SSL flip resets).
- * - Human-like consistency scaling (38% Bronze -> 98% Top SSL #1 only).
+ * Computes a real human player's genuine Consistency % strictly from their played matches.
+ * Returns `null` when 0 matches have been played — NEVER returns fake/fabricated estimates!
  */
+export function computeRealPlayerConsistency(
+  matches: Array<{
+    won: boolean;
+    pillars?: {
+      boost: number;
+      speed: number;
+      positioning: number;
+      defense: number;
+      offense: number;
+      kickoffs: number;
+    };
+    scoreboard?: {
+      score: number;
+      goals: number;
+      assists: number;
+      saves: number;
+      shots: number;
+    };
+    metrics?: {
+      samplesCollected?: number;
+      shotAccuracyPct?: number;
+      saveRatePct?: number;
+    };
+  }>
+): number | null {
+  if (!Array.isArray(matches) || matches.length === 0) return null;
+  const recent = matches.slice(0, 20);
+  const perMatchScores: number[] = [];
+
+  for (const m of recent) {
+    if (m.pillars && (m.metrics?.samplesCollected ?? 1) > 0) {
+      const p = m.pillars;
+      const avgPillar = (p.boost + p.speed + p.positioning + p.defense + p.offense + p.kickoffs) / 6;
+      perMatchScores.push(avgPillar);
+    } else if (m.scoreboard) {
+      const sb = m.scoreboard;
+      const eff = sb.shots > 0 ? Math.min(100, (sb.goals / sb.shots) * 100) : m.won ? 65 : 40;
+      const raw = (m.won ? 66 : 44) + Math.min(20, sb.goals * 4 + sb.saves * 4 + sb.assists * 3) + eff * 0.14;
+      perMatchScores.push(Math.max(20, Math.min(98, raw)));
+    } else {
+      perMatchScores.push(m.won ? 72 : 45);
+    }
+  }
+
+  const mean = perMatchScores.reduce((a, b) => a + b, 0) / perMatchScores.length;
+  if (perMatchScores.length === 1) {
+    return Math.max(15, Math.min(99, Math.round(mean)));
+  }
+  const variance =
+    perMatchScores.reduce((acc, s) => acc + Math.pow(s - mean, 2), 0) / perMatchScores.length;
+  const stdDev = Math.sqrt(variance);
+  // High mean + low match-to-match volatility = high consistency
+  const stabilityPenalty = Math.min(22, stdDev * 0.65);
+  return Math.max(15, Math.min(99, Math.round(mean - stabilityPenalty * 0.5)));
+}
+
+/**
+ * Canonical 51-Bot Persistent Roster — 100% Custom RLBot v5 Bots (ZERO Psyonix default bots!).
+ * Each bot carries strict verified `supportedModes` so 1v1-only bots NEVER appear on 2v2/3v3 leaderboards
+ * and 3v3-only bots (ChadGPT) NEVER appear on 1v1/2v2 leaderboards!
+ */
+const ALL_MODES: Array<"1v1" | "2v2" | "3v3"> = ["1v1", "2v2", "3v3"];
+const ONLY_1V1: Array<"1v1" | "2v2" | "3v3"> = ["1v1"];
+const MODES_1V1_2V2: Array<"1v1" | "2v2" | "3v3"> = ["1v1", "2v2"];
+const ONLY_3V3: Array<"1v1" | "2v2" | "3v3"> = ["3v3"];
+
 export const PERSISTENT_BOT_ROSTER: PersistentBotPersona[] = [
   // Bronze (100–294 MMR | 38–44% consistency — Kilobyte Bronze I–III headless calibrated!)
-  { botId: "bot:noob_1", gamertag: "whiff_king", botEngine: "Kilobyte Bronze I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 165, consistency: 38, role: "All-Rounder", avatarColor: "#B45309" },
-  { botId: "bot:noob_2", gamertag: "OpenNetMiss", botEngine: "Kilobyte Bronze II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 195, consistency: 40, role: "Striker", avatarColor: "#B45309" },
-  { botId: "bot:noob_3", gamertag: "kickoff_loser", botEngine: "Kilobyte Bronze II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 225, consistency: 41, role: "3rd Man Anchor", avatarColor: "#B45309" },
-  { botId: "bot:noob_4", gamertag: "PostMagnet", botEngine: "Kilobyte Bronze III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 255, consistency: 43, role: "Playmaker", avatarColor: "#B45309" },
-  { botId: "bot:noobblack", gamertag: "boost_starved", botEngine: "Kilobyte Bronze III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 280, consistency: 44, role: "Disruptor", avatarColor: "#B45309" },
+  { botId: "bot:noob_1", gamertag: "whiff_king", botEngine: "Kilobyte Bronze I", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 165, consistency: 38, role: "All-Rounder", avatarColor: "#B45309" },
+  { botId: "bot:noob_2", gamertag: "OpenNetMiss", botEngine: "Kilobyte Bronze II", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 195, consistency: 40, role: "Striker", avatarColor: "#B45309" },
+  { botId: "bot:noob_3", gamertag: "kickoff_loser", botEngine: "Kilobyte Bronze II", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 225, consistency: 41, role: "3rd Man Anchor", avatarColor: "#B45309" },
+  { botId: "bot:noob_4", gamertag: "PostMagnet", botEngine: "Kilobyte Bronze III", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 255, consistency: 43, role: "Playmaker", avatarColor: "#B45309" },
+  { botId: "bot:noobblack", gamertag: "boost_starved", botEngine: "Kilobyte Bronze III", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 280, consistency: 44, role: "Disruptor", avatarColor: "#B45309" },
 
   // Silver (295–474 MMR | 46–54% consistency — Kilobyte Silver I–III headless calibrated!)
-  { botId: "bot:silver_1", gamertag: "NoBoostNoProb", botEngine: "Kilobyte Silver I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 310, consistency: 46, role: "All-Rounder", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_2", gamertag: "BallChaserPro", botEngine: "Kilobyte Silver I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 340, consistency: 48, role: "Striker", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_3", gamertag: "CrossbarHero", botEngine: "Kilobyte Silver II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 375, consistency: 50, role: "Playmaker", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_4", gamertag: "RuleOneAlways", botEngine: "Kilobyte Silver II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 405, consistency: 52, role: "Disruptor", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_5", gamertag: "WhatASave_xD", botEngine: "Kilobyte Silver III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 440, consistency: 53, role: "3rd Man Anchor", avatarColor: "#94A3B8" },
-  { botId: "bot:silver_6", gamertag: "CloseOne99", botEngine: "Kilobyte Silver III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 465, consistency: 54, role: "All-Rounder", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_1", gamertag: "NoBoostNoProb", botEngine: "Kilobyte Silver I", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 310, consistency: 46, role: "All-Rounder", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_2", gamertag: "BallChaserPro", botEngine: "Kilobyte Silver I", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 340, consistency: 48, role: "Striker", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_3", gamertag: "CrossbarHero", botEngine: "Kilobyte Silver II", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 375, consistency: 50, role: "Playmaker", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_4", gamertag: "RuleOneAlways", botEngine: "Kilobyte Silver II", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 405, consistency: 52, role: "Disruptor", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_5", gamertag: "WhatASave_xD", botEngine: "Kilobyte Silver III", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 440, consistency: 53, role: "3rd Man Anchor", avatarColor: "#94A3B8" },
+  { botId: "bot:silver_6", gamertag: "CloseOne99", botEngine: "Kilobyte Silver III", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 465, consistency: 54, role: "All-Rounder", avatarColor: "#94A3B8" },
 
-  // Gold (475–654 MMR | 56–64% consistency — Kilobyte Gold I–III in all modes + TensorBot/Beast in 1v1!)
-  { botId: "bot:gold_1", gamertag: "MustyFlick99", botEngine: "TensorBot Gold", kind: "rlbot", matchKeywords: ["tensor", "kilobyte"], baseMmr: 495, consistency: 56, role: "Striker", avatarColor: "#EAB308" },
-  { botId: "bot:gold_2", gamertag: "BackpostOnly", botEngine: "Kilobyte Gold I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 515, consistency: 58, role: "3rd Man Anchor", avatarColor: "#EAB308" },
-  { botId: "bot:gold_3", gamertag: "HalfFlipHero", botEngine: "Kilobyte Gold II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 545, consistency: 59, role: "Playmaker", avatarColor: "#EAB308" },
-  { botId: "bot:gold_4", gamertag: "DemoChaser42", botEngine: "Beast Gold", kind: "rlbot", matchKeywords: ["beast", "kilobyte"], baseMmr: 565, consistency: 60, role: "Disruptor", avatarColor: "#EAB308" },
-  { botId: "bot:gold_5", gamertag: "NordicOctane", botEngine: "Kilobyte Gold II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 590, consistency: 61, role: "All-Rounder", avatarColor: "#EAB308" },
-  { botId: "bot:gold_6", gamertag: "RotateBackpost", botEngine: "Kilobyte Gold III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 615, consistency: 62, role: "3rd Man Anchor", avatarColor: "#EAB308" },
-  { botId: "bot:gold_7", gamertag: "ShadowDefend", botEngine: "TensorBot Press", kind: "rlbot", matchKeywords: ["tensor", "kilobyte"], baseMmr: 635, consistency: 63, role: "Playmaker", avatarColor: "#EAB308" },
-  { botId: "bot:gold_8", gamertag: "Calculated07", botEngine: "Beast Striker", kind: "rlbot", matchKeywords: ["beast", "kilobyte"], baseMmr: 650, consistency: 64, role: "Striker", avatarColor: "#EAB308" },
+  // Gold (475–654 MMR | 56–64% consistency — Kilobyte Gold I–III in all modes + TensorBot/Beast strictly 1v1!)
+  { botId: "bot:gold_1", gamertag: "MustyFlick99", botEngine: "TensorBot Gold", kind: "rlbot", matchKeywords: ["tensor", "kilobyte"], supportedModes: ONLY_1V1, baseMmr: 495, consistency: 56, role: "Striker", avatarColor: "#EAB308" },
+  { botId: "bot:gold_2", gamertag: "BackpostOnly", botEngine: "Kilobyte Gold I", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 515, consistency: 58, role: "3rd Man Anchor", avatarColor: "#EAB308" },
+  { botId: "bot:gold_3", gamertag: "HalfFlipHero", botEngine: "Kilobyte Gold II", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 545, consistency: 59, role: "Playmaker", avatarColor: "#EAB308" },
+  { botId: "bot:gold_4", gamertag: "DemoChaser42", botEngine: "Beast Gold", kind: "rlbot", matchKeywords: ["beast", "kilobyte"], supportedModes: ONLY_1V1, baseMmr: 565, consistency: 60, role: "Disruptor", avatarColor: "#EAB308" },
+  { botId: "bot:gold_5", gamertag: "NordicOctane", botEngine: "Kilobyte Gold II", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 590, consistency: 61, role: "All-Rounder", avatarColor: "#EAB308" },
+  { botId: "bot:gold_6", gamertag: "RotateBackpost", botEngine: "Kilobyte Gold III", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 615, consistency: 62, role: "3rd Man Anchor", avatarColor: "#EAB308" },
+  { botId: "bot:gold_7", gamertag: "ShadowDefend", botEngine: "TensorBot Press", kind: "rlbot", matchKeywords: ["tensor", "kilobyte"], supportedModes: ONLY_1V1, baseMmr: 635, consistency: 63, role: "Playmaker", avatarColor: "#EAB308" },
+  { botId: "bot:gold_8", gamertag: "Calculated07", botEngine: "Beast Striker", kind: "rlbot", matchKeywords: ["beast", "kilobyte"], supportedModes: ONLY_1V1, baseMmr: 650, consistency: 64, role: "Striker", avatarColor: "#EAB308" },
 
-  // Platinum (655–834 MMR | 66–73% consistency — Kilobyte Plat I–III in all modes + Beast/Kira in 1v1!)
-  { botId: "bot:plat_1", gamertag: "OctaneMain_EU", botEngine: "Kilobyte Plat I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 675, consistency: 66, role: "All-Rounder", avatarColor: "#06B6D4" },
-  { botId: "bot:plat_2", gamertag: "PassPlayPlease", botEngine: "Kilobyte Plat I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 700, consistency: 68, role: "Playmaker", avatarColor: "#06B6D4" },
-  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "Kilobyte Plat II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 730, consistency: 69, role: "Striker", avatarColor: "#06B6D4" },
-  { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", kind: "rlbot", matchKeywords: ["beast", "kilobyte"], baseMmr: 760, consistency: 71, role: "Disruptor", avatarColor: "#06B6D4" },
-  { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", kind: "rlbot", matchKeywords: ["kira", "kilobyte"], baseMmr: 795, consistency: 72, role: "Striker", avatarColor: "#06B6D4" },
-  { botId: "bot:plat_3", gamertag: "3rdManLife", botEngine: "Kilobyte Plat III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 820, consistency: 73, role: "3rd Man Anchor", avatarColor: "#06B6D4" },
+  // Platinum (655–834 MMR | 66–73% consistency — Kilobyte Plat I–III in all modes + Beast/Kira strictly 1v1!)
+  { botId: "bot:plat_1", gamertag: "OctaneMain_EU", botEngine: "Kilobyte Plat I", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 675, consistency: 66, role: "All-Rounder", avatarColor: "#06B6D4" },
+  { botId: "bot:plat_2", gamertag: "PassPlayPlease", botEngine: "Kilobyte Plat I", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 700, consistency: 68, role: "Playmaker", avatarColor: "#06B6D4" },
+  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "Kilobyte Plat II", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 730, consistency: 69, role: "Striker", avatarColor: "#06B6D4" },
+  { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", kind: "rlbot", matchKeywords: ["beast", "kilobyte"], supportedModes: ONLY_1V1, baseMmr: 760, consistency: 71, role: "Disruptor", avatarColor: "#06B6D4" },
+  { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", kind: "rlbot", matchKeywords: ["kira", "kilobyte"], supportedModes: ONLY_1V1, baseMmr: 795, consistency: 72, role: "Striker", avatarColor: "#06B6D4" },
+  { botId: "bot:plat_3", gamertag: "3rdManLife", botEngine: "Kilobyte Plat III", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 820, consistency: 73, role: "3rd Man Anchor", avatarColor: "#06B6D4" },
 
-  // Diamond (835–1074 MMR | 74–80% consistency — Kilobyte Diamond I–III, Element in 1v1, Ducky in Diamond III!)
-  { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", kind: "rlbot", matchKeywords: ["element", "kilobyte"], baseMmr: 875, consistency: 74, role: "All-Rounder", avatarColor: "#3B82F6" },
-  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Kilobyte Diamond I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 910, consistency: 76, role: "Playmaker", avatarColor: "#3B82F6" },
-  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "Kilobyte Diamond II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 950, consistency: 77, role: "Striker", avatarColor: "#3B82F6" },
-  { botId: "bot:diamond_anchor", gamertag: "SquishySave", botEngine: "Element Anchor", kind: "rlbot", matchKeywords: ["element", "kilobyte"], baseMmr: 985, consistency: 78, role: "3rd Man Anchor", avatarColor: "#3B82F6" },
-  { botId: "bot:diamond_striker", gamertag: "PinchMaster_SE", botEngine: "Kilobyte Diamond III", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1020, consistency: 79, role: "Striker", avatarColor: "#3B82F6" },
-  { botId: "bot:diamond_playmaker", gamertag: "ScandinaviaRL", botEngine: "Ducky Diamond III", kind: "rlbot", matchKeywords: ["ducky", "kilobyte"], baseMmr: 1055, consistency: 80, role: "Playmaker", avatarColor: "#3B82F6" },
+  // Diamond (835–1074 MMR | 74–80% consistency — Kilobyte Diamond I–III, Element strictly 1v1, Ducky all modes!)
+  { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", kind: "rlbot", matchKeywords: ["element", "kilobyte"], supportedModes: ONLY_1V1, baseMmr: 875, consistency: 74, role: "All-Rounder", avatarColor: "#3B82F6" },
+  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Kilobyte Diamond I", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 910, consistency: 76, role: "Playmaker", avatarColor: "#3B82F6" },
+  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "Kilobyte Diamond II", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 950, consistency: 77, role: "Striker", avatarColor: "#3B82F6" },
+  { botId: "bot:diamond_anchor", gamertag: "SquishySave", botEngine: "Element Anchor", kind: "rlbot", matchKeywords: ["element", "kilobyte"], supportedModes: ONLY_1V1, baseMmr: 985, consistency: 78, role: "3rd Man Anchor", avatarColor: "#3B82F6" },
+  { botId: "bot:diamond_striker", gamertag: "PinchMaster_SE", botEngine: "Kilobyte Diamond III", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 1020, consistency: 79, role: "Striker", avatarColor: "#3B82F6" },
+  { botId: "bot:diamond_playmaker", gamertag: "ScandinaviaRL", botEngine: "Ducky Diamond III", kind: "rlbot", matchKeywords: ["ducky", "kilobyte"], supportedModes: ALL_MODES, baseMmr: 1055, consistency: 80, role: "Playmaker", avatarColor: "#3B82F6" },
 
   // Champion (1075–1434 MMR | 82–88% consistency — Ducky, Necto, & Kilobyte Champ I–III!)
-  { botId: "bot:kilobyte", gamertag: "champtears", botEngine: "Kilobyte Champ I", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1120, consistency: 82, role: "3rd Man Anchor", avatarColor: "#A855F7" },
-  { botId: "bot:necto", gamertag: "KuxirPinch", botEngine: "Necto", kind: "rlbot", matchKeywords: ["necto"], baseMmr: 1190, consistency: 84, role: "All-Rounder", avatarColor: "#A855F7" },
-  { botId: "bot:ducky", gamertag: "FlipResetAndy", botEngine: "Ducky", kind: "rlbot", matchKeywords: ["ducky"], baseMmr: 1245, consistency: 85, role: "Striker", avatarColor: "#A855F7" },
-  { botId: "bot:willo", gamertag: "AirDribbleGod", botEngine: "Kilobyte Champ II", kind: "rlbot", matchKeywords: ["kilobyte"], baseMmr: 1300, consistency: 86, role: "Playmaker", avatarColor: "#A855F7" },
-  { botId: "bot:champ_disruptor", gamertag: "TTV_WaveDash", botEngine: "Necto Press", kind: "rlbot", matchKeywords: ["necto_press", "necto"], baseMmr: 1355, consistency: 87, role: "Disruptor", avatarColor: "#A855F7" },
-  { botId: "bot:champ_anchor", gamertag: "BreeziBoy", botEngine: "Kilobyte Champ III", kind: "rlbot", matchKeywords: ["kilobyte_guard", "kilobyte"], baseMmr: 1405, consistency: 88, role: "3rd Man Anchor", avatarColor: "#A855F7" },
+  { botId: "bot:kilobyte", gamertag: "champtears", botEngine: "Kilobyte Champ I", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 1120, consistency: 82, role: "3rd Man Anchor", avatarColor: "#A855F7" },
+  { botId: "bot:necto", gamertag: "KuxirPinch", botEngine: "Necto", kind: "rlbot", matchKeywords: ["necto"], supportedModes: ALL_MODES, baseMmr: 1190, consistency: 84, role: "All-Rounder", avatarColor: "#A855F7" },
+  { botId: "bot:ducky", gamertag: "FlipResetAndy", botEngine: "Ducky", kind: "rlbot", matchKeywords: ["ducky"], supportedModes: ALL_MODES, baseMmr: 1245, consistency: 85, role: "Striker", avatarColor: "#A855F7" },
+  { botId: "bot:willo", gamertag: "AirDribbleGod", botEngine: "Kilobyte Champ II", kind: "rlbot", matchKeywords: ["kilobyte"], supportedModes: ALL_MODES, baseMmr: 1300, consistency: 86, role: "Playmaker", avatarColor: "#A855F7" },
+  { botId: "bot:champ_disruptor", gamertag: "TTV_WaveDash", botEngine: "Necto Press", kind: "rlbot", matchKeywords: ["necto_press", "necto"], supportedModes: ALL_MODES, baseMmr: 1355, consistency: 87, role: "Disruptor", avatarColor: "#A855F7" },
+  { botId: "bot:champ_anchor", gamertag: "BreeziBoy", botEngine: "Kilobyte Champ III", kind: "rlbot", matchKeywords: ["kilobyte_guard", "kilobyte"], supportedModes: ALL_MODES, baseMmr: 1405, consistency: 88, role: "3rd Man Anchor", avatarColor: "#A855F7" },
 
   // Grand Champion (1435–1859 MMR | 89–94% consistency)
-  { botId: "bot:wisp", gamertag: "gc_peaker", botEngine: "Wisp", kind: "rlbot", matchKeywords: ["wisp"], baseMmr: 1475, consistency: 89, role: "Playmaker", avatarColor: "#EF4444" },
-  { botId: "bot:nexto", gamertag: "zenlover123", botEngine: "Nexto", kind: "rlbot", matchKeywords: ["nexto"], baseMmr: 1545, consistency: 90, role: "Mechanical Carry", avatarColor: "#EF4444" },
-  { botId: "bot:megabyte", gamertag: "FennecDiff", botEngine: "Megabyte", kind: "rlbot", matchKeywords: ["megabyte"], baseMmr: 1610, consistency: 91, role: "Striker", avatarColor: "#EF4444" },
-  { botId: "bot:rain", gamertag: "CeilingShotz", botEngine: "Rain", kind: "rlbot", matchKeywords: ["rain"], baseMmr: 1675, consistency: 92, role: "All-Rounder", avatarColor: "#EF4444" },
-  { botId: "bot:chadgpt", gamertag: "OvertimeKing", botEngine: "ChadGPT", kind: "rlbot", matchKeywords: ["chadgpt"], baseMmr: 1740, consistency: 93, role: "Playmaker", avatarColor: "#EF4444" },
-  { botId: "bot:dice", gamertag: "ZeroSecondGoal", botEngine: "Dice", kind: "rlbot", matchKeywords: ["dice"], baseMmr: 1805, consistency: 94, role: "3rd Man Anchor", avatarColor: "#EF4444" },
-  { botId: "bot:gc_striker", gamertag: "vortex_rl", botEngine: "Nexto Rush", kind: "rlbot", matchKeywords: ["nexto_rush"], baseMmr: 1840, consistency: 94, role: "Disruptor", avatarColor: "#EF4444" },
+  { botId: "bot:wisp", gamertag: "gc_peaker", botEngine: "Wisp", kind: "rlbot", matchKeywords: ["wisp"], supportedModes: ALL_MODES, baseMmr: 1475, consistency: 89, role: "Playmaker", avatarColor: "#EF4444" },
+  { botId: "bot:nexto", gamertag: "zenlover123", botEngine: "Nexto", kind: "rlbot", matchKeywords: ["nexto"], supportedModes: ALL_MODES, baseMmr: 1545, consistency: 90, role: "Mechanical Carry", avatarColor: "#EF4444" },
+  { botId: "bot:megabyte", gamertag: "FennecDiff", botEngine: "Megabyte", kind: "rlbot", matchKeywords: ["megabyte"], supportedModes: ALL_MODES, baseMmr: 1610, consistency: 91, role: "Striker", avatarColor: "#EF4444" },
+  { botId: "bot:rain", gamertag: "CeilingShotz", botEngine: "Rain", kind: "rlbot", matchKeywords: ["rain"], supportedModes: ALL_MODES, baseMmr: 1675, consistency: 92, role: "All-Rounder", avatarColor: "#EF4444" },
+  { botId: "bot:chadgpt", gamertag: "OvertimeKing", botEngine: "ChadGPT", kind: "rlbot", matchKeywords: ["chadgpt"], supportedModes: ONLY_3V3, baseMmr: 1740, consistency: 93, role: "Playmaker", avatarColor: "#EF4444" },
+  { botId: "bot:dice", gamertag: "ZeroSecondGoal", botEngine: "Dice", kind: "rlbot", matchKeywords: ["dice"], supportedModes: MODES_1V1_2V2, baseMmr: 1805, consistency: 94, role: "3rd Man Anchor", avatarColor: "#EF4444" },
+  { botId: "bot:gc_striker", gamertag: "vortex_rl", botEngine: "Nexto Rush", kind: "rlbot", matchKeywords: ["nexto_rush"], supportedModes: ALL_MODES, baseMmr: 1840, consistency: 94, role: "Disruptor", avatarColor: "#EF4444" },
 
   // Supersonic Legend (1860+ MMR | 95–98% consistency — ONLY #1 Top SSL hits 98%!)
-  { botId: "bot:chronos", gamertag: "vatira_jr", botEngine: "Chronos", kind: "rlbot", matchKeywords: ["chronos"], baseMmr: 1895, consistency: 95, role: "Mechanical Carry", avatarColor: "#F8FAFC" },
-  { botId: "bot:galactus", gamertag: "m0nkey_m00n_fan", botEngine: "Galactus", kind: "rlbot", matchKeywords: ["galactus"], baseMmr: 1950, consistency: 95, role: "All-Rounder", avatarColor: "#F8FAFC" },
-  { botId: "bot:questionmark", gamertag: "nx_kairo", botEngine: "QuestionMark", kind: "rlbot", matchKeywords: ["questionmark", "?"], baseMmr: 2005, consistency: 96, role: "Disruptor", avatarColor: "#F8FAFC" },
-  { botId: "bot:ripple", gamertag: "ssl_dreamer", botEngine: "Ripple", kind: "rlbot", matchKeywords: ["ripple"], baseMmr: 2060, consistency: 96, role: "Playmaker", avatarColor: "#F8FAFC" },
-  { botId: "bot:fury", gamertag: "firstkiller_1s", botEngine: "Fury", kind: "rlbot", matchKeywords: ["fury"], baseMmr: 2115, consistency: 97, role: "Striker", avatarColor: "#F8FAFC" },
-  { botId: "bot:seer", gamertag: "dralii_flick", botEngine: "Seer", kind: "rlbot", matchKeywords: ["seer"], baseMmr: 2165, consistency: 97, role: "Mechanical Carry", avatarColor: "#F8FAFC" },
-  { botId: "bot:lebot", gamertag: "rw9_defense", botEngine: "LeBot", kind: "rlbot", matchKeywords: ["lebot"], baseMmr: 2220, consistency: 98, role: "3rd Man Anchor", avatarColor: "#D9FF3F" },
+  { botId: "bot:chronos", gamertag: "vatira_jr", botEngine: "Chronos", kind: "rlbot", matchKeywords: ["chronos"], supportedModes: ALL_MODES, baseMmr: 1895, consistency: 95, role: "Mechanical Carry", avatarColor: "#F8FAFC" },
+  { botId: "bot:galactus", gamertag: "m0nkey_m00n_fan", botEngine: "Galactus", kind: "rlbot", matchKeywords: ["galactus"], supportedModes: ALL_MODES, baseMmr: 1950, consistency: 95, role: "All-Rounder", avatarColor: "#F8FAFC" },
+  { botId: "bot:questionmark", gamertag: "nx_kairo", botEngine: "QuestionMark", kind: "rlbot", matchKeywords: ["questionmark", "?"], supportedModes: ALL_MODES, baseMmr: 2005, consistency: 96, role: "Disruptor", avatarColor: "#F8FAFC" },
+  { botId: "bot:ripple", gamertag: "ssl_dreamer", botEngine: "Ripple", kind: "rlbot", matchKeywords: ["ripple"], supportedModes: ALL_MODES, baseMmr: 2060, consistency: 96, role: "Playmaker", avatarColor: "#F8FAFC" },
+  { botId: "bot:fury", gamertag: "firstkiller_1s", botEngine: "Fury", kind: "rlbot", matchKeywords: ["fury"], supportedModes: ALL_MODES, baseMmr: 2115, consistency: 97, role: "Striker", avatarColor: "#F8FAFC" },
+  { botId: "bot:seer", gamertag: "dralii_flick", botEngine: "Seer", kind: "rlbot", matchKeywords: ["seer"], supportedModes: ALL_MODES, baseMmr: 2165, consistency: 97, role: "Mechanical Carry", avatarColor: "#F8FAFC" },
+  { botId: "bot:lebot", gamertag: "rw9_defense", botEngine: "LeBot", kind: "rlbot", matchKeywords: ["lebot"], supportedModes: ALL_MODES, baseMmr: 2220, consistency: 98, role: "3rd Man Anchor", avatarColor: "#D9FF3F" },
 ];
+
+const BOT_MODES_BY_ID = new Map<string, Array<"1v1" | "2v2" | "3v3">>(
+  PERSISTENT_BOT_ROSTER.map((p) => [p.botId, p.supportedModes])
+);
+
+/**
+ * Returns the verified playable modes for any bot leaderboard entry (`bot:*` or bot engine string).
+ */
+export function getBotSupportedModes(botId?: string, botEngine?: string): Array<"1v1" | "2v2" | "3v3"> {
+  if (botId && BOT_MODES_BY_ID.has(botId)) {
+    return BOT_MODES_BY_ID.get(botId)!;
+  }
+  const eng = String(botEngine || "").toLowerCase();
+  if (eng.includes("chadgpt")) return ONLY_3V3;
+  if (eng.includes("dice")) return MODES_1V1_2V2;
+  if (eng.includes("element") || eng.includes("tensor") || eng.includes("beast") || eng.includes("kira")) {
+    return ONLY_1V1;
+  }
+  return ALL_MODES;
+}
 
 /**
  * Fallback gamertag pool used deterministically (FNV-1a hash) ONLY for extra custom bots
@@ -618,6 +786,7 @@ export function selectMmrMatchedBots(params: {
   const seenCandidateIds = new Set<string>();
 
   for (const p of PERSISTENT_BOT_ROSTER) {
+    if (!p.supportedModes.includes(modeTag)) continue;
     seenCandidateIds.add(p.botId);
     const effMmr = getEffectiveMmr(p.botId, p.baseMmr);
     const fallbackSub: DiscoveredBot["subTier"] =

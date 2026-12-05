@@ -98,9 +98,25 @@ export function playMatchFoundPing() {
   ]);
 }
 
-/** Ultra-subtle tactile click when navigating UI menus with a controller */
+/** Ultra-subtle Rocket-League-style tactile click when moving controller focus */
 export function playNavTick() {
-  playToneSequence([{ freq: 720, start: 0, duration: 0.035, gain: 0.045, type: "sine" }]);
+  playToneSequence([{ freq: 760, start: 0, duration: 0.032, gain: 0.048, type: "triangle" }]);
+}
+
+/** Crisp RL-style confirm chime on A / Cross press */
+export function playUiConfirm() {
+  playToneSequence([
+    { freq: 620, start: 0, duration: 0.045, gain: 0.065, type: "triangle" },
+    { freq: 930, start: 0.032, duration: 0.07, gain: 0.07, type: "sine" },
+  ]);
+}
+
+/** Subtle descending RL-style back swoosh on B / Circle press */
+export function playUiBack() {
+  playToneSequence([
+    { freq: 520, start: 0, duration: 0.045, gain: 0.055, type: "triangle" },
+    { freq: 340, start: 0.035, duration: 0.065, gain: 0.05, type: "sine" },
+  ]);
 }
 
 /** Triumphant chord for Division Up / Rank Up, subtle descending tone for Division Down */

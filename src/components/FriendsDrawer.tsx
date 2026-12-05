@@ -3,6 +3,7 @@ import {
   Check,
   Copy,
   Crown,
+  Eye,
   Lock,
   LogOut,
   Plus,
@@ -39,6 +40,7 @@ export function FriendsDrawer() {
     transferLeader,
     kickSquadMember,
     setSquadPrivacy,
+    spectateFriend,
   } = useHubStore();
 
   const [friendCodeInput, setFriendCodeInput] = useState("");
@@ -467,51 +469,103 @@ export function FriendsDrawer() {
               <div className="space-y-2">
                 {[...onlineFriends, ...offlineFriends].map((f) => {
                   const isOnline = f.status !== "offline";
+                  const lm = f.liveMatch;
+                  const fmtClock = (sec: number, ot: boolean) => {
+                    const s = Math.max(0, Math.floor(sec || 0));
+                    const m = Math.floor(s / 60);
+                    const r = String(s % 60).padStart(2, "0");
+                    return ot ? `OT +${m}:${r}` : `${m}:${r}`;
+                  };
                   return (
                     <div
                       key={f.userId}
-                      className="px-3.5 py-2.5 rounded-xl bg-white/[0.04] border border-white/8 flex items-center justify-between gap-2"
+                      className={`px-3.5 py-2.5 rounded-xl border flex flex-col gap-2 ${
+                        lm
+                          ? "bg-sky-500/[0.06] border-sky-400/30"
+                          : "bg-white/[0.04] border-white/8"
+                      }`}
                     >
-                      <div className="flex items-center gap-2.5 min-w-0">
-                        <div className="relative shrink-0">
-                          <span
-                            className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-[#070A11]"
-                            style={{ backgroundColor: isOnline ? f.avatarColor : "#334155" }}
-                          >
-                            {f.displayName.slice(0, 2).toUpperCase()}
-                          </span>
-                          <span
-                            className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#0C121F] ${
-                              isOnline ? "bg-emerald-400" : "bg-slate-600"
-                            }`}
-                          />
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex items-center gap-2.5 min-w-0">
+                          <div className="relative shrink-0">
+                            <span
+                              className="w-8 h-8 rounded-full flex items-center justify-center text-xs font-bold text-[#070A11]"
+                              style={{ backgroundColor: isOnline ? f.avatarColor : "#334155" }}
+                            >
+                              {f.displayName.slice(0, 2).toUpperCase()}
+                            </span>
+                            <span
+                              className={`absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#0C121F] ${
+                                lm ? "bg-sky-400" : isOnline ? "bg-emerald-400" : "bg-slate-600"
+                              }`}
+                            />
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-sm font-medium text-white truncate">{f.displayName}</div>
+                            {!lm && (
+                              <div className="text-[11px] text-slate-400 truncate">{f.activitySummary}</div>
+                            )}
+                          </div>
                         </div>
-                        <div className="min-w-0">
-                          <div className="text-sm font-medium text-white truncate">{f.displayName}</div>
-                          <div className="text-[11px] text-slate-400 truncate">{f.activitySummary}</div>
-                        </div>
+
+                        {isOnline && (
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            {lm && lm.spectatable && (
+                              <button
+                                type="button"
+                                onClick={() => spectateFriend(f.userId, f.displayName)}
+                                title="Force Spectate Live Match"
+                                className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-400 border border-sky-400/45 text-sky-200 hover:text-[#070A11] text-xs font-bold flex items-center gap-1 transition-colors press-scale"
+                              >
+                                <Eye className="w-3.5 h-3.5" />
+                                <span>Spectate</span>
+                              </button>
+                            )}
+                            {f.inviteCode && f.squadId !== squad?.squadId ? (
+                              <button
+                                type="button"
+                                onClick={() => joinSquad(f.inviteCode!)}
+                                className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/30 text-sky-200 text-xs font-semibold press-scale"
+                              >
+                                Join
+                              </button>
+                            ) : (
+                              !lm && (
+                                <button
+                                  type="button"
+                                  onClick={() => inviteFriend(f.userId)}
+                                  className="px-2.5 py-1.5 rounded-lg bg-[#D9FF3F]/15 hover:bg-[#D9FF3F]/25 border border-[#D9FF3F]/35 text-[#D9FF3F] text-xs font-semibold flex items-center gap-1 press-scale"
+                                >
+                                  <Send className="w-3 h-3" />
+                                  Invite
+                                </button>
+                              )
+                            )}
+                          </div>
+                        )}
                       </div>
 
-                      {isOnline && (
-                        <div className="flex items-center gap-1.5 shrink-0">
-                          {f.inviteCode && f.squadId !== squad?.squadId ? (
-                            <button
-                              type="button"
-                              onClick={() => joinSquad(f.inviteCode!)}
-                              className="px-2.5 py-1.5 rounded-lg bg-sky-500/20 hover:bg-sky-500/30 border border-sky-400/30 text-sky-200 text-xs font-semibold press-scale"
+                      {lm && (
+                        <div className="flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-[#070A11]/85 border border-white/10 font-mono-num text-[11px]">
+                          <span className="text-[10px] font-fc tracking-wider text-sky-300 uppercase truncate">
+                            {lm.playlist.replace("_", " ")}
+                          </span>
+                          <div className="flex items-center gap-2 shrink-0">
+                            <span className="font-bold text-white">
+                              <span className="text-sky-400">{lm.blueScore}</span>
+                              <span className="mx-1 text-slate-500">–</span>
+                              <span className="text-orange-400">{lm.orangeScore}</span>
+                            </span>
+                            <span
+                              className={`px-1.5 py-0.5 rounded text-[10px] font-bold ${
+                                lm.isOvertime
+                                  ? "bg-amber-400/20 text-amber-300"
+                                  : "bg-white/8 text-slate-200"
+                              }`}
                             >
-                              Join
-                            </button>
-                          ) : (
-                            <button
-                              type="button"
-                              onClick={() => inviteFriend(f.userId)}
-                              className="px-2.5 py-1.5 rounded-lg bg-[#D9FF3F]/15 hover:bg-[#D9FF3F]/25 border border-[#D9FF3F]/35 text-[#D9FF3F] text-xs font-semibold flex items-center gap-1 press-scale"
-                            >
-                              <Send className="w-3 h-3" />
-                              Invite
-                            </button>
-                          )}
+                              {fmtClock(lm.gameTimeRemaining, lm.isOvertime)}
+                            </span>
+                          </div>
                         </div>
                       )}
                     </div>

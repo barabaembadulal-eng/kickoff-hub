@@ -15,6 +15,7 @@ export interface InGameHudPayload {
   playlist: string;
   mode: string;
   matchFormat: "long" | "short";
+  arena?: string;
   blueScore: number;
   orangeScore: number;
   gameTimeRemaining: number;
@@ -23,6 +24,8 @@ export interface InGameHudPayload {
   isPaused: boolean;
   forfeitUnlocked: boolean;
   forfeitUnlockInSec: number;
+  isSpectator?: boolean;
+  spectatingFriendName?: string;
 }
 
 export interface NativeWindowController {
@@ -40,6 +43,7 @@ export interface NativeWindowController {
 let trackedHubPid: number | null = null;
 let nativeWindowController: NativeWindowController | null = null;
 let inGameForfeitHandler: (() => Promise<{ ok: boolean; message?: string }>) | null = null;
+let leaveSpectateHandler: (() => Promise<{ ok: boolean; message?: string }>) | null = null;
 
 export function registerInGameForfeitHandler(
   handler: (() => Promise<{ ok: boolean; message?: string }>) | null
@@ -50,6 +54,17 @@ export function registerInGameForfeitHandler(
 export async function invokeInGameForfeit(): Promise<{ ok: boolean; message?: string }> {
   if (!inGameForfeitHandler) return { ok: false, message: "No active match." };
   return inGameForfeitHandler();
+}
+
+export function registerLeaveSpectateHandler(
+  handler: (() => Promise<{ ok: boolean; message?: string }>) | null
+) {
+  leaveSpectateHandler = handler;
+}
+
+export async function invokeLeaveSpectate(): Promise<{ ok: boolean; message?: string }> {
+  if (!leaveSpectateHandler) return { ok: false, message: "Not currently spectating." };
+  return leaveSpectateHandler();
 }
 
 export function setTrackedHubWindowPid(pid: number | null) {

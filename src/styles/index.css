@@ -59,16 +59,27 @@ body {
   transform: scale(0.975);
 }
 
-/* Console-grade Controller Focus Ring — ONLY active during controller navigation (zero mouse clutter!) */
+/* Rocket-League-Grade Controller Focus Ring — ONLY active during controller navigation (zero mouse clutter!) */
+@keyframes rl-focus-pulse {
+  0%, 100% {
+    box-shadow: 0 0 0 4px rgba(217, 255, 63, 0.24), 0 0 24px rgba(217, 255, 63, 0.34);
+  }
+  50% {
+    box-shadow: 0 0 0 6px rgba(217, 255, 63, 0.14), 0 0 32px rgba(217, 255, 63, 0.45);
+  }
+}
 html[data-controller-nav="true"] [data-gp-focused="true"] {
   outline: 2.5px solid #d9ff3f !important;
   outline-offset: 2px !important;
-  box-shadow: 0 0 0 4px rgba(217, 255, 63, 0.22), 0 0 22px rgba(217, 255, 63, 0.28) !important;
+  animation: rl-focus-pulse 1.5s ease-in-out infinite;
+  transform: translateY(-1px) scale(1.015);
+  transition: transform 110ms var(--ease-snappy), outline-color 110ms ease, box-shadow 140ms ease;
   position: relative;
-  z-index: 15;
+  z-index: 20;
 }
 html[data-controller-nav="true"] tr[data-gp-focused="true"] {
-  background-color: rgba(217, 255, 63, 0.14) !important;
+  background-color: rgba(217, 255, 63, 0.16) !important;
+  transform: none;
 }
 
 /* Low-Power Eco Game Mode: zero animation/GPU overhead while Rocket League runs */

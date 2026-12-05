@@ -172,6 +172,47 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify({ reason: reason || "" }),
     }),
+  allowSpectatorPeer: (peerId: string) =>
+    apiFetch<{
+      ok: boolean;
+      match?: {
+        mapUpk: string;
+        mode: string;
+        playlist: string;
+        matchFormat: "long" | "short";
+        matchPassword: string;
+        hostPublicUdp: string;
+        hostLanUdp: string;
+        sessionKeyB64: string;
+      };
+    }>("/api/tunnel/allow-spectator", {
+      method: "POST",
+      body: JSON.stringify({ peerId }),
+    }),
+  spectateMatch: (payload: {
+    platform: string;
+    playerName: string;
+    peerId: string;
+    hostUserId: string;
+    friendName: string;
+    mapUpk: string;
+    mode: string;
+    playlist: string;
+    matchFormat?: "long" | "short";
+    matchPassword: string;
+    hostPublicUdp: string;
+    hostLanUdp: string;
+    sessionKeyB64: string;
+  }) =>
+    apiFetch<{ ok: boolean; spectating?: string }>("/api/match/spectate", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
+  leaveSpectate: () =>
+    apiFetch<{ ok: boolean; message?: string }>("/api/match/leave-spectate", {
+      method: "POST",
+      body: "{}",
+    }),
   toggleWindowFullscreen: () =>
     apiFetch<{ ok: true; fullscreen: boolean }>("/api/window/toggle-fullscreen", {
       method: "POST",

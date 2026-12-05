@@ -171,6 +171,20 @@ export interface UserProfile {
   verified?: boolean;
 }
 
+export interface FriendLiveMatch {
+  playlist: string;
+  mode: string;
+  matchFormat?: MatchLengthFormat;
+  arena: string;
+  blueScore: number;
+  orangeScore: number;
+  gameTimeRemaining: number;
+  isOvertime: boolean;
+  spectatable: boolean;
+  hostUserId?: string;
+  updatedAt: number;
+}
+
 export interface FriendView {
   userId: string;
   displayName: string;
@@ -182,6 +196,7 @@ export interface FriendView {
   inviteCode: string | null;
   squadSize: number;
   activitySummary: string;
+  liveMatch?: FriendLiveMatch | null;
 }
 
 export interface SquadVote {
@@ -382,8 +397,12 @@ export interface LeaderboardEntry {
   online: boolean;
   isBot: boolean;
   botEngine?: string;
+  supportedModes?: Array<"1v1" | "2v2" | "3v3">;
   role?: string;
-  consistency?: number;
+  consistency?: number | null;
+  matches1v1?: number;
+  matches2v2?: number;
+  matches3v3?: number;
   goals?: number;
   assists?: number;
   saves?: number;

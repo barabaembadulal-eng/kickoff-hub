@@ -16,8 +16,11 @@ import {
 import { useHubStore } from "../store/hubStore";
 import {
   formatRankDisplay,
+  getBotSupportedModes,
   getHumanConsistencyForMmr,
   getRankFromMmr,
+  isPlacementPlaylist,
+  PLACEMENT_MATCHES_REQUIRED,
 } from "../lib/mmrEngine";
 import { RankEmblem } from "../components/RankEmblem";
 import { CompetitorTrackerModal } from "../components/CompetitorTrackerModal";
@@ -45,11 +48,24 @@ export function LeaderboardView() {
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedEntry, setSelectedEntry] = useState<LeaderboardEntry | null>(null);
 
-  // Defensive client-side deduplication so a human player NEVER renders twice
+  // Defensive client-side deduplication + mode-specific bot eligibility filtering!
+  // Ensures 1v1 / 2v2 / 3v3 tabs ONLY display bots that genuinely play that mode
+  // and REAL PLAYERS never contains bots or test rows.
   const dedupedBoard = useMemo(() => {
     const seen = new Set<string>();
     return leaderboard.filter((e) => {
-      if (e.isBot) return true;
+      if (e.isBot) {
+        if (sortBy === "1v1" || sortBy === "2v2" || sortBy === "3v3") {
+          const modes =
+            Array.isArray(e.supportedModes) && e.supportedModes.length > 0
+              ? e.supportedModes
+              : getBotSupportedModes(e.userId, e.botEngine);
+          if (!modes.includes(sortBy)) return false;
+        }
+        return true;
+      }
+      const uid = String(e.userId || "").toLowerCase();
+      if (uid.startsWith("bot:") || uid.startsWith("smoke-") || uid.startsWith("probe-")) return false;
       const key =
         e.platform && e.platformId
           ? `acct:${e.platform}:${e.platformId.toLowerCase()}`
@@ -58,7 +74,7 @@ export function LeaderboardView() {
       seen.add(key);
       return true;
     });
-  }, [leaderboard]);
+  }, [leaderboard, sortBy]);
 
   const counts = useMemo(() => {
     const players = dedupedBoard.filter((e) => !e.isBot).length;
@@ -378,7 +394,24 @@ export function LeaderboardView() {
                     const rank = getRankFromMmr(mmr);
                     const total = entry.wins + entry.losses;
                     const winRate = total > 0 ? Math.round((entry.wins / total) * 100) : 0;
-                    const consistency = entry.consistency ?? getHumanConsistencyForMmr(mmr);
+                    // 100% REAL consistency for human players (null -> "—" when 0 matches; NEVER fake MMR guess!)
+                    const consistency: number | null = entry.isBot
+                      ? (entry.consistency ?? getHumanConsistencyForMmr(mmr))
+                      : total > 0 && typeof entry.consistency === "number" && entry.consistency > 0
+                        ? entry.consistency
+                        : null;
+                    const modeMatches =
+                      sortBy === "1v1"
+                        ? entry.matches1v1
+                        : sortBy === "2v2"
+                          ? entry.matches2v2
+                          : sortBy === "3v3"
+                            ? entry.matches3v3
+                            : undefined;
+                    const isUnrankedInMode =
+                      !entry.isBot &&
+                      typeof modeMatches === "number" &&
+                      isPlacementPlaylist(modeMatches, false);
                     const isMe = entry.userId === profile?.userId;
                     return (
                       <tr
@@ -452,7 +485,9 @@ export function LeaderboardView() {
                           <div className="flex items-center gap-2.5">
                             <RankEmblem rank={rank} size="sm" />
                             <span className="text-xs font-medium text-[#D7DCE7] whitespace-nowrap">
-                              {formatRankDisplay(rank)}
+                              {isUnrankedInMode
+                                ? `Unranked (${modeMatches}/${PLACEMENT_MATCHES_REQUIRED})`
+                                : formatRankDisplay(rank)}
                             </span>
                           </div>
                         </td>
@@ -487,21 +522,27 @@ export function LeaderboardView() {
                         </td>
 
                         <td className="py-3.5 px-4 text-right font-mono-num">
-                          <div className="inline-flex items-center gap-2 justify-end">
-                            <div className="w-12 h-1.5 rounded-full bg-[#1C2232] overflow-hidden hidden sm:block">
-                              <div
-                                className="h-full rounded-full"
-                                style={{
-                                  width: `${consistency}%`,
-                                  backgroundColor:
-                                    consistency >= 95 ? "#D9FF3F" : consistency >= 80 ? "#34D399" : "#64748B",
-                                }}
-                              />
-                            </div>
-                            <span className="text-xs font-semibold text-[#C4CBD9] tabular-nums w-9 text-right">
-                              {consistency}%
+                          {consistency === null ? (
+                            <span className="text-xs text-[#64748B]" title="Play matches to measure real consistency">
+                              —
                             </span>
-                          </div>
+                          ) : (
+                            <div className="inline-flex items-center gap-2 justify-end">
+                              <div className="w-12 h-1.5 rounded-full bg-[#1C2232] overflow-hidden hidden sm:block">
+                                <div
+                                  className="h-full rounded-full"
+                                  style={{
+                                    width: `${consistency}%`,
+                                    backgroundColor:
+                                      consistency >= 95 ? "#D9FF3F" : consistency >= 80 ? "#34D399" : "#64748B",
+                                  }}
+                                />
+                              </div>
+                              <span className="text-xs font-semibold text-[#C4CBD9] tabular-nums w-9 text-right">
+                                {consistency}%
+                              </span>
+                            </div>
+                          )}
                         </td>
 
                         <td className="py-3.5 px-5 text-right">

@@ -918,7 +918,7 @@ export function buildMatchToml(input: GeneratedMatchTomlInput): string {
     `skip_replays = ${input.skipReplays ? "true" : "false"}`,
     `existing_match_behavior = "${input.existingMatchBehavior}"`,
     "enable_state_setting = true",
-    'enable_rendering = "OnByDefault"',
+    'enable_rendering = "AlwaysOff"',
     "",
     ...mutatorLines,
     "",

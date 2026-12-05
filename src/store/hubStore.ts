@@ -15,7 +15,12 @@ import {
   playMatchFoundPing,
   playSquadInvitePing,
 } from "../lib/soundEffects";
-import { describeRankDivisionDelta, type PlaylistId } from "../lib/mmrEngine";
+import {
+  computePlacementTargetMmr,
+  computeRealPlayerConsistency,
+  describeRankDivisionDelta,
+  type PlaylistId,
+} from "../lib/mmrEngine";
 import type { ControllerFamily } from "../lib/controllerProfile";
 import {
   parseModeSizes,
@@ -342,6 +347,8 @@ interface HubStore {
   }) => Promise<void>;
   joinPublicLobby: (lobby: RLLobbyListing, password?: string) => Promise<void>;
   joinLeaderActiveMatch: (matchOverride?: Record<string, any>, isManualClick?: boolean) => Promise<void>;
+  spectateFriend: (targetUserId: string, friendName?: string) => void;
+  leaveSpectate: () => Promise<void>;
   stopOfflineMatch: () => Promise<void>;
 }
 
@@ -856,15 +863,21 @@ export const useHubStore = create<HubStore>((set, get) => ({
       .map((m) => m.mmrAfter)
       .filter((v) => Number.isFinite(v));
 
+    const realConsistency = computeRealPlayerConsistency(history);
+
     sendSignalingReliable({
       type: "SYNC_CAREER_STATS",
       seasonEpoch: career.seasonEpoch ?? 2,
       mmr1v1: r1?.mmr ?? 600,
       mmr2v2: r2?.mmr ?? 600,
       mmr3v3: r3?.mmr ?? 600,
+      matches1v1: r1?.matchesPlayed ?? 0,
+      matches2v2: r2?.matchesPlayed ?? 0,
+      matches3v3: r3?.matchesPlayed ?? 0,
       wins: totalWins,
       losses: totalLosses,
       tournamentWins: career.tournamentWins || 0,
+      consistency: realConsistency ?? 0,
       goals,
       assists,
       saves,
@@ -930,7 +943,14 @@ export const useHubStore = create<HubStore>((set, get) => ({
       return;
     }
 
-    const targetMmr = s.career?.playlists?.[playlist]?.mmr ?? 600;
+    const plRec = s.career?.playlists?.[playlist];
+    const targetMmr = computePlacementTargetMmr({
+      currentMmr: plRec?.mmr ?? 600,
+      wins: plRec?.wins ?? 0,
+      losses: plRec?.losses ?? 0,
+      matchesPlayed: plRec?.matchesPlayed ?? 0,
+      isCasual: playlist.startsWith("casual"),
+    });
     // Phase 1: Search live real players with similar MMR first (8s in Quick Queue, 10s in Ranked/Casual)
     // Phase 2: If no live player is searching in MMR range, seamlessly switch to MMR-matched Custom Bots!
     const humanSearchWindowSec = quickMode ? 8 : 10;
@@ -1357,6 +1377,20 @@ export const useHubStore = create<HubStore>((set, get) => ({
             });
           }
         });
+        sseSource.addEventListener("live-match-presence", (e) => {
+          try {
+            const ev = JSON.parse((e as MessageEvent).data) as Record<string, unknown>;
+            if (signalingWs && signalingWs.readyState === WebSocket.OPEN) {
+              signalingWs.send(
+                JSON.stringify({
+                  type: "LIVE_MATCH_PRESENCE",
+                  ...ev,
+                  hostUserId: get().activeMatchInfo?.hostUserId || get().squad?.hostUserId || get().profile?.userId || "",
+                })
+              );
+            }
+          } catch {}
+        });
         sseSource.addEventListener("mercy-warning", (e) => {
           const ev = JSON.parse((e as MessageEvent).data) as {
             blueScore: number;
@@ -1711,6 +1745,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
                 set({ career: res.career });
               } catch {}
             }
+            // Immediately sync verified Steam/Epic user to global leaderboard on Match #0!
+            get().syncCareerToLeaderboard();
             toast.success(
               msg.mode === "signed_in"
                 ? `Signed in to verified ${String(prof?.platform || "").toUpperCase()} account (${prof?.platformHandle || prof?.displayName})!`
@@ -1892,6 +1928,88 @@ export const useHubStore = create<HubStore>((set, get) => ({
               queueState: { ...get().queueState, active: false, phase: "idle", matchedHumanOpponent: null },
             });
             toast.error(reason, { duration: 7000 });
+            break;
+          }
+          case "SPECTATOR_JOIN_REQUEST": {
+            const specId = String(msg.spectatorUserId || "").trim();
+            const specName = String(msg.spectatorName || "Friend");
+            if (!specId) break;
+            desktopApi
+              .allowSpectatorPeer(specId)
+              .then((res) => {
+                if (res.ok && res.match) {
+                  sendSignalingReliable({
+                    type: "SPECTATE_HOST_READY",
+                    spectatorUserId: specId,
+                    match: res.match,
+                  });
+                  toast.info(`${specName} started spectating your live match.`);
+                } else {
+                  sendSignalingReliable({
+                    type: "SPECTATE_HOST_READY",
+                    spectatorUserId: specId,
+                    denied: true,
+                    reason: "Host is not in a spectatable match right now.",
+                  });
+                }
+              })
+              .catch(() => {
+                sendSignalingReliable({
+                  type: "SPECTATE_HOST_READY",
+                  spectatorUserId: specId,
+                  denied: true,
+                  reason: "Host is not in a spectatable match right now.",
+                });
+              });
+            break;
+          }
+          case "SPECTATE_GRANTED": {
+            const m = msg.match || {};
+            const st = get();
+            const hostName = String(msg.hostDisplayName || "Friend");
+            set({
+              launching: true,
+              launchStage: "joining_match",
+              launchPercent: 32,
+              launchMessage: `Joining ${hostName}'s live match as Spectator...`,
+              friendsDrawerOpen: false,
+            });
+            desktopApi
+              .spectateMatch({
+                platform: st.selectedPlatform,
+                playerName: st.profile?.displayName || st.displayName || "Spectator",
+                peerId: st.profile?.userId || getOrCreateUserId(),
+                hostUserId: String(msg.hostUserId || ""),
+                friendName: hostName,
+                mapUpk: String(m.mapUpk || "Stadium_P"),
+                mode: String(m.mode || "2v2"),
+                playlist: String(m.playlist || "ranked_2v2"),
+                matchFormat: m.matchFormat === "short" ? "short" : "long",
+                matchPassword: String(m.matchPassword || ""),
+                hostPublicUdp: String(m.hostPublicUdp || ""),
+                hostLanUdp: String(m.hostLanUdp || ""),
+                sessionKeyB64: String(m.sessionKeyB64 || ""),
+              })
+              .then(() => {
+                set({
+                  inOfflineMatch: true,
+                  launching: false,
+                  launchStage: "in_match",
+                  launchPercent: 100,
+                  launchMessage: `Spectating ${hostName} (0 MMR)`,
+                });
+                toast.success(`Spectating ${hostName}'s match — click LEAVE → HUB overlay anytime!`);
+              })
+              .catch((err) => {
+                set({ launching: false, launchStage: "idle", launchPercent: 0, launchMessage: "" });
+                sendSignalingReliable({ type: "SPECTATE_END" });
+                toast.error(err instanceof Error ? err.message : "Could not connect to spectate friend.");
+              });
+            break;
+          }
+          case "SPECTATE_DENIED": {
+            set({ launching: false, launchStage: "idle", launchPercent: 0, launchMessage: "" });
+            toast.info(String(msg.reason || "Unable to spectate that match right now."));
             break;
           }
           case "LEADERBOARD_UPDATE":
@@ -2629,6 +2747,46 @@ export const useHubStore = create<HubStore>((set, get) => ({
     } finally {
       if (joinInFlightKey === matchKey) joinInFlightKey = null;
     }
+  },
+
+  spectateFriend: (targetUserId, friendName) => {
+    const st = get();
+    if (!targetUserId) return;
+    if (st.launching || st.inOfflineMatch) {
+      toast.info("Leave your current match before spectating a friend.");
+      return;
+    }
+    if (!st.safety.safeToLaunchOffline) {
+      set({ eacModalOpen: true });
+      return;
+    }
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) {
+      toast.error("Not connected to Kickoff Hub server.");
+      return;
+    }
+    set({
+      launching: true,
+      launchStage: "joining_match",
+      launchPercent: 16,
+      launchMessage: `Requesting live spectator slot for ${friendName || "friend"}...`,
+    });
+    sendSignalingReliable({ type: "REQUEST_SPECTATE_FRIEND", targetUserId });
+  },
+
+  leaveSpectate: async () => {
+    sendSignalingReliable({ type: "SPECTATE_END" });
+    try {
+      await desktopApi.leaveSpectate();
+    } catch {}
+    set({
+      inOfflineMatch: false,
+      launching: false,
+      launchStage: "idle",
+      launchPercent: 0,
+      launchMessage: "",
+      activeMatchInfo: null,
+    });
+    get().setLowPowerMode(false);
   },
 
   stopOfflineMatch: async () => {

@@ -11,15 +11,15 @@ import {
   scrollWithRightStick,
   type NavDirection,
 } from "../lib/spatialNav";
-import { playNavTick } from "../lib/soundEffects";
+import { playNavTick, playUiBack, playUiConfirm } from "../lib/soundEffects";
 import type { HubTab } from "../types/hub";
 
 const TAB_ORDER: HubTab[] = ["match", "tournaments", "leaderboard", "coach", "public"];
 
-const STICK_DEADZONE = 0.44;
-const RIGHT_STICK_DEADZONE = 0.25;
-const INITIAL_REPEAT_MS = 260;
-const HOLD_REPEAT_MS = 95;
+const STICK_DEADZONE = 0.42;
+const RIGHT_STICK_DEADZONE = 0.24;
+const INITIAL_REPEAT_MS = 210;
+const HOLD_REPEAT_MS = 80;
 
 /**
  * Full Console-Grade Controller Navigation & Keyboard Shortcut Engine.
@@ -312,19 +312,19 @@ export function useGamepadAndShortcuts() {
         scrollWithRightStick(Math.sign(ry) * Math.pow(mag, 1.5) * 18);
       }
 
-      // 3. Face & Shoulder buttons
+      // 3. Face & Shoulder buttons (authentic Rocket League audio + snappy focus)
       if (justPressed(prof.confirmButtonIndex)) {
         if (activateCurrentControllerFocus()) {
-          playNavTick();
+          playUiConfirm();
         }
       } else if (justPressed(prof.backButtonIndex)) {
-        playNavTick();
+        playUiBack();
         handleBackAction();
       } else if (justPressed(prof.altButtonIndex)) {
-        playNavTick();
+        playUiConfirm();
         handleAltAction();
       } else if (justPressed(prof.squadButtonIndex)) {
-        playNavTick();
+        playUiConfirm();
         store.setFriendsDrawerOpen(!store.friendsDrawerOpen);
         setTimeout(() => ensureInitialControllerFocus(), 90);
       } else if (justPressed(4)) {
@@ -347,12 +347,12 @@ export function useGamepadAndShortcuts() {
         cycleLocalSubTabs(1);
       } else if (justPressed(8)) {
         // View / Share / Minus: Toggle Rank Ladder & MMR Guide
-        playNavTick();
+        playUiConfirm();
         store.setRankLadderOpen(!store.rankLadderOpen);
         setTimeout(() => ensureInitialControllerFocus(), 90);
       } else if (justPressed(9)) {
         // Menu / Options / Plus: Toggle Settings Modal
-        playNavTick();
+        playUiConfirm();
         store.setSettingsModalOpen(!store.settingsModalOpen);
         setTimeout(() => ensureInitialControllerFocus(), 90);
       }

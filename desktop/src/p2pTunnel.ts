@@ -245,6 +245,32 @@ export class HostUdpTunnel {
   }
 
   /**
+   * Dynamically authorizes a verified friend peer (e.g., live mid-match spectator) on this active tunnel.
+   */
+  allowPeer(peerId: string): void {
+    const clean = String(peerId || "").trim();
+    if (!clean) return;
+    if (this.allowedPeerIds) {
+      this.allowedPeerIds.add(clean);
+    }
+  }
+
+  getConnectionInfo(): {
+    localPort: number;
+    publicEndpoint: string | null;
+    localLanEndpoint: string | null;
+    sessionKeyB64: string;
+  } {
+    const lanIp = getLocalLanIpv4();
+    return {
+      localPort: this.externalPort,
+      publicEndpoint: this.publicEndpoint,
+      localLanEndpoint: lanIp && this.externalPort > 0 ? `${lanIp}:${this.externalPort}` : null,
+      sessionKeyB64: this.sessionKey.toString("base64"),
+    };
+  }
+
+  /**
    * Sends simultaneous NAT hole-punching packets toward a verified squad peer's STUN endpoint.
    */
   punchPeer(peerId: string, remoteIp: string, remotePort: number): boolean {

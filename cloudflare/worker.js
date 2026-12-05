@@ -212,9 +212,47 @@ const PERSISTENT_BOT_SEED = [
   { botId: "bot:lebot", gamertag: "rw9_defense", botEngine: "LeBot", baseMmr: 2220, consistency: 98, role: "3rd Man Anchor", color: "#D9FF3F" },
 ];
 
+const BOT_SUPPORTED_MODES = {
+  "bot:chadgpt": ["3v3"],
+  "bot:dice": ["1v1", "2v2"],
+  "bot:gold_1": ["1v1"],
+  "bot:gold_4": ["1v1"],
+  "bot:gold_7": ["1v1"],
+  "bot:gold_8": ["1v1"],
+  "bot:beast": ["1v1"],
+  "bot:kira": ["1v1"],
+  "bot:element": ["1v1"],
+  "bot:diamond_anchor": ["1v1"],
+};
+
+function getWorkerBotSupportedModes(botId, botEngine) {
+  if (botId && BOT_SUPPORTED_MODES[botId]) return BOT_SUPPORTED_MODES[botId];
+  const eng = String(botEngine || "").toLowerCase();
+  if (eng.includes("chadgpt")) return ["3v3"];
+  if (eng.includes("dice")) return ["1v1", "2v2"];
+  if (eng.includes("element") || eng.includes("tensor") || eng.includes("beast") || eng.includes("kira")) {
+    return ["1v1"];
+  }
+  return ["1v1", "2v2", "3v3"];
+}
+
+function isSmokeTestUserId(userId) {
+  const s = String(userId || "").toLowerCase();
+  return s.startsWith("smoke-") || s.startsWith("probe-");
+}
+
+function formatLiveMatchClock(sec, isOvertime) {
+  const s = Math.max(0, Math.floor(Number(sec) || 0));
+  const m = Math.floor(s / 60);
+  const r = String(s % 60).padStart(2, "0");
+  return isOvertime ? `OT +${m}:${r}` : `${m}:${r}`;
+}
+
 export class KickoffHubDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.liveMatchPresence = new Map();
+    this.activeSpectators = new Map();
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS users (
@@ -331,12 +369,40 @@ export class KickoffHubDO extends DurableObject {
         "ALTER TABLE leaderboard ADD COLUMN platform_id TEXT NOT NULL DEFAULT '';",
         "ALTER TABLE leaderboard ADD COLUMN platform_handle TEXT NOT NULL DEFAULT '';",
         "ALTER TABLE leaderboard ADD COLUMN verified INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE leaderboard ADD COLUMN matches_1v1 INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE leaderboard ADD COLUMN matches_2v2 INTEGER NOT NULL DEFAULT 0;",
+        "ALTER TABLE leaderboard ADD COLUMN matches_3v3 INTEGER NOT NULL DEFAULT 0;",
         "ALTER TABLE quick_queue ADD COLUMN match_format TEXT NOT NULL DEFAULT 'long';",
       ];
       for (const sql of alterCols) {
         try {
           this.ctx.storage.sql.exec(sql);
         } catch {}
+      }
+
+      // One-time v2.0.0 cleanup: remove ONLY stray automated smoke/probe rows from REAL PLAYERS
+      // (NEVER touches real users or real match history!) and clear fake 75% consistency on 0-match humans.
+      const cleanupV20 = this.ctx.storage.sql
+        .exec("SELECT value FROM meta WHERE key = 'cleanup_v2_0'")
+        .toArray();
+      if (cleanupV20.length === 0) {
+        const now = Date.now();
+        this.ctx.storage.sql.exec(
+          "DELETE FROM leaderboard WHERE is_bot = 0 AND (LOWER(user_id) LIKE 'smoke-%' OR LOWER(user_id) LIKE 'probe-%')"
+        );
+        this.ctx.storage.sql.exec(
+          "DELETE FROM users WHERE LOWER(user_id) LIKE 'smoke-%' OR LOWER(user_id) LIKE 'probe-%'"
+        );
+        this.ctx.storage.sql.exec(
+          "UPDATE leaderboard SET is_bot = 1 WHERE user_id LIKE 'bot:%'"
+        );
+        this.ctx.storage.sql.exec(
+          "UPDATE leaderboard SET consistency = 0 WHERE is_bot = 0 AND wins = 0 AND losses = 0"
+        );
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO meta (key, value) VALUES ('cleanup_v2_0', ?)",
+          String(now)
+        );
       }
 
       // One-time full clean progress reset for v1.4.0 (clears ALL players & bots for fresh standings!)
@@ -399,7 +465,7 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
-          version: "1.9.5",
+          version: "2.0.0",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           onlineUsers: online,
@@ -601,26 +667,64 @@ export class KickoffHubDO extends DurableObject {
   }
 
   upsertLeaderboard(profile, stats = {}) {
+    if (!stats.isBot && isSmokeTestUserId(profile.userId)) {
+      return;
+    }
     const existing = this.ctx.storage.sql
       .exec("SELECT * FROM leaderboard WHERE user_id = ?", profile.userId)
       .toArray()[0];
-    const mmr1v1 = Math.max(100, Math.min(2500, Math.round(Number(stats.mmr1v1 ?? existing?.mmr_1v1 ?? 600))));
-    const mmr2v2 = Math.max(100, Math.min(2500, Math.round(Number(stats.mmr2v2 ?? existing?.mmr_2v2 ?? 600))));
-    const mmr3v3 = Math.max(100, Math.min(2500, Math.round(Number(stats.mmr3v3 ?? existing?.mmr_3v3 ?? 600))));
+    const isBot = stats.isBot || String(profile.userId || "").startsWith("bot:") ? 1 : Number(existing?.is_bot ?? 0);
+
+    // Server-side anti-cheat sanity cap: prevent forged single-request MMR leaps (> 115 MMR) on humans
+    const clampMmrWithGuard = (incoming, prev) => {
+      const target = Math.max(100, Math.min(2500, Math.round(Number(incoming ?? prev ?? 600))));
+      if (!isBot && existing && Number.isFinite(prev) && incoming !== undefined) {
+        const diff = target - prev;
+        if (Math.abs(diff) > 115) {
+          return Math.max(100, Math.min(2500, prev + Math.sign(diff) * 115));
+        }
+      }
+      return target;
+    };
+
+    const mmr1v1 = clampMmrWithGuard(stats.mmr1v1, Number(existing?.mmr_1v1 ?? 600));
+    const mmr2v2 = clampMmrWithGuard(stats.mmr2v2, Number(existing?.mmr_2v2 ?? 600));
+    const mmr3v3 = clampMmrWithGuard(stats.mmr3v3, Number(existing?.mmr_3v3 ?? 600));
     const peakMmr = Math.max(mmr1v1, mmr2v2, mmr3v3, Number(existing?.peak_mmr ?? 600));
     const wins = Math.max(0, Math.round(Number(stats.wins ?? existing?.wins ?? 0)));
     const losses = Math.max(0, Math.round(Number(stats.losses ?? existing?.losses ?? 0)));
+    const matches1v1 = Math.max(0, Math.round(Number(stats.matches1v1 ?? existing?.matches_1v1 ?? 0)));
+    const matches2v2 = Math.max(0, Math.round(Number(stats.matches2v2 ?? existing?.matches_2v2 ?? 0)));
+    const matches3v3 = Math.max(0, Math.round(Number(stats.matches3v3 ?? existing?.matches_3v3 ?? 0)));
     const tournamentWins = Math.max(
       Number(existing?.tournament_wins ?? 0),
       Math.round(Number(stats.tournamentWins ?? existing?.tournament_wins ?? 0))
     );
-    const isBot = stats.isBot ? 1 : Number(existing?.is_bot ?? 0);
     const botEngine = String(stats.botEngine ?? existing?.bot_engine ?? "");
     const role = String(stats.role ?? existing?.role ?? (isBot ? "All-Rounder" : "Competitor")).slice(0, 32);
-    const consistency = Math.max(
-      35,
-      Math.min(99, Math.round(Number(stats.consistency ?? existing?.consistency ?? 75)))
-    );
+
+    // 100% REAL consistency for human players (0 -> null when 0 matches played; NEVER fake 75%!)
+    let consistency;
+    if (isBot) {
+      consistency = Math.max(35, Math.min(99, Math.round(Number(stats.consistency ?? existing?.consistency ?? 75))));
+    } else if (wins + losses === 0) {
+      consistency = 0;
+    } else if (stats.consistency !== undefined && stats.consistency !== null && Number(stats.consistency) > 0) {
+      consistency = Math.max(15, Math.min(99, Math.round(Number(stats.consistency))));
+    } else if (existing && Number(existing.consistency) > 0 && Number(existing.consistency) !== 75) {
+      consistency = Number(existing.consistency);
+    } else {
+      // Compute genuine consistency from real recentMatches ratings when available
+      const rmList = Array.isArray(stats.recentMatches) ? stats.recentMatches : [];
+      if (rmList.length > 0) {
+        const ratings = rmList.map((m) => Number(m?.rating || 1.0));
+        const avgR = ratings.reduce((a, b) => a + b, 0) / ratings.length;
+        const winRatio = wins / Math.max(1, wins + losses);
+        consistency = Math.max(20, Math.min(98, Math.round(35 + winRatio * 30 + Math.min(33, (avgR - 0.6) * 28))));
+      } else {
+        consistency = 0;
+      }
+    }
     const goals = Math.max(0, Math.round(Number(stats.goals ?? existing?.goals ?? 0)));
     const assists = Math.max(0, Math.round(Number(stats.assists ?? existing?.assists ?? 0)));
     const saves = Math.max(0, Math.round(Number(stats.saves ?? existing?.saves ?? 0)));
@@ -674,8 +778,8 @@ export class KickoffHubDO extends DurableObject {
 
     this.ctx.storage.sql.exec(
       `INSERT OR REPLACE INTO leaderboard
-       (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, role, consistency, goals, assists, saves, shots, recent_matches_json, mmr_history_json, platform, platform_id, platform_handle, verified, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, role, consistency, goals, assists, saves, shots, recent_matches_json, mmr_history_json, platform, platform_id, platform_handle, verified, matches_1v1, matches_2v2, matches_3v3, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       profile.userId,
       profile.displayName,
       profile.friendCode,
@@ -701,6 +805,9 @@ export class KickoffHubDO extends DurableObject {
       platformId,
       platformHandle,
       verified,
+      matches1v1,
+      matches2v2,
+      matches3v3,
       Date.now()
     );
   }
@@ -715,7 +822,7 @@ export class KickoffHubDO extends DurableObject {
       const botEngine = String(raw?.botEngine || "AI Bot").slice(0, 40);
       const playlist = String(raw?.playlist || "ranked_2v2");
       const won = Boolean(raw?.won);
-      const clampedDelta = Math.max(-15, Math.min(15, Math.round(Number(raw?.mmrDelta || 0))));
+      const clampedDelta = Math.max(-45, Math.min(30, Math.round(Number(raw?.mmrDelta || 0))));
       const baseFallback = Math.max(100, Math.min(2400, Math.round(Number(raw?.mmrBefore || 600))));
 
       const existing = this.ctx.storage.sql
@@ -836,7 +943,9 @@ export class KickoffHubDO extends DurableObject {
     const seenHumanKeys = new Set();
     const deduped = [];
     for (const r of rows) {
-      if (!r.is_bot) {
+      const rowIsBot = Boolean(r.is_bot) || String(r.user_id || "").startsWith("bot:");
+      if (!rowIsBot && isSmokeTestUserId(r.user_id)) continue;
+      if (!rowIsBot) {
         const key =
           r.platform && r.platform_id
             ? `acct:${String(r.platform).toLowerCase()}:${String(r.platform_id).toLowerCase()}`
@@ -855,6 +964,24 @@ export class KickoffHubDO extends DurableObject {
       try {
         mmrHistory = JSON.parse(r.mmr_history_json || "[]");
       } catch {}
+      const isBot = Boolean(r.is_bot) || String(r.user_id || "").startsWith("bot:");
+      const totalGames = Number(r.wins || 0) + Number(r.losses || 0);
+      let realConsistency = null;
+      if (isBot) {
+        realConsistency = Number(r.consistency ?? 75);
+      } else if (totalGames > 0) {
+        const storedCons = Number(r.consistency ?? 0);
+        if (storedCons > 0 && storedCons !== 75) {
+          realConsistency = storedCons;
+        } else if (Array.isArray(recentMatches) && recentMatches.length > 0) {
+          const ratings = recentMatches.map((m) => Number(m?.rating || 1.0));
+          const avgR = ratings.reduce((a, b) => a + b, 0) / ratings.length;
+          const wr = Number(r.wins || 0) / totalGames;
+          realConsistency = Math.max(20, Math.min(98, Math.round(35 + wr * 30 + Math.min(33, (avgR - 0.6) * 28))));
+        } else {
+          realConsistency = Math.max(20, Math.min(95, Math.round(40 + (Number(r.wins || 0) / totalGames) * 45)));
+        }
+      }
       return {
         rank: idx + 1,
         userId: r.user_id,
@@ -867,12 +994,16 @@ export class KickoffHubDO extends DurableObject {
         peakMmr: r.peak_mmr,
         wins: r.wins,
         losses: r.losses,
+        matches1v1: Number(r.matches_1v1 ?? 0),
+        matches2v2: Number(r.matches_2v2 ?? 0),
+        matches3v3: Number(r.matches_3v3 ?? 0),
         tournamentWins: r.tournament_wins,
-        online: Boolean(r.is_bot) ? true : onlineMap.has(r.user_id),
-        isBot: Boolean(r.is_bot),
+        online: isBot ? true : onlineMap.has(r.user_id),
+        isBot,
         botEngine: r.bot_engine || undefined,
+        supportedModes: isBot ? getWorkerBotSupportedModes(r.user_id, r.bot_engine) : undefined,
         role: r.role || undefined,
-        consistency: Number(r.consistency ?? 75),
+        consistency: realConsistency,
         goals: Number(r.goals ?? 0),
         assists: Number(r.assists ?? 0),
         saves: Number(r.saves ?? 0),
@@ -1078,6 +1209,23 @@ export class KickoffHubDO extends DurableObject {
     };
   }
 
+  areSpectatePeers(userA, userB) {
+    return (
+      this.activeSpectators.get(userA) === userB ||
+      this.activeSpectators.get(userB) === userA
+    );
+  }
+
+  getFreshLiveMatch(userId) {
+    const lm = this.liveMatchPresence.get(userId);
+    if (!lm) return null;
+    if (Date.now() - Number(lm.updatedAt || 0) > 25_000) {
+      this.liveMatchPresence.delete(userId);
+      return null;
+    }
+    return lm;
+  }
+
   getFriendViews(userId) {
     const onlineMap = this.getOnlineSocketMap();
     const allSquads = this.loadAllSquads();
@@ -1089,15 +1237,18 @@ export class KickoffHubDO extends DurableObject {
       if (!f) continue;
       const isOnline = onlineMap.has(fid);
       const sq = isOnline ? allSquads.find((s) => s.members.some((m) => m.userId === fid)) : null;
+      const lm = isOnline ? this.getFreshLiveMatch(fid) : null;
       const status = !isOnline
         ? "offline"
-        : sq
-          ? sq.status === "in_match"
-            ? "in_match"
-            : sq.status === "voting"
-              ? "voting"
-              : "in_lobby"
-          : "online_hub";
+        : lm
+          ? "in_match"
+          : sq
+            ? sq.status === "in_match"
+              ? "in_match"
+              : sq.status === "voting"
+                ? "voting"
+                : "in_lobby"
+            : "online_hub";
 
       const canSeeJoinCode =
         sq &&
@@ -1105,6 +1256,22 @@ export class KickoffHubDO extends DurableObject {
           sq.privacy === "friends_only" ||
           (Array.isArray(sq.invitedUserIds) && sq.invitedUserIds.includes(userId)) ||
           sq.members.some((m) => m.userId === userId));
+
+      const formatPlaylistLabel = (pl, mode) => {
+        const clean = String(pl || "").replace("_", " ").toUpperCase();
+        if (clean) return clean;
+        return `MATCH ${String(mode || "2v2").toUpperCase()}`;
+      };
+
+      const activitySummary = !isOnline
+        ? "Offline"
+        : lm
+          ? `${formatPlaylistLabel(lm.playlist, lm.mode)} · ${lm.blueScore}–${lm.orangeScore} · ${formatLiveMatchClock(lm.gameTimeRemaining, lm.isOvertime)}`
+          : sq
+            ? sq.status === "in_match" && sq.activeMatch
+              ? `In Match · ${String(sq.activeMatch.mode).toUpperCase()}`
+              : `In Private Squad (${sq.members.length}/6)`
+            : "Online — In Hub";
 
       out.push({
         userId: f.userId,
@@ -1116,13 +1283,8 @@ export class KickoffHubDO extends DurableObject {
         squadId: sq?.squadId ?? null,
         inviteCode: canSeeJoinCode ? sq?.inviteCode ?? null : null,
         squadSize: sq ? sq.members.length : 0,
-        activitySummary: !isOnline
-          ? "Offline"
-          : sq
-            ? sq.status === "in_match" && sq.activeMatch
-              ? `Private ${String(sq.activeMatch.mode).toUpperCase()} vs ${String(sq.activeMatch.difficulty).toUpperCase()} Bots`
-              : `In Private Squad (${sq.members.length}/6)`
-            : "Online — In Hub",
+        activitySummary,
+        liveMatch: lm,
       });
     }
     return out;
@@ -2863,13 +3025,94 @@ export class KickoffHubDO extends DurableObject {
         break;
       }
 
+      case "LIVE_MATCH_PRESENCE": {
+        if (!msg.active) {
+          this.liveMatchPresence.delete(me.userId);
+          this.notifyFriendsOf(me.userId);
+          break;
+        }
+        const mySq = this.findSquadByUser(me.userId);
+        const hostId = String(msg.hostUserId || mySq?.hostUserId || me.userId);
+        this.liveMatchPresence.set(me.userId, {
+          playlist: String(msg.playlist || "ranked_2v2").slice(0, 32),
+          mode: normalizeMode(msg.mode || "2v2", "2v2"),
+          matchFormat: msg.matchFormat === "short" ? "short" : "long",
+          arena: String(msg.arena || "Stadium_P").slice(0, 48),
+          blueScore: Math.max(0, Math.min(99, Math.round(Number(msg.blueScore) || 0))),
+          orangeScore: Math.max(0, Math.min(99, Math.round(Number(msg.orangeScore) || 0))),
+          gameTimeRemaining: Math.max(0, Math.min(1200, Math.round(Number(msg.gameTimeRemaining) || 0))),
+          isOvertime: Boolean(msg.isOvertime),
+          spectatable: Boolean(msg.spectatable),
+          hostUserId: hostId,
+          updatedAt: Date.now(),
+        });
+        this.notifyFriendsOf(me.userId);
+        break;
+      }
+
+      case "REQUEST_SPECTATE_FRIEND": {
+        const targetId = String(msg.targetUserId || "").trim();
+        if (!targetId || targetId === me.userId) break;
+        const myFriendIds = new Set(this.getFriendIds(me.userId));
+        const mySq = this.findSquadByUser(me.userId);
+        const isFriendOrSquad =
+          myFriendIds.has(targetId) || Boolean(mySq && mySq.members.some((m) => m.userId === targetId));
+        if (!isFriendOrSquad) {
+          this.sendJson(ws, { type: "SPECTATE_DENIED", reason: "You can only spectate your friends." });
+          break;
+        }
+        const lm = this.getFreshLiveMatch(targetId);
+        const hostId = lm?.hostUserId || targetId;
+        const hostWs = this.getOnlineSocketMap().get(hostId);
+        if (!hostWs) {
+          this.sendJson(ws, { type: "SPECTATE_DENIED", reason: "Friend's match host is offline." });
+          break;
+        }
+        this.activeSpectators.set(me.userId, hostId);
+        this.sendJson(hostWs, {
+          type: "SPECTATOR_JOIN_REQUEST",
+          spectatorUserId: me.userId,
+          spectatorName: me.displayName,
+          targetFriendId: targetId,
+        });
+        break;
+      }
+
+      case "SPECTATE_HOST_READY": {
+        const spectatorId = String(msg.spectatorUserId || "").trim();
+        const specWs = this.getOnlineSocketMap().get(spectatorId);
+        if (!specWs) break;
+        if (msg.denied) {
+          this.activeSpectators.delete(spectatorId);
+          this.sendJson(specWs, {
+            type: "SPECTATE_DENIED",
+            reason: String(msg.reason || "Friend's match cannot be spectated right now."),
+          });
+          break;
+        }
+        this.activeSpectators.set(spectatorId, me.userId);
+        this.sendJson(specWs, {
+          type: "SPECTATE_GRANTED",
+          hostUserId: me.userId,
+          hostDisplayName: me.displayName,
+          match: msg.match || {},
+        });
+        break;
+      }
+
+      case "SPECTATE_END": {
+        this.activeSpectators.delete(me.userId);
+        break;
+      }
+
       case "P2P_SIGNAL": {
         const targetId = String(msg.targetUserId || "");
         const mySquad = this.findSquadByUser(me.userId);
         const allowed =
           (mySquad && mySquad.members.some((m) => m.userId === targetId)) ||
           this.areTournamentOpponents(me.userId, targetId) ||
-          this.areQuickMatchPeers(me.userId, targetId);
+          this.areQuickMatchPeers(me.userId, targetId) ||
+          this.areSpectatePeers(me.userId, targetId);
         if (!allowed) return;
         const targetWs = this.getOnlineSocketMap().get(targetId);
         if (targetWs) {
@@ -2888,7 +3131,8 @@ export class KickoffHubDO extends DurableObject {
         const allowed =
           (mySquad && mySquad.members.some((m) => m.userId === targetId)) ||
           this.areTournamentOpponents(me.userId, targetId) ||
-          this.areQuickMatchPeers(me.userId, targetId);
+          this.areQuickMatchPeers(me.userId, targetId) ||
+          this.areSpectatePeers(me.userId, targetId);
         if (!allowed) return;
         const targetWs = this.getOnlineSocketMap().get(targetId);
         if (targetWs) {
@@ -2910,6 +3154,11 @@ export class KickoffHubDO extends DurableObject {
     try {
       const att = ws.deserializeAttachment();
       if (att?.userId) {
+        this.liveMatchPresence.delete(att.userId);
+        this.activeSpectators.delete(att.userId);
+        for (const [specId, hostId] of this.activeSpectators.entries()) {
+          if (hostId === att.userId) this.activeSpectators.delete(specId);
+        }
         this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ?", att.userId);
         // Abort any unreleased Quick Match if a player disconnects before everyone finishes joining
         try {
