@@ -378,6 +378,14 @@ export class HostUdpTunnel {
     }
   }
 
+  getConnectedPeerIds(): string[] {
+    const out: string[] = [];
+    for (const [peerId, p] of this.peers.entries()) {
+      if (p.packetsForwarded >= 2) out.push(peerId);
+    }
+    return out;
+  }
+
   getMetrics(): { externalPort: number; publicEndpoint: string | null; peers: TunnelPeerMetrics[] } {
     return {
       externalPort: this.externalPort,
@@ -433,6 +441,8 @@ export class ClientUdpTunnel {
   private rttMs: number | null = null;
   private localPort = 0;
   private lastDirectRxMs = 0;
+  private packetsFromHost = 0;
+  private packetsToHost = 0;
   private keepaliveTimer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
 
@@ -499,6 +509,7 @@ export class ClientUdpTunnel {
     this.localProxySock.on("message", (rlPayload, rinfo) => {
       if (this.closed) return;
       this.rlClientPort = rinfo.port;
+      this.packetsToHost += 1;
       // Direct-P2P stall watchdog: if direct UDP hasn't delivered any reply for >6s, fall back to relay automatically!
       if (this.mode === "direct_p2p" && this.lastDirectRxMs > 0 && Date.now() - this.lastDirectRxMs > 6000) {
         this.mode = "relayed";
@@ -551,6 +562,7 @@ export class ClientUdpTunnel {
         this.mode = "direct_p2p";
         this.activeHostIp = rinfo.address;
         this.activeHostPort = rinfo.port;
+        this.packetsFromHost += 1;
         try {
           this.localProxySock.send(decoded.payload, this.rlClientPort, "127.0.0.1");
         } catch {
@@ -631,6 +643,7 @@ export class ClientUdpTunnel {
     const decoded = decryptTunnelFrame(this.sessionKey, raw);
     if (!decoded || decoded.magic !== PACKET_MAGIC_DATA) return;
     if (this.rlClientPort !== null) {
+      this.packetsFromHost += 1;
       try {
         this.localProxySock.send(decoded.payload, this.rlClientPort, "127.0.0.1");
       } catch {
@@ -644,6 +657,8 @@ export class ClientUdpTunnel {
       localPort: this.localPort,
       mode: this.mode,
       rttMs: this.rttMs,
+      packetsFromHost: this.packetsFromHost,
+      packetsToHost: this.packetsToHost,
       hostEndpoint: this.hostIp && this.hostPort ? `${this.hostIp}:${this.hostPort}` : null,
     };
   }

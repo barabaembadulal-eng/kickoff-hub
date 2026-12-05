@@ -82,6 +82,7 @@ let pendingSignalingQueue: Array<Record<string, unknown>> = [];
 const autoJoinedMatchKeys = new Set<string>();
 const failedAutoJoinMatchKeys = new Set<string>();
 let joinInFlightKey: string | null = null;
+let activeLiveMatchId: string | null = null;
 let sseSource: EventSource | null = null;
 let queueInterval: ReturnType<typeof setInterval> | null = null;
 
@@ -1019,6 +1020,12 @@ export const useHubStore = create<HubStore>((set, get) => ({
       }
 
       if (cur.phase === "found") {
+        // Strict race guard: if a live human match popped right around bot fallback, NEVER launch a competing solo bot match!
+        if (get().queueState.matchedHumanOpponent || get().launching || activeLiveMatchId) {
+          if (queueInterval) clearInterval(queueInterval);
+          queueInterval = null;
+          return;
+        }
         countdown -= 1;
         if (countdown > 0) {
           set({ queueState: { ...cur, countdownSec: countdown } });
@@ -1026,6 +1033,9 @@ export const useHubStore = create<HubStore>((set, get) => ({
         }
         if (queueInterval) clearInterval(queueInterval);
         queueInterval = null;
+        if (get().queueState.matchedHumanOpponent || get().launching || activeLiveMatchId) {
+          return;
+        }
         set({
           queueState: { ...cur, phase: "launching", countdownSec: 0 },
           launching: true,
@@ -1355,7 +1365,30 @@ export const useHubStore = create<HubStore>((set, get) => ({
           };
           toast.warning(ev.message, { duration: 8000 });
         });
+        sseSource.addEventListener("match-aborted", (e) => {
+          const ev = JSON.parse((e as MessageEvent).data) as { reason?: string };
+          const abortedId = activeLiveMatchId;
+          activeLiveMatchId = null;
+          set({
+            inOfflineMatch: false,
+            launching: false,
+            launchStage: "idle",
+            launchPercent: 0,
+            launchMessage: "",
+            activeMatchInfo: null,
+            queueState: { ...get().queueState, active: false, phase: "idle", matchedHumanOpponent: null },
+          });
+          if (abortedId || get().squad) {
+            sendSignalingReliable({
+              type: "MATCH_ABORT",
+              matchId: abortedId || undefined,
+              reason: ev.reason || "Match cancelled before all players joined (0 MMR lost).",
+            });
+          }
+          toast.error(ev.reason || "Match cancelled before all players joined (0 MMR lost).", { duration: 7000 });
+        });
         sseSource.addEventListener("match-voided", (e) => {
+          activeLiveMatchId = null;
           const ev = JSON.parse((e as MessageEvent).data) as {
             reason: string;
             blueScore: number;
@@ -1372,6 +1405,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
           toast.info(ev.reason || "Match voided (0–0 / no opponent spawned) — 0 MMR lost.", { duration: 6000 });
         });
         sseSource.addEventListener("match-completed", (e) => {
+          activeLiveMatchId = null;
           const data = JSON.parse((e as MessageEvent).data) as {
             summary: MatchTelemetrySummary;
             career: CareerProfile;
@@ -1705,6 +1739,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             }
             const opp = msg.opponent || {};
             const matchId = String(msg.matchId || "");
+            activeLiveMatchId = matchId || null;
             const role = msg.role === "host" ? "host" : "client";
             const qMode = (msg.mode || "2v2") as "1v1" | "2v2" | "3v3";
             const rawPlaylist = String(msg.playlist || `ranked_${qMode}`);
@@ -1766,11 +1801,14 @@ export const useHubStore = create<HubStore>((set, get) => ({
                   launchBakkesMod: st.useBakkesModOffline,
                 });
                 set({
-                  inOfflineMatch: true,
-                  launching: false,
-                  launchPercent: 100,
-                  launchStage: "in_match",
-                  activeMatchInfo: result,
+                  inOfflineMatch: !result.waitingForPlayers,
+                  launching: Boolean(result.waitingForPlayers),
+                  launchPercent: result.waitingForPlayers ? 88 : 100,
+                  launchStage: result.waitingForPlayers ? "waiting_players" : "in_match",
+                  launchMessage: result.waitingForPlayers
+                    ? "Private Server live — waiting for all players to connect before starting..."
+                    : "Match LIVE!",
+                  activeMatchInfo: { ...result, quickMatchId: matchId },
                   queueState: { ...get().queueState, active: false, phase: "idle", matchedHumanOpponent: null },
                 });
                 const teamAssignments: Record<string, TeamSlot> = {};
@@ -1788,6 +1826,12 @@ export const useHubStore = create<HubStore>((set, get) => ({
                 });
               } catch (err) {
                 const em = err instanceof Error ? err.message : "Failed to host live player match";
+                activeLiveMatchId = null;
+                sendSignalingReliable({
+                  type: "MATCH_ABORT",
+                  matchId,
+                  reason: `Host could not open server (${em}) — match cancelled (0 MMR lost).`,
+                });
                 set({
                   launching: false,
                   launchStage: "idle",
@@ -1801,12 +1845,53 @@ export const useHubStore = create<HubStore>((set, get) => ({
             break;
           }
           case "QUICK_MATCH_READY": {
+            if (msg.matchId) activeLiveMatchId = String(msg.matchId);
             set((s) => ({
               queueState: { ...s.queueState, active: false, phase: "idle", matchedHumanOpponent: null },
             }));
             if (msg.match) {
               get().joinLeaderActiveMatch(msg.match).catch(() => {});
             }
+            break;
+          }
+          case "MATCH_JOIN_PROGRESS": {
+            const joined = Number(msg.joinedCount || 1);
+            const expected = Number(msg.expectedCount || 2);
+            set({
+              launchMessage: msg.allJoined
+                ? `All ${expected}/${expected} players connected — starting match!`
+                : `Waiting for all players to join (${joined}/${expected} connected)...`,
+            });
+            break;
+          }
+          case "MATCH_ALL_PLAYERS_READY": {
+            // Every human player is physically connected to Host's server — release barrier & teams together!
+            desktopApi.releaseMatchBarrier().catch(() => {});
+            desktopApi.applyClientReadyTeam().catch(() => {});
+            set({
+              inOfflineMatch: true,
+              launching: false,
+              launchPercent: 100,
+              launchStage: "in_match",
+              launchMessage: "All players joined — Match LIVE!",
+            });
+            toast.success("All players connected — Match LIVE!");
+            break;
+          }
+          case "MATCH_ABORTED": {
+            const reason = String(msg.reason || "A player failed to connect — match cancelled (0 MMR lost).");
+            activeLiveMatchId = null;
+            desktopApi.abortIncompleteMatch(reason).catch(() => {});
+            set({
+              inOfflineMatch: false,
+              launching: false,
+              launchStage: "idle",
+              launchPercent: 0,
+              launchMessage: "",
+              activeMatchInfo: null,
+              queueState: { ...get().queueState, active: false, phase: "idle", matchedHumanOpponent: null },
+            });
+            toast.error(reason, { duration: 7000 });
             break;
           }
           case "LEADERBOARD_UPDATE":
@@ -1932,6 +2017,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             break;
           }
           case "SQUAD_MATCH_COMPLETED": {
+            activeLiveMatchId = null;
             const res = msg.result || {};
             const meId = get().profile?.userId || "";
             const myTeam =
@@ -2485,6 +2571,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         playlist: normalizedMatchPlaylist,
         mode: match.mode || "2v2",
         matchFormat: match.matchFormat || st.matchFormat,
+        waitForAllPlayers: Boolean(match.waitForAllPlayers),
         opponentAvgMmr: match.opponentAvgMmr || 600,
         opponents: myOpponents,
         teammates: myTeammates,
@@ -2502,12 +2589,21 @@ export const useHubStore = create<HubStore>((set, get) => ({
         });
       }
 
+      const stillWaiting = Boolean(joinRes?.waitingForPlayers);
       set({
-        inOfflineMatch: true,
-        launching: false,
-        launchPercent: 100,
-        launchStage: "in_match",
+        inOfflineMatch: !stillWaiting,
+        launching: stillWaiting,
+        launchPercent: stillWaiting ? 94 : 100,
+        launchStage: stillWaiting ? "waiting_players" : "in_match",
+        launchMessage: stillWaiting
+          ? "Connected to Host's Server — waiting for all players to ready up..."
+          : "Connected to Private Match",
         activeMatchInfo: match,
+      });
+      // Notify Cloudflare + Host that THIS PC is physically verified inside Host's server!
+      sendSignalingReliable({
+        type: "MATCH_PLAYER_JOINED",
+        matchId: match.quickMatchId || activeLiveMatchId || undefined,
       });
       sendSignalingReliable({
         type: "PLAYER_LOAD_STATUS",
@@ -2518,8 +2614,16 @@ export const useHubStore = create<HubStore>((set, get) => ({
     } catch (err) {
       autoJoinedMatchKeys.delete(matchKey);
       failedAutoJoinMatchKeys.add(matchKey); // Stop auto-retry spam; user can click JOIN PARTY MATCH manually!
+      const failedMatchId = match.quickMatchId || activeLiveMatchId || undefined;
+      activeLiveMatchId = null;
       set({ launching: false, launchPercent: 0, launchStage: "idle", launchMessage: "" });
       const msg = err instanceof Error ? err.message : "Auto-join failed";
+      // Notify Host + Cloudflare immediately so nobody is left playing 2v1 with bots!
+      sendSignalingReliable({
+        type: "MATCH_ABORT",
+        matchId: failedMatchId,
+        reason: `${st.profile?.displayName || st.displayName || "A player"} could not connect to the server — match cancelled (0 MMR lost).`,
+      });
       if (msg.includes("EAC_BLOCKED")) set({ eacModalOpen: true });
       else toast.error(msg);
     } finally {
@@ -2529,7 +2633,17 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
   stopOfflineMatch: async () => {
     try {
+      const prevMatchId = activeLiveMatchId;
+      activeLiveMatchId = null;
+      const wasWaiting = get().launchStage === "waiting_players";
       const stopRes = await desktopApi.stopMatch();
+      if (wasWaiting && (prevMatchId || get().squad)) {
+        sendSignalingReliable({
+          type: "MATCH_ABORT",
+          matchId: prevMatchId || undefined,
+          reason: "Host cancelled match while waiting for players (0 MMR lost).",
+        });
+      }
       const curSq = get().squad;
       if (curSq && curSq.hostUserId === get().profile?.userId) {
         if (stopRes?.summary && curSq.members.length > 1) {

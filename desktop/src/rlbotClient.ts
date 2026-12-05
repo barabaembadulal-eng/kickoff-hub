@@ -1269,6 +1269,31 @@ export class RLBotServerController {
     await this.sendPackets(packets, undefined, 4000);
   }
 
+  /**
+   * Sends console command(s) (e.g. a retry of `open 127.0.0.1:<port>?Lan...`) and waits for
+   * Rocket League to emit a fresh `FieldInfo` packet proving a real server/arena transition occurred!
+   */
+  async sendConsoleCommandsAndWaitForFieldInfo(
+    commands: string[],
+    timeoutMs = 14_000
+  ): Promise<boolean> {
+    const clean = commands.map((c) => c.trim()).filter(Boolean);
+    if (clean.length === 0) return false;
+    try {
+      await this.sendPackets(
+        [
+          encodeConnectionSettings("", false, false, false),
+          encodeDesiredGameStateConsoleCommands(clean),
+        ],
+        CoreMessageTag.FieldInfo,
+        timeoutMs
+      );
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   async startMatchFromToml(tomlContent: string, waitForFieldInfo = false): Promise<string> {
     const { rlbotRoot } = getRlbotPaths();
     const matchTomlPath = path.join(rlbotRoot, "kickoffhub_active_match.toml");

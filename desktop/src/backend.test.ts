@@ -1594,3 +1594,70 @@ test("v1.9.4 Cloudflare Worker strictly separates Casual vs Ranked and Long vs S
     "Legacy quick wildcard that mixed Casual and Ranked MUST be removed"
   );
 });
+
+test("v1.9.5 tunnel tracks packetsFromHost & getConnectedPeerIds() for verified pre-match join proof", async () => {
+  const mockRlServer = dgram.createSocket("udp4");
+  await new Promise<void>((r) => mockRlServer.bind(0, "127.0.0.1", r));
+  const mockRlPort = mockRlServer.address().port;
+  mockRlServer.on("message", (msg, rinfo) => {
+    mockRlServer.send(Buffer.from(`ECHO:${msg.toString("utf8")}`), rinfo.port, rinfo.address);
+  });
+
+  const sessionKey = generateSessionKey();
+  let clientTunnel!: ClientUdpTunnel;
+  const hostTunnel = new HostUdpTunnel({
+    sessionKey,
+    rlTargetPort: mockRlPort,
+    allowedPeerIds: ["peer-verified-1"],
+    onRelayOut: (_peerId, frameB64) => clientTunnel.ingestRelayFrame(frameB64),
+  });
+  await hostTunnel.start(0);
+
+  clientTunnel = new ClientUdpTunnel({
+    peerId: "peer-verified-1",
+    sessionKey,
+    hostIp: null,
+    hostPort: null,
+    onRelayOut: (frameB64) => hostTunnel.ingestRelayFrame(frameB64),
+  });
+  const info = await clientTunnel.start(0);
+
+  // Before any game packet, proof MUST be 0 / empty!
+  assert.equal(clientTunnel.getStatus().packetsFromHost, 0);
+  assert.deepEqual(hostTunnel.getConnectedPeerIds(), []);
+
+  // Simulate UE3 handshake packet -> round-trip proves BOTH Client packetsFromHost > 0 AND Host getConnectedPeerIds()!
+  const simGame = dgram.createSocket("udp4");
+  const ack = new Promise<string>((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error("timeout")), 3000);
+    simGame.once("message", (m) => {
+      clearTimeout(t);
+      resolve(m.toString("utf8"));
+    });
+  });
+  simGame.send(Buffer.from("JOIN-PING"), info.localPort, "127.0.0.1");
+  assert.equal(await ack, "ECHO:JOIN-PING");
+
+  assert.ok(clientTunnel.getStatus().packetsFromHost >= 1, "Client must prove packets received from Host");
+  assert.deepEqual(hostTunnel.getConnectedPeerIds(), ["peer-verified-1"], "Host must detect bidirectional peer");
+
+  simGame.close();
+  clientTunnel.close();
+  hostTunnel.close();
+  mockRlServer.close();
+});
+
+test("v1.9.5 Host Pre-Match Barrier & Client Verified Join Rollback are wired end-to-end", () => {
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  assert.ok(workerSrc.includes('case "MATCH_PLAYER_JOINED":'));
+  assert.ok(workerSrc.includes('type: "MATCH_ALL_PLAYERS_READY"'));
+  assert.ok(workerSrc.includes('case "MATCH_ABORT":'));
+  assert.ok(workerSrc.includes('type: "MATCH_ABORTED"'));
+  assert.ok(daemonSrc.includes("armHostJoinBarrier("));
+  assert.ok(daemonSrc.includes("tStatus.packetsFromHost > 0"));
+  assert.ok(daemonSrc.includes("JOIN_FAILED:"));
+  assert.ok(daemonSrc.includes('pathname === "/api/match/barrier-release"'));
+  assert.ok(daemonSrc.includes('pathname === "/api/match/client-ready-team"'));
+  assert.ok(daemonSrc.includes('pathname === "/api/match/abort"'));
+});

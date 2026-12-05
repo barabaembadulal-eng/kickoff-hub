@@ -399,6 +399,7 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
+          version: "1.9.5",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           onlineUsers: online,
@@ -1674,11 +1675,20 @@ export class KickoffHubDO extends DurableObject {
         const teamAssignments = {};
         for (const uid of qm.blueUserIds || []) teamAssignments[uid] = "blue";
         for (const uid of qm.orangeUserIds || []) teamAssignments[uid] = "orange";
+        qm.teamAssignments = teamAssignments;
+        qm.joinedUserIds = Array.from(new Set([...(qm.joinedUserIds || []), me.userId]));
+        qm.released = false;
+        this.ctx.storage.sql.exec(
+          "UPDATE quick_matches SET data_json = ? WHERE match_id = ?",
+          JSON.stringify(qm),
+          matchId
+        );
         const enrichedMatch = {
           ...(msg.match || {}),
           hostUserId: me.userId,
           teamAssignments,
           quickMatchId: matchId,
+          waitForAllPlayers: true,
         };
         const targets = [...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])].filter((id) => id !== me.userId);
         for (const tid of targets) {
@@ -1690,6 +1700,136 @@ export class KickoffHubDO extends DurableObject {
               match: enrichedMatch,
             });
           }
+        }
+        break;
+      }
+
+      case "MATCH_PLAYER_JOINED": {
+        const matchId = String(msg.matchId || "").trim();
+        const onlineMap = this.getOnlineSocketMap();
+        if (matchId) {
+          const row = this.ctx.storage.sql
+            .exec("SELECT data_json FROM quick_matches WHERE match_id = ?", matchId)
+            .toArray()[0];
+          if (row) {
+            const qm = JSON.parse(row.data_json);
+            const expectedUserIds = Array.from(
+              new Set([...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])])
+            );
+            if (!expectedUserIds.includes(me.userId)) break;
+            const joinedSet = new Set([...(qm.joinedUserIds || []), qm.hostUserId, me.userId].filter(Boolean));
+            qm.joinedUserIds = Array.from(joinedSet);
+            const allJoined = expectedUserIds.every((id) => joinedSet.has(id));
+            const shouldRelease = allJoined && !qm.released;
+            if (shouldRelease) qm.released = true;
+            this.ctx.storage.sql.exec(
+              "UPDATE quick_matches SET data_json = ? WHERE match_id = ?",
+              JSON.stringify(qm),
+              matchId
+            );
+            for (const uid of expectedUserIds) {
+              const tws = onlineMap.get(uid);
+              if (!tws) continue;
+              this.sendJson(tws, {
+                type: "MATCH_JOIN_PROGRESS",
+                matchId,
+                joinedCount: qm.joinedUserIds.length,
+                expectedCount: expectedUserIds.length,
+                allJoined,
+              });
+              if (shouldRelease) {
+                this.sendJson(tws, {
+                  type: "MATCH_ALL_PLAYERS_READY",
+                  matchId,
+                  teamAssignments: qm.teamAssignments || {},
+                });
+              }
+            }
+            break;
+          }
+        }
+        // Squad match fallback coordination
+        const room = this.findSquadByUser(me.userId);
+        if (room && room.activeMatch) {
+          const joined = new Set([...(room.activeMatch.joinedUserIds || []), room.hostUserId, me.userId].filter(Boolean));
+          room.activeMatch.joinedUserIds = Array.from(joined);
+          const expectedIds = room.members.map((m) => m.userId);
+          const allJoined = expectedIds.every((id) => joined.has(id));
+          const shouldRelease = allJoined && !room.activeMatch.released;
+          if (shouldRelease) room.activeMatch.released = true;
+          this.saveSquad(room);
+          for (const uid of expectedIds) {
+            const tws = onlineMap.get(uid);
+            if (!tws) continue;
+            this.sendJson(tws, {
+              type: "MATCH_JOIN_PROGRESS",
+              squadId: room.squadId,
+              joinedCount: room.activeMatch.joinedUserIds.length,
+              expectedCount: expectedIds.length,
+              allJoined,
+            });
+            if (shouldRelease) {
+              this.sendJson(tws, {
+                type: "MATCH_ALL_PLAYERS_READY",
+                squadId: room.squadId,
+                teamAssignments: room.activeMatch.teamAssignments || {},
+              });
+            }
+          }
+        }
+        break;
+      }
+
+      case "MATCH_ABORT": {
+        const matchId = String(msg.matchId || "").trim();
+        const reason = String(msg.reason || `${me.displayName} could not join the server — match cancelled (0 MMR lost).`).slice(0, 180);
+        const onlineMap = this.getOnlineSocketMap();
+
+        // 1. Check Quick Matches (by matchId or any active quick match containing me.userId)
+        const qRows = matchId
+          ? this.ctx.storage.sql.exec("SELECT match_id, data_json FROM quick_matches WHERE match_id = ?", matchId).toArray()
+          : this.ctx.storage.sql.exec("SELECT match_id, data_json FROM quick_matches").toArray();
+        for (const row of qRows) {
+          try {
+            const qm = JSON.parse(row.data_json);
+            const participants = Array.from(new Set([...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])]));
+            if (!participants.includes(me.userId)) continue;
+            this.ctx.storage.sql.exec("DELETE FROM quick_matches WHERE match_id = ?", row.match_id);
+            for (const uid of participants) {
+              if (uid === me.userId) continue;
+              const tws = onlineMap.get(uid);
+              if (tws) {
+                this.sendJson(tws, {
+                  type: "MATCH_ABORTED",
+                  matchId: row.match_id,
+                  reason,
+                });
+              }
+            }
+          } catch {}
+        }
+
+        // 2. Also abort active Squad match if in launching/in_match state
+        const room = this.findSquadByUser(me.userId);
+        if (room && (room.status === "launching" || room.status === "in_match")) {
+          room.activeMatch = null;
+          room.memberLoadState = null;
+          room.queueState = null;
+          room.status = "lobby";
+          for (const m of room.members) m.ready = false;
+          this.saveSquad(room);
+          for (const m of room.members) {
+            if (m.userId === me.userId) continue;
+            const tws = onlineMap.get(m.userId);
+            if (tws) {
+              this.sendJson(tws, {
+                type: "MATCH_ABORTED",
+                squadId: room.squadId,
+                reason,
+              });
+            }
+          }
+          this.broadcastSquad(room);
         }
         break;
       }
@@ -2329,7 +2469,12 @@ export class KickoffHubDO extends DurableObject {
       case "PUBLISH_HOST_MATCH": {
         const room = this.findSquadByUser(me.userId);
         if (!room || room.hostUserId !== me.userId) return;
-        room.activeMatch = msg.match;
+        room.activeMatch = {
+          ...(msg.match || {}),
+          joinedUserIds: [me.userId],
+          released: false,
+          waitForAllPlayers: room.members.length > 1,
+        };
         room.status = "in_match";
         if (!room.memberLoadState || typeof room.memberLoadState !== "object") {
           room.memberLoadState = {};
@@ -2766,6 +2911,29 @@ export class KickoffHubDO extends DurableObject {
       const att = ws.deserializeAttachment();
       if (att?.userId) {
         this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ?", att.userId);
+        // Abort any unreleased Quick Match if a player disconnects before everyone finishes joining
+        try {
+          const qRows = this.ctx.storage.sql.exec("SELECT match_id, data_json FROM quick_matches").toArray();
+          const onlineMap = this.getOnlineSocketMap();
+          for (const row of qRows) {
+            const qm = JSON.parse(row.data_json);
+            if (qm.released) continue;
+            const participants = Array.from(new Set([...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])]));
+            if (!participants.includes(att.userId)) continue;
+            this.ctx.storage.sql.exec("DELETE FROM quick_matches WHERE match_id = ?", row.match_id);
+            for (const uid of participants) {
+              if (uid === att.userId) continue;
+              const tws = onlineMap.get(uid);
+              if (tws) {
+                this.sendJson(tws, {
+                  type: "MATCH_ABORTED",
+                  matchId: row.match_id,
+                  reason: `${att.displayName || "A player"} disconnected before joining — match cancelled (0 MMR lost).`,
+                });
+              }
+            }
+          }
+        } catch {}
         this.removeUserFromSquad(att.userId);
         this.notifyFriendsOf(att.userId);
         this.broadcastQuickQueueCounts();

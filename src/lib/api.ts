@@ -157,6 +157,21 @@ export const desktopApi = {
       method: "POST",
       body: "{}",
     }),
+  releaseMatchBarrier: () =>
+    apiFetch<{ ok: true; released: boolean }>("/api/match/barrier-release", {
+      method: "POST",
+      body: "{}",
+    }),
+  applyClientReadyTeam: () =>
+    apiFetch<{ ok: true; applied: boolean }>("/api/match/client-ready-team", {
+      method: "POST",
+      body: "{}",
+    }),
+  abortIncompleteMatch: (reason?: string) =>
+    apiFetch<{ ok: true }>("/api/match/abort", {
+      method: "POST",
+      body: JSON.stringify({ reason: reason || "" }),
+    }),
   toggleWindowFullscreen: () =>
     apiFetch<{ ok: true; fullscreen: boolean }>("/api/window/toggle-fullscreen", {
       method: "POST",

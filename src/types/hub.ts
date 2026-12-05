@@ -256,6 +256,8 @@ export interface SquadActiveMatch {
   mapUpk?: string;
   playlist?: string;
   hostUserId?: string;
+  quickMatchId?: string;
+  waitForAllPlayers?: boolean;
   rocketHostAddress?: string;
   matchPassword?: string;
   hostPublicUdp?: string;
