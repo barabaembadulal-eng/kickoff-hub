@@ -280,7 +280,7 @@ function packQuickQueueMatch(entries, teamSize, now) {
 
       const candWait = Math.max(0, now - Number(cand.joinedAt || now));
       const longestWait = Math.max(anchorWait, candWait);
-      const maxDiff = longestWait >= 5000 ? 1200 : longestWait >= 2500 ? 550 : 250;
+      const maxDiff = longestWait >= 7500 ? 2500 : longestWait >= 5000 ? 1200 : longestWait >= 2500 ? 550 : 250;
       if (Math.abs(Number(cand.mmr || 600) - Number(anchor.mmr || 600)) > maxDiff) continue;
 
       // Priority 1: Fill at least one real opponent on Orange first
@@ -325,12 +325,35 @@ function packQuickQueueMatch(entries, teamSize, now) {
   return null;
 }
 
+const BACKEND_ARENA_POOL = [
+  "Stadium_P",
+  "Park_P",
+  "EuroStadium_P",
+  "UtopiaStadium_Dusk_P",
+  "TrainStation_Dawn_P",
+  "NeoTokyo_Standard_P",
+  "CS_HW_P",
+  "Beach_Night_P",
+  "CHN_Stadium_P",
+  "Farm_Night_P",
+];
+
+function resolveBackendArena(requestedArena) {
+  const clean = String(requestedArena || "").replace(/[^a-zA-Z0-9_]/g, "");
+  if (clean && clean !== "RANDOM_ALL" && clean.endsWith("_P")) {
+    return clean;
+  }
+  return BACKEND_ARENA_POOL[randomInt(0, BACKEND_ARENA_POOL.length)];
+}
+
 export class KickoffHubDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.liveMatchPresence = new Map();
     this.activeSpectators = new Map();
     this.relayAuthCache = new Map();
+    this.processedBotMatchIds = new Set();
+    this.serverKeySecret = "";
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS users (
@@ -458,6 +481,25 @@ export class KickoffHubDO extends DurableObject {
         } catch {}
       }
 
+      // Ensure persistent backend-only secret for deterministic match session keys (survives DO hibernation!)
+      const secretRow = this.ctx.storage.sql
+        .exec("SELECT value FROM meta WHERE key = 'server_hmac_secret_v1'")
+        .toArray()[0];
+      if (secretRow?.value && String(secretRow.value).length >= 32) {
+        this.serverKeySecret = String(secretRow.value);
+      } else {
+        const randBytes = new Uint8Array(32);
+        crypto.getRandomValues(randBytes);
+        const generatedSecret = Array.from(randBytes)
+          .map((b) => b.toString(16).padStart(2, "0"))
+          .join("");
+        this.serverKeySecret = generatedSecret;
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO meta (key, value) VALUES ('server_hmac_secret_v1', ?)",
+          generatedSecret
+        );
+      }
+
       // One-time v2.0.0 cleanup: remove ONLY stray automated smoke/probe rows from REAL PLAYERS
       // (NEVER touches real users or real match history!) and clear fake 75% consistency on 0-match humans.
       const cleanupV20 = this.ctx.storage.sql
@@ -543,7 +585,7 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
-          version: "2.5.0",
+          version: "2.6.0",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           relayPath: "/relay",
@@ -1197,16 +1239,45 @@ export class KickoffHubDO extends DurableObject {
     }
   }
 
+  /**
+   * Backend-authoritative 32-byte AES-256-GCM session key derivation per unique matchId.
+   * Frontends NEVER generate encryption keys — every participant in `matchId` receives the
+   * exact same backend-minted key, immune to DO hibernation or frontend race conditions.
+   */
+  async deriveMatchSessionKeyB64(matchId) {
+    const cleanId = String(matchId || "").trim() || "default";
+    const data = new TextEncoder().encode(`kickoff-match-key-v2:${this.serverKeySecret}:${cleanId}`);
+    const digest = await crypto.subtle.digest("SHA-256", data);
+    const bytes = new Uint8Array(digest);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+    return btoa(bin);
+  }
+
+  getBackendBotMmrs(mode) {
+    const col = mode === "1v1" ? "mmr_1v1" : mode === "3v3" ? "mmr_3v3" : "mmr_2v2";
+    const rows = this.ctx.storage.sql
+      .exec(`SELECT user_id, ${col} AS mmr FROM leaderboard WHERE is_bot = 1`)
+      .toArray();
+    const out = {};
+    for (const r of rows) {
+      out[r.user_id] = Number(r.mmr || 600);
+    }
+    return out;
+  }
+
   broadcastQuickQueueCounts() {
     const online = this.getOnlineSocketMap();
+    const now = Date.now();
     const rows = this.ctx.storage.sql
-      .exec("SELECT user_id, mode, playlist, match_format FROM quick_queue")
+      .exec("SELECT user_id, mode, playlist, match_format, joined_at FROM quick_queue")
       .toArray();
     for (const r of rows) {
       const ws = online.get(r.user_id);
       if (!ws) continue;
       const fmt = r.match_format === "short" ? "short" : "long";
       const otherFmt = fmt === "short" ? "long" : "short";
+      const elapsedSec = Math.max(0, Math.floor((now - Number(r.joined_at || now)) / 1000));
       // Strictly count players in the EXACT same Ranked/Casual playlist, mode, and Long/Short format!
       const sameBucket = rows.filter(
         (x) =>
@@ -1227,6 +1298,7 @@ export class KickoffHubDO extends DurableObject {
         mode: r.mode,
         playlist: r.playlist,
         matchFormat: fmt,
+        elapsedSec,
         onlineInQueue: sameBucket,
         otherFormatInQueue: otherFormatCount,
         otherFormatLabel: otherFmt === "short" ? "SHORT FT5" : "LONG 5:00",
@@ -1235,7 +1307,7 @@ export class KickoffHubDO extends DurableObject {
     }
   }
 
-  tryMatchQuickQueueBucket(playlist, mode, matchFormat) {
+  async tryMatchQuickQueueBucket(playlist, mode, matchFormat) {
     this.pruneStaleQuickQueue();
     const onlineMap = this.getOnlineSocketMap();
     const teamSize = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
@@ -1280,17 +1352,21 @@ export class KickoffHubDO extends DurableObject {
 
     const { hostEntry, primaryOrangeEntry, blueUserIds, orangeUserIds, teamAssignments } = packed;
     const matchId = `qm-${crypto.randomUUID().slice(0, 8)}`;
-    const chosenArena =
+    const sessionKeyB64 = await this.deriveMatchSessionKeyB64(matchId);
+    const chosenArenaRaw =
       hostEntry.arena && hostEntry.arena !== "RANDOM_ALL"
         ? hostEntry.arena
         : primaryOrangeEntry.arena || "RANDOM_ALL";
+    const resolvedArena = resolveBackendArena(chosenArenaRaw);
+    const liveBotMmrs = this.getBackendBotMmrs(mode);
 
     const qmRecord = {
       matchId,
+      sessionKeyB64,
       playlist,
       mode,
       matchFormat,
-      arena: chosenArena,
+      arena: resolvedArena,
       hostUserId: hostEntry.userId,
       clientUserId: primaryOrangeEntry.userId,
       blueUserIds,
@@ -1306,6 +1382,24 @@ export class KickoffHubDO extends DurableObject {
     );
 
     const allParticipants = [...blueUserIds, ...orangeUserIds];
+    // Pre-authorize relay cache for all matched peers immediately!
+    for (let a = 0; a < allParticipants.length; a++) {
+      for (let b = a + 1; b < allParticipants.length; b++) {
+        this.relayAuthCache.set(`${allParticipants[a]}|${allParticipants[b]}`, { allowed: true, expiresAt: now + 60_000 });
+        this.relayAuthCache.set(`${allParticipants[b]}|${allParticipants[a]}`, { allowed: true, expiresAt: now + 60_000 });
+      }
+    }
+
+    // Clear squad queueState on any matched parties
+    for (const uid of packed.consumedQueueUserIds) {
+      const sq = this.findSquadByUser(uid);
+      if (sq && sq.queueState) {
+        sq.queueState = null;
+        this.saveSquad(sq);
+        this.broadcastSquad(sq);
+      }
+    }
+
     const oppForBlue = {
       userId: primaryOrangeEntry.userId,
       displayName: primaryOrangeEntry.displayName,
@@ -1330,23 +1424,129 @@ export class KickoffHubDO extends DurableObject {
       this.sendJson(tws, {
         type: "QUICK_MATCH_FOUND",
         matchId,
+        sessionKeyB64,
+        hostUserId: hostEntry.userId,
         role: uid === hostEntry.userId ? "host" : "client",
         myTeam,
         playlist,
         mode,
         matchFormat,
-        arena: chosenArena,
+        arena: resolvedArena,
         blueUserIds,
         orangeUserIds,
         teamAssignments,
         blueHumanCount: blueUserIds.length,
         orangeHumanCount: orangeUserIds.length,
         peerUserIds: allParticipants.filter((id) => id !== uid),
+        liveBotMmrs,
         opponent: myTeam === "blue" ? oppForBlue : oppForOrange,
       });
     }
     this.broadcastQuickQueueCounts();
     return true;
+  }
+
+  /**
+   * Single-threaded backend queue evaluator:
+   * 1. Attempts human PvP/co-op match packing first.
+   * 2. If another human is in the same bucket, extends wait up to 16s so progressive MMR windows (±2500 at 7.5s) match them!
+   * 3. Only after backend confirms zero compatible humans after 10.5s does backend atomically issue a Bot Match ticket.
+   */
+  async evaluateQuickQueueTickForUser(userId) {
+    const myRow = this.ctx.storage.sql
+      .exec("SELECT * FROM quick_queue WHERE user_id = ?", userId)
+      .toArray()[0];
+    if (!myRow) return;
+    const fmt = myRow.match_format === "short" ? "short" : "long";
+    const matchedNow = await this.tryMatchQuickQueueBucket(myRow.playlist, myRow.mode, fmt);
+    if (matchedNow) {
+      const stillQueued = this.ctx.storage.sql
+        .exec("SELECT 1 FROM quick_queue WHERE user_id = ?", userId)
+        .toArray()[0];
+      if (!stillQueued) return;
+    }
+
+    const now = Date.now();
+    const elapsedMs = Math.max(0, now - Number(myRow.joined_at || now));
+    const onlineMap = this.getOnlineSocketMap();
+    const bucketRows = this.ctx.storage.sql
+      .exec(
+        "SELECT user_id FROM quick_queue WHERE playlist = ? AND mode = ? AND match_format = ?",
+        myRow.playlist,
+        myRow.mode,
+        fmt
+      )
+      .toArray()
+      .filter((r) => onlineMap.has(r.user_id));
+
+    const othersInSameBucket = bucketRows.filter((r) => r.user_id !== userId).length;
+    const botFallbackMs = othersInSameBucket > 0 ? 16_000 : 10_500;
+
+    if (elapsedMs >= botFallbackMs) {
+      // Atomic backend transition: delete from quick_queue FIRST so no human match can race with bot launch!
+      this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ?", userId);
+      const matchId = `botm-${crypto.randomUUID().slice(0, 8)}`;
+      const sessionKeyB64 = await this.deriveMatchSessionKeyB64(matchId);
+      const resolvedArena = resolveBackendArena(myRow.arena);
+      const mode = myRow.mode || "2v2";
+      const teamSize = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+      const liveBotMmrs = this.getBackendBotMmrs(mode);
+
+      const mySquad = this.findSquadByUser(userId);
+      const isSquad = Boolean(mySquad && mySquad.members.length > 1 && mySquad.hostUserId === userId);
+      const teamAssignments = {};
+      let allowedPeerIds = [];
+      let squadBlueHumans = 1;
+
+      if (isSquad && mySquad) {
+        const playingMembers = mySquad.members.filter((m) => m.team !== "spectator").slice(0, teamSize);
+        const playingSet = new Set(playingMembers.map((m) => m.userId));
+        for (const m of mySquad.members) {
+          teamAssignments[m.userId] = playingSet.has(m.userId) ? "blue" : "spectator";
+        }
+        allowedPeerIds = mySquad.members.filter((m) => m.userId !== userId).map((m) => m.userId);
+        squadBlueHumans = Math.max(1, playingMembers.length);
+        mySquad.currentMatchId = matchId;
+        mySquad.currentSessionKeyB64 = sessionKeyB64;
+        mySquad.queueState = null;
+        mySquad.status = "launching";
+        mySquad.activeMatch = null;
+        mySquad.memberLoadState = {};
+        for (const m of mySquad.members) {
+          mySquad.memberLoadState[m.userId] =
+            m.userId === userId
+              ? { progress: 10, loaded: false, stage: "starting_host" }
+              : { progress: 5, loaded: false, stage: "waiting_for_host" };
+        }
+        this.saveSquad(mySquad);
+        this.broadcastSquad(mySquad);
+      } else {
+        teamAssignments[userId] = "blue";
+      }
+
+      const ws = onlineMap.get(userId);
+      if (ws) {
+        this.sendJson(ws, {
+          type: "QUICK_QUEUE_BOT_MATCH",
+          matchId,
+          sessionKeyB64,
+          playlist: myRow.playlist,
+          mode,
+          matchFormat: fmt,
+          arena: resolvedArena,
+          targetMmr: Number(myRow.mmr || 600),
+          isSquad,
+          squadBlueHumans,
+          allowedPeerIds,
+          teamAssignments,
+          liveBotMmrs,
+        });
+      }
+      this.broadcastQuickQueueCounts();
+      return;
+    }
+
+    this.broadcastQuickQueueCounts();
   }
 
   broadcastLeaderboard() {
@@ -2037,23 +2237,12 @@ export class KickoffHubDO extends DurableObject {
           now
         );
 
-        const matchedNow = this.tryMatchQuickQueueBucket(playlist, mode, matchFormat);
-        if (!matchedNow) {
-          this.broadcastQuickQueueCounts();
-        }
+        await this.evaluateQuickQueueTickForUser(me.userId);
         break;
       }
 
       case "QUICK_QUEUE_POLL": {
-        const myRow = this.ctx.storage.sql
-          .exec("SELECT playlist, mode, match_format FROM quick_queue WHERE user_id = ?", me.userId)
-          .toArray()[0];
-        if (!myRow) break;
-        const fmt = myRow.match_format === "short" ? "short" : "long";
-        const matchedNow = this.tryMatchQuickQueueBucket(myRow.playlist, myRow.mode, fmt);
-        if (!matchedNow) {
-          this.broadcastQuickQueueCounts();
-        }
+        await this.evaluateQuickQueueTickForUser(me.userId);
         break;
       }
 
@@ -2076,6 +2265,9 @@ export class KickoffHubDO extends DurableObject {
         const teamAssignments = {};
         for (const uid of qm.blueUserIds || []) teamAssignments[uid] = "blue";
         for (const uid of qm.orangeUserIds || []) teamAssignments[uid] = "orange";
+        const canonicalKeyB64 =
+          qm.sessionKeyB64 || (await this.deriveMatchSessionKeyB64(matchId));
+        qm.sessionKeyB64 = canonicalKeyB64;
         qm.teamAssignments = teamAssignments;
         qm.joinedUserIds = Array.from(new Set([...(qm.joinedUserIds || []), me.userId]));
         qm.released = false;
@@ -2086,9 +2278,12 @@ export class KickoffHubDO extends DurableObject {
         );
         const enrichedMatch = {
           ...(msg.match || {}),
+          matchId,
+          quickMatchId: matchId,
+          sessionKeyB64: canonicalKeyB64,
           hostUserId: me.userId,
           teamAssignments,
-          quickMatchId: matchId,
+          launchedAt: Date.now(),
           waitForAllPlayers: true,
         };
         const targets = [...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])].filter((id) => id !== me.userId);
@@ -2830,9 +3025,43 @@ export class KickoffHubDO extends DurableObject {
         break;
       }
 
+      case "REQUEST_SQUAD_MATCH_TICKET": {
+        const room = this.findSquadByUser(me.userId);
+        const matchId = `sqm-${crypto.randomUUID().slice(0, 8)}`;
+        const sessionKeyB64 = await this.deriveMatchSessionKeyB64(matchId);
+        if (room && room.hostUserId === me.userId) {
+          room.currentMatchId = matchId;
+          room.currentSessionKeyB64 = sessionKeyB64;
+          room.status = "launching";
+          room.activeMatch = null;
+          room.queueState = null;
+          room.memberLoadState = {};
+          for (const m of room.members) {
+            room.memberLoadState[m.userId] =
+              m.userId === me.userId
+                ? { progress: 10, loaded: false, stage: "starting_host" }
+                : { progress: 5, loaded: false, stage: "waiting_for_host" };
+          }
+          this.saveSquad(room);
+          this.broadcastSquad(room);
+        }
+        this.sendJson(ws, {
+          type: "SQUAD_MATCH_TICKET",
+          requestId: String(msg.requestId || ""),
+          matchId,
+          sessionKeyB64,
+          hostUserId: me.userId,
+        });
+        break;
+      }
+
       case "BEGIN_MATCH_LAUNCH": {
         const room = this.findSquadByUser(me.userId);
         if (!room || room.hostUserId !== me.userId) return;
+        if (!room.currentMatchId) {
+          room.currentMatchId = `sqm-${crypto.randomUUID().slice(0, 8)}`;
+          room.currentSessionKeyB64 = await this.deriveMatchSessionKeyB64(room.currentMatchId);
+        }
         room.status = "launching";
         room.activeMatch = null;
         room.queueState = null;
@@ -2870,8 +3099,20 @@ export class KickoffHubDO extends DurableObject {
       case "PUBLISH_HOST_MATCH": {
         const room = this.findSquadByUser(me.userId);
         if (!room || room.hostUserId !== me.userId) return;
+        const matchId =
+          String(msg.match?.matchId || room.currentMatchId || "").trim() ||
+          `sqm-${crypto.randomUUID().slice(0, 8)}`;
+        const canonicalKeyB64 =
+          room.currentSessionKeyB64 ||
+          (msg.match?.sessionKeyB64 ? String(msg.match.sessionKeyB64) : await this.deriveMatchSessionKeyB64(matchId));
+        room.currentMatchId = null;
+        room.currentSessionKeyB64 = null;
         room.activeMatch = {
           ...(msg.match || {}),
+          matchId,
+          sessionKeyB64: canonicalKeyB64,
+          hostUserId: me.userId,
+          launchedAt: Date.now(),
           joinedUserIds: [me.userId],
           released: false,
           waitForAllPlayers: room.members.length > 1,
@@ -2993,6 +3234,15 @@ export class KickoffHubDO extends DurableObject {
       }
 
       case "REPORT_BOT_MATCH_RESULTS": {
+        const reportMatchId = String(msg.matchId || "").trim();
+        if (reportMatchId) {
+          if (this.processedBotMatchIds.has(reportMatchId)) break;
+          this.processedBotMatchIds.add(reportMatchId);
+          if (this.processedBotMatchIds.size > 250) {
+            const first = this.processedBotMatchIds.values().next().value;
+            if (first) this.processedBotMatchIds.delete(first);
+          }
+        }
         this.applyBotMatchResults(msg.updates || []);
         this.broadcastLeaderboard();
         break;
@@ -3216,11 +3466,131 @@ export class KickoffHubDO extends DurableObject {
         break;
       }
 
+      case "LAUNCH_TOURNAMENT_MATCH": {
+        const t = this.getTournament(String(msg.tournamentId || ""));
+        if (!t || t.status !== "in_progress") {
+          this.sendJson(ws, { type: "ERROR", message: "Tournament is not currently active." });
+          break;
+        }
+        const m = (t.matches || []).find((x) => x.matchId === msg.matchId);
+        if (!m || m.status === "completed") {
+          this.sendJson(ws, { type: "ERROR", message: "Tournament match is already completed." });
+          break;
+        }
+        const teamAHumans = m.teamA?.isBotTeam ? [] : m.teamA?.memberIds || [];
+        const teamBHumans = m.teamB?.isBotTeam ? [] : m.teamB?.memberIds || [];
+        const allHumans = Array.from(new Set([...teamAHumans, ...teamBHumans]));
+        if (!allHumans.includes(me.userId)) {
+          this.sendJson(ws, { type: "ERROR", message: "You are not a participant in this bracket match." });
+          break;
+        }
+
+        const onlineMap = this.getOnlineSocketMap();
+        const now = Date.now();
+        // Deterministic single-host election on the backend — eliminates dual-host collisions!
+        const existingHostAlive =
+          m.hostUserId &&
+          onlineMap.has(m.hostUserId) &&
+          m.hostAssignedAt &&
+          now - Number(m.hostAssignedAt) < 90_000;
+        if (!existingHostAlive) {
+          const onlineTeamA = teamAHumans.find((uid) => onlineMap.has(uid));
+          const onlineTeamB = teamBHumans.find((uid) => onlineMap.has(uid));
+          m.hostUserId = onlineTeamA || onlineTeamB || me.userId;
+          m.hostAssignedAt = now;
+          m.publishedMatch = null;
+        }
+
+        const canonicalMatchId = m.backendMatchId || `trnm-${t.tournamentId}-${m.matchId}`;
+        const sessionKeyB64 = m.sessionKeyB64 || (await this.deriveMatchSessionKeyB64(canonicalMatchId));
+        const resolvedArena = m.arena || resolveBackendArena(msg.arena);
+        m.backendMatchId = canonicalMatchId;
+        m.sessionKeyB64 = sessionKeyB64;
+        m.arena = resolvedArena;
+        this.saveTournament(t);
+
+        const teamAssignments = {};
+        for (const uid of teamAHumans) teamAssignments[uid] = "blue";
+        for (const uid of teamBHumans) teamAssignments[uid] = "orange";
+
+        // Register in quick_matches so relay auth, join barrier, abort, and result sync work identically!
+        if (allHumans.length > 1) {
+          const qmRecord = {
+            matchId: canonicalMatchId,
+            sessionKeyB64,
+            playlist: "tournament",
+            mode: t.mode,
+            matchFormat: "long",
+            arena: resolvedArena,
+            hostUserId: m.hostUserId,
+            blueUserIds: teamAHumans,
+            orangeUserIds: teamBHumans,
+            teamAssignments,
+            createdAt: now,
+          };
+          this.ctx.storage.sql.exec(
+            "INSERT OR REPLACE INTO quick_matches (match_id, data_json, created_at) VALUES (?, ?, ?)",
+            canonicalMatchId,
+            JSON.stringify(qmRecord),
+            now
+          );
+        }
+
+        // If a non-host clicks while Host already published the server, send MATCH_READY immediately!
+        if (me.userId !== m.hostUserId && m.publishedMatch) {
+          this.sendJson(ws, {
+            type: "MATCH_READY",
+            match: m.publishedMatch,
+          });
+          break;
+        }
+
+        const liveBotMmrs = this.getBackendBotMmrs(t.mode);
+        const hostInTeamA = teamAHumans.includes(m.hostUserId);
+        const teamSize = t.mode === "1v1" ? 1 : t.mode === "2v2" ? 2 : 3;
+        const oppTeamForHost = hostInTeamA ? m.teamB : m.teamA;
+
+        for (const uid of allHumans) {
+          const tws = onlineMap.get(uid);
+          if (!tws) continue;
+          const isHost = uid === m.hostUserId;
+          this.sendJson(tws, {
+            type: "TOURNAMENT_MATCH_ASSIGNED",
+            role: isHost ? "host" : "client",
+            matchId: canonicalMatchId,
+            sessionKeyB64,
+            hostUserId: m.hostUserId,
+            tournamentId: t.tournamentId,
+            tournamentMatchId: m.matchId,
+            round: m.round,
+            mode: t.mode,
+            arena: resolvedArena,
+            hostTeam: hostInTeamA ? "blue" : "orange",
+            squadBlueHumans: Math.min(teamSize, teamAHumans.length),
+            squadOrangeHumans: Math.min(teamSize, teamBHumans.length),
+            allowedPeerIds: allHumans.filter((id) => id !== m.hostUserId),
+            teamAssignments,
+            targetMmr: Number(oppTeamForHost?.avgMmr || 600),
+            opponentName: String(oppTeamForHost?.name || "Challenger"),
+            liveBotMmrs,
+          });
+        }
+        break;
+      }
+
       case "PUBLISH_TOURNAMENT_MATCH": {
         const t = this.getTournament(String(msg.tournamentId || ""));
         if (!t) return;
         const m = (t.matches || []).find((x) => x.matchId === msg.matchId);
         if (!m) return;
+        if (m.hostUserId && m.hostUserId !== me.userId) return;
+        m.hostUserId = me.userId;
+        const canonicalMatchId = m.backendMatchId || `trnm-${t.tournamentId}-${m.matchId}`;
+        const canonicalKeyB64 =
+          m.sessionKeyB64 || (await this.deriveMatchSessionKeyB64(canonicalMatchId));
+        m.backendMatchId = canonicalMatchId;
+        m.sessionKeyB64 = canonicalKeyB64;
+
         const onlineMap = this.getOnlineSocketMap();
         const allParticipants = [
           ...(m.teamA?.memberIds || []).map((id) => ({ id, team: "blue" })),
@@ -3228,16 +3598,44 @@ export class KickoffHubDO extends DurableObject {
         ];
         const teamAssignments = {};
         for (const p of allParticipants) teamAssignments[p.id] = p.team;
+        const enrichedMatch = {
+          ...(msg.match || {}),
+          matchId: canonicalMatchId,
+          quickMatchId: allParticipants.length > 1 ? canonicalMatchId : undefined,
+          sessionKeyB64: canonicalKeyB64,
+          hostUserId: me.userId,
+          teamAssignments,
+          tournamentId: t.tournamentId,
+          tournamentMatchId: m.matchId,
+          launchedAt: Date.now(),
+          waitForAllPlayers: allParticipants.length > 1,
+        };
+        m.publishedMatch = enrichedMatch;
+        this.saveTournament(t);
+
+        if (allParticipants.length > 1) {
+          const row = this.ctx.storage.sql
+            .exec("SELECT data_json FROM quick_matches WHERE match_id = ?", canonicalMatchId)
+            .toArray()[0];
+          if (row) {
+            try {
+              const qm = JSON.parse(row.data_json);
+              qm.joinedUserIds = [me.userId];
+              qm.released = false;
+              this.ctx.storage.sql.exec(
+                "UPDATE quick_matches SET data_json = ? WHERE match_id = ?",
+                JSON.stringify(qm),
+                canonicalMatchId
+              );
+            } catch {}
+          }
+        }
+
         for (const p of allParticipants) {
           if (p.id !== me.userId) {
             this.sendJson(onlineMap.get(p.id), {
               type: "MATCH_READY",
-              match: {
-                ...msg.match,
-                teamAssignments,
-                tournamentId: t.tournamentId,
-                tournamentMatchId: m.matchId,
-              },
+              match: enrichedMatch,
             });
           }
         }
@@ -3249,6 +3647,12 @@ export class KickoffHubDO extends DurableObject {
         if (!t || t.status !== "in_progress") return;
         const m = (t.matches || []).find((x) => x.matchId === msg.matchId);
         if (!m || m.status === "completed") return;
+        const allowedReporters = new Set([
+          t.hostUserId,
+          ...(m.teamA?.memberIds || []),
+          ...(m.teamB?.memberIds || []),
+        ]);
+        if (!allowedReporters.has(me.userId)) return;
         const sA = Math.max(0, Math.round(Number(msg.scoreA) || 0));
         const sB = Math.max(0, Math.round(Number(msg.scoreB) || 0));
         const winnerTeam =
@@ -3359,11 +3763,16 @@ export class KickoffHubDO extends DurableObject {
           break;
         }
         this.activeSpectators.set(spectatorId, me.userId);
+        this.relayAuthCache.set(`${spectatorId}|${me.userId}`, { allowed: true, expiresAt: Date.now() + 60_000 });
+        this.relayAuthCache.set(`${me.userId}|${spectatorId}`, { allowed: true, expiresAt: Date.now() + 60_000 });
         this.sendJson(specWs, {
           type: "SPECTATE_GRANTED",
           hostUserId: me.userId,
           hostDisplayName: me.displayName,
-          match: msg.match || {},
+          match: {
+            ...(msg.match || {}),
+            matchId: String(msg.match?.matchId || `spec-${me.userId}-${Date.now()}`),
+          },
         });
         break;
       }
@@ -3403,7 +3812,7 @@ export class KickoffHubDO extends DurableObject {
             const rawStr = atob(msg.payloadB64);
             const buf = new Uint8Array(rawStr.length);
             for (let i = 0; i < rawStr.length; i++) buf[i] = rawStr.charCodeAt(i);
-            targetRelay.ws.send(buf);
+            targetRelay.ws.send(buf.buffer);
             break;
           } catch {}
         }

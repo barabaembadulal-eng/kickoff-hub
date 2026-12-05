@@ -42,11 +42,14 @@ import {
 import {
   buildRelayWsUrl,
   ClientUdpTunnel,
+  COMMON_KICKOFF_HUB_PASSWORD,
   decryptTunnelFrame,
+  deriveCommonKickoffSessionKey,
   encryptTunnelFrame,
   generateSessionKey,
   HostUdpTunnel,
   packBinaryRelayFrame,
+  resolveBackendSessionKey,
   unpackBinaryRelayFrame,
 } from "./p2pTunnel.ts";
 import {
@@ -2662,4 +2665,63 @@ test("v2.5.0 zero-copy binary relay frame packing, URL builder, and HostUdpTunne
 
   const mainCjsSrc = fs.readFileSync(path.join(process.cwd(), "electron", "main.cjs"), "utf8");
   assert.ok(!mainCjsSrc.includes("backdrop-filter"), "Electron overlays must not use backdrop-filter over fullscreen RL");
+});
+
+test("v2.6.0 backend-authoritative session keys, zero-error dual-key GCM fallback, and split-brain queue fix", () => {
+  // 1. resolveBackendSessionKey strictly honors backend-minted 32-byte keys & deterministic matchId keys
+  const backendKeyRaw = Buffer.alloc(32, 0x7a);
+  const backendKeyB64 = backendKeyRaw.toString("base64");
+  const resolvedExact = resolveBackendSessionKey(backendKeyB64, "qm-test123");
+  assert.equal(Buffer.compare(resolvedExact, backendKeyRaw), 0, "Must use exact backend-minted 32-byte sessionKeyB64");
+
+  const detA = resolveBackendSessionKey("", "qm-same-match");
+  const detB = resolveBackendSessionKey(null, "qm-same-match");
+  const detOther = resolveBackendSessionKey("", "qm-next-match");
+  assert.equal(detA.length, 32);
+  assert.equal(Buffer.compare(detA, detB), 0, "Deterministic fallback for same matchId must be identical across peers");
+  assert.notEqual(Buffer.compare(detA, detOther), 0, "Different matchIds must produce distinct fallback keys");
+
+  // 2. Zero-error dual-key GCM decryption:
+  //    - Frames encrypted with backend match key decrypt cleanly
+  //    - Frames from a v2.4.1/v2.5.0 peer using COMMON_KICKOFF_HUB_PASSWORD ALSO decrypt cleanly (0% key mismatch drops!)
+  //    - Frames encrypted with an unrelated rogue key or tampered bytes STILL fail GCM auth tag!
+  const backendMatchFrame = encryptTunnelFrame(backendKeyRaw, 0x4b, "peer-sam", Buffer.from("BACKEND_KEY_PACKET"));
+  const decPrimary = decryptTunnelFrame(backendKeyRaw, backendMatchFrame);
+  assert.ok(decPrimary, "Backend match key frame must decrypt");
+  assert.equal(decPrimary.payload.toString("utf8"), "BACKEND_KEY_PACKET");
+
+  const legacyCommonKey = deriveCommonKickoffSessionKey(COMMON_KICKOFF_HUB_PASSWORD);
+  const legacyFriendFrame = encryptTunnelFrame(legacyCommonKey, 0x4b, "peer-sam", Buffer.from("LEGACY_FRIEND_PACKET"));
+  const decCrossVersion = decryptTunnelFrame(backendKeyRaw, legacyFriendFrame);
+  assert.ok(decCrossVersion, "Cross-version friend packet using common Kickoff Hub key must NEVER fail decryption!");
+  assert.equal(decCrossVersion.payload.toString("utf8"), "LEGACY_FRIEND_PACKET");
+
+  const rogueKey = Buffer.alloc(32, 0x13);
+  const rogueFrame = encryptTunnelFrame(rogueKey, 0x4b, "attacker", Buffer.from("ROGUE"));
+  assert.equal(decryptTunnelFrame(backendKeyRaw, rogueFrame), null, "Unauthorized rogue key MUST be rejected by AES-256-GCM");
+
+  // 3. Verify Cloudflare Worker owns match key derivation, queue bot-fallback, squad tickets, and single-host tournament election
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  assert.ok(workerSrc.includes("deriveMatchSessionKeyB64("), "Backend must derive canonical sessionKeyB64 per matchId");
+  assert.ok(workerSrc.includes("evaluateQuickQueueTickForUser("), "Backend must evaluate queue & bot fallback atomically");
+  assert.ok(workerSrc.includes('type: "QUICK_QUEUE_BOT_MATCH"'), "Backend must issue QUICK_QUEUE_BOT_MATCH tickets");
+  assert.ok(workerSrc.includes('case "REQUEST_SQUAD_MATCH_TICKET":'), "Backend must issue SQUAD_MATCH_TICKET");
+  assert.ok(workerSrc.includes('case "LAUNCH_TOURNAMENT_MATCH":'), "Backend must elect single Tournament host");
+  assert.ok(workerSrc.includes("longestWait >= 7500 ? 2500"), "Backend matchmaker must expand to ±2500 MMR at 7.5s");
+
+  // 4. Verify hubStore.ts fixes Match #2+ auto-join bug (never keys on sessionKeyB64) & removes online frontend QUICK_QUEUE_LEAVE race
+  const storeSrc = fs.readFileSync(path.join(process.cwd(), "src", "store", "hubStore.ts"), "utf8");
+  assert.ok(
+    !storeSrc.includes("String(match.sessionKeyB64 || match.matchPassword"),
+    "joinLeaderActiveMatch MUST NEVER key autoJoinedMatchKeys on sessionKeyB64 (fixes Match #2+ silent skip bug!)"
+  );
+  assert.ok(
+    storeSrc.includes('case "QUICK_QUEUE_BOT_MATCH":') && storeSrc.includes('case "TOURNAMENT_MATCH_ASSIGNED":'),
+    "Frontend store must follow backend bot-match and tournament host assignments"
+  );
+
+  // 5. Verify daemon.ts honors resolveBackendSessionKey and single-flight join deduplication
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  assert.ok(daemonSrc.includes("resolveBackendSessionKey("), "daemon.ts must honor backend-minted sessionKeyB64");
+  assert.ok(daemonSrc.includes("activeJoinInFlightKey"), "daemon.ts must deduplicate concurrent identical join requests");
 });

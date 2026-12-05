@@ -88,6 +88,7 @@ import {
   deriveCommonKickoffSessionKey,
   generateSessionKey,
   HostUdpTunnel,
+  resolveBackendSessionKey,
 } from "./p2pTunnel.ts";
 
 const APP_PORT = Number(process.env.KICKOFF_APP_PORT || 43120);
@@ -119,6 +120,7 @@ const MIME_TYPES: Record<string, string> = {
 const rlbotController = new RLBotServerController();
 let activeHostTunnel: HostUdpTunnel | null = null;
 let activeHostMatchMeta: {
+  matchId: string;
   mapUpk: string;
   mode: string;
   playlist: string;
@@ -127,6 +129,11 @@ let activeHostMatchMeta: {
 } | null = null;
 let activeClientTunnel: ClientUdpTunnel | null = null;
 let activeBinaryRelay: DaemonBinaryRelayClient | null = null;
+let activeJoinInFlightKey: string | null = null;
+let activeJoinInFlightPromise: Promise<Record<string, unknown>> | null = null;
+let lastCompletedJoinKey = "";
+let lastCompletedJoinAt = 0;
+let lastCompletedJoinResult: Record<string, unknown> | null = null;
 let lastPresenceBroadcastMs = 0;
 
 function closeBinaryRelay() {
@@ -210,6 +217,8 @@ interface PendingClientReadyState {
 let pendingClientReady: PendingClientReadyState | null = null;
 
 function clearJoinBarriers() {
+  lastCompletedJoinKey = "";
+  lastCompletedJoinResult = null;
   if (activeHostBarrier) {
     activeHostBarrier.clearTimers();
     activeHostBarrier = null;
@@ -615,7 +624,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.5.0",
+          appVersion: "2.6.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -1056,7 +1065,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             ? "Opening 256-bit Encrypted Private Match Tunnel..."
             : "Opening Spectatable Private Ranked Arena...",
         });
-        const sessionKey = generateSessionKey();
+        const matchId =
+          String(body.matchId || "").trim() || `qhost-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const sessionKey = resolveBackendSessionKey(String(body.sessionKeyB64 || ""), matchId);
         openBinaryRelay(String(body.localUserId || ""), String(body.signalingUrl || defaultSignalingUrl));
         activeHostTunnel = new HostUdpTunnel({
           sessionKey,
@@ -1068,7 +1079,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           },
         });
         const tunnelInfo = await activeHostTunnel.start(0);
-        activeHostMatchMeta = { mapUpk, mode, playlist, matchFormat, matchPassword };
+        activeHostMatchMeta = { matchId, mapUpk, mode, playlist, matchFormat, matchPassword };
 
         // NOTE: NEVER pass ?Password= to UE3 LAN Listen Server (Rocket League's ListenServer_TA replaces
         // URL passwords with a random internal hash and rejects clients with InvalidPassword!).
@@ -1276,6 +1287,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         }
         sendJson(res, 200, {
           ok: true,
+          matchId,
           transport: "p2p",
           privateLocked: true,
           waitingForPlayers: allowedPeerIds.length > 0,
@@ -1871,7 +1883,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           percent: 24,
           message: "Opening 256-bit Encrypted Private Squad Tunnel...",
         });
-        const sessionKey = generateSessionKey();
+        const customMatchId =
+          String(body.matchId || "").trim() || `chost-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
+        const sessionKey = resolveBackendSessionKey(String(body.sessionKeyB64 || ""), customMatchId);
         openBinaryRelay(String(body.localUserId || ""), String(body.signalingUrl || defaultSignalingUrl));
         activeHostTunnel = new HostUdpTunnel({
           sessionKey,
@@ -1884,6 +1898,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         });
         const tunnelInfo = await activeHostTunnel.start(0);
         activeHostMatchMeta = {
+          matchId: customMatchId,
           mapUpk,
           mode,
           playlist: mode === "1v1" ? "casual_1v1" : mode === "2v2" ? "casual_2v2" : "casual_3v3",
@@ -2050,6 +2065,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         }
         sendJson(res, 200, {
           ok: true,
+          matchId: customMatchId,
           transport: "p2p",
           privateLocked: true,
           waitingForPlayers: allowedPeerIds.length > 0,
@@ -2072,6 +2088,30 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/match/join" && req.method === "POST") {
         const body = await readJsonBody(req);
+        const joinMatchId = String(body.matchId || body.quickMatchId || "").trim();
+        const joinDedupeKey =
+          joinMatchId ||
+          `${String(body.hostUserId || "")}:${String(body.hostPublicUdp || "")}:${String(body.hostLanUdp || "")}:${String(body.rocketHostAddress || "")}`;
+
+        // Single-flight & recent-join idempotency guard: if SQUAD_UPDATE + MATCH_READY trigger
+        // back-to-back /api/match/join calls for the SAME match, never tear down activeClientTunnel!
+        if (activeJoinInFlightKey === joinDedupeKey && activeJoinInFlightPromise) {
+          const sharedRes = await activeJoinInFlightPromise;
+          sendJson(res, 200, sharedRes);
+          return;
+        }
+        if (
+          joinMatchId &&
+          lastCompletedJoinKey === joinMatchId &&
+          Date.now() - lastCompletedJoinAt < 25_000 &&
+          activeClientTunnel &&
+          lastCompletedJoinResult
+        ) {
+          sendJson(res, 200, lastCompletedJoinResult);
+          return;
+        }
+
+        const executeJoin = async (): Promise<Record<string, unknown>> => {
         const platform = String(body.platform || "steam").toLowerCase();
         const mapUpk = String(body.mapUpk || "Stadium_P");
         const joinTeam = String(body.team || "blue");
@@ -2170,21 +2210,16 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             percent: 100,
             message: `Joined Server (${body.rocketHostAddress})`,
           });
-          sendJson(res, 200, { ok: true, joinedAddress: body.rocketHostAddress });
-          return;
+          return { ok: true, joinedAddress: body.rocketHostAddress };
         }
 
-        // Private P2P Join via local encrypted UDP tunnel + match password
+        // Private P2P Join via local encrypted UDP tunnel + backend-minted session key
         broadcastSse("launch-stage", {
           stage: "opening_tunnel",
           percent: 22,
           message: "Connecting Encrypted Private Squad Tunnel...",
         });
-        const rawSessionKey = Buffer.from(String(body.sessionKeyB64 || ""), "base64");
-        const sessionKey =
-          rawSessionKey.length === 32
-            ? rawSessionKey
-            : deriveCommonKickoffSessionKey(COMMON_KICKOFF_HUB_PASSWORD);
+        const sessionKey = resolveBackendSessionKey(String(body.sessionKeyB64 || ""), joinMatchId);
         const rawHostPublic = String(body.hostPublicUdp || "").trim();
         const safeHostPublic = rawHostPublic.startsWith("127.") ? "" : rawHostPublic;
         const [hostIp, hostPortStr] = safeHostPublic.split(":");
@@ -2432,12 +2467,32 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             message: "Connected to Party Leader's Private Match",
           });
         }
-        sendJson(res, 200, {
+        const finalJoinPayload = {
           ok: true,
+          matchId: joinMatchId || undefined,
           verifiedConnected: true,
           waitingForPlayers: waitForAll,
           tunnel: activeClientTunnel?.getStatus() || clientInfo,
-        });
+        };
+        if (joinMatchId) {
+          lastCompletedJoinKey = joinMatchId;
+          lastCompletedJoinAt = Date.now();
+          lastCompletedJoinResult = finalJoinPayload;
+        }
+        return finalJoinPayload;
+        };
+
+        activeJoinInFlightKey = joinDedupeKey;
+        activeJoinInFlightPromise = executeJoin();
+        try {
+          const joinResult = await activeJoinInFlightPromise;
+          sendJson(res, 200, joinResult);
+        } finally {
+          if (activeJoinInFlightKey === joinDedupeKey) {
+            activeJoinInFlightKey = null;
+            activeJoinInFlightPromise = null;
+          }
+        }
         return;
       }
 
@@ -2595,11 +2650,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const launcherArg = safety.offlineRlbotRunning ? "" : mappedArg;
         await rlbotController.ensureRunning();
 
-        const rawSpecKey = Buffer.from(String(body.sessionKeyB64 || ""), "base64");
-        const sessionKey =
-          rawSpecKey.length === 32
-            ? rawSpecKey
-            : deriveCommonKickoffSessionKey(COMMON_KICKOFF_HUB_PASSWORD);
+        const specMatchId = String(body.matchId || "").trim();
+        const sessionKey = resolveBackendSessionKey(String(body.sessionKeyB64 || ""), specMatchId);
         const rawHostPublic = String(body.hostPublicUdp || "").trim();
         const safeHostPublic = rawHostPublic.startsWith("127.") ? "" : rawHostPublic;
         const [hostIp, hostPortStr] = safeHostPublic.split(":");

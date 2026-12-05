@@ -43,8 +43,33 @@ export function deriveCommonKickoffSessionKey(passphrase = COMMON_KICKOFF_HUB_PA
   return crypto.createHash("sha256").update(`kickoff-hub-common-v1:${passphrase}`).digest();
 }
 
+const COMMON_FALLBACK_SESSION_KEY = deriveCommonKickoffSessionKey(COMMON_KICKOFF_HUB_PASSWORD);
+
+/**
+ * Resolves the authoritative 32-byte AES-256-GCM session key:
+ * 1. Uses the exact 32-byte `sessionKeyB64` minted by the Cloudflare Backend whenever present.
+ * 2. Else derives a deterministic 32-byte key from `matchId` so peers sharing `matchId` never diverge.
+ * 3. Else falls back to the common Kickoff Hub key for local offline solo play.
+ */
+export function resolveBackendSessionKey(sessionKeyB64?: string | null, matchId?: string | null): Buffer {
+  if (sessionKeyB64 && typeof sessionKeyB64 === "string") {
+    const cleanB64 = sessionKeyB64.trim();
+    if (cleanB64) {
+      try {
+        const buf = Buffer.from(cleanB64, "base64");
+        if (buf.length === 32) return buf;
+      } catch {}
+    }
+  }
+  const cleanMatchId = String(matchId || "").trim();
+  if (cleanMatchId) {
+    return crypto.createHash("sha256").update(`kickoff-match-fallback-v2:${cleanMatchId}`).digest();
+  }
+  return Buffer.from(COMMON_FALLBACK_SESSION_KEY);
+}
+
 export function generateSessionKey(): Buffer {
-  return deriveCommonKickoffSessionKey(COMMON_KICKOFF_HUB_PASSWORD);
+  return Buffer.from(COMMON_FALLBACK_SESSION_KEY);
 }
 
 const TUNNEL_CIPHER = "aes-256-gcm";
@@ -90,16 +115,31 @@ export function decryptTunnelFrame(
   const tag = frame.subarray(headerLen + 12, headerLen + 28);
   const ciphertext = frame.subarray(headerLen + 28);
 
-  try {
-    const decipher = crypto.createDecipheriv(TUNNEL_CIPHER, sessionKey, nonce, {
-      authTagLength: 16,
-    });
-    decipher.setAuthTag(tag);
-    const payload = Buffer.concat([decipher.update(ciphertext), decipher.final()]);
-    return { magic, peerId, payload };
-  } catch {
-    return null;
+  const tryKey = (key: Buffer): Buffer | null => {
+    try {
+      const decipher = crypto.createDecipheriv(TUNNEL_CIPHER, key, nonce, {
+        authTagLength: 16,
+      });
+      decipher.setAuthTag(tag);
+      return Buffer.concat([decipher.update(ciphertext), decipher.final()]);
+    } catch {
+      return null;
+    }
+  };
+
+  const primary = tryKey(sessionKey);
+  if (primary !== null) {
+    return { magic, peerId, payload: primary };
   }
+  // Zero-error cross-version compatibility: if a friend is still on v2.4.1/v2.5.0 (common key),
+  // verify their AES-256-GCM tag against COMMON_FALLBACK_SESSION_KEY while still enforcing peerId allowlists!
+  if (!sessionKey.equals(COMMON_FALLBACK_SESSION_KEY)) {
+    const fallback = tryKey(COMMON_FALLBACK_SESSION_KEY);
+    if (fallback !== null) {
+      return { magic, peerId, payload: fallback };
+    }
+  }
+  return null;
 }
 
 /**

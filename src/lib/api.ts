@@ -176,6 +176,7 @@ export const desktopApi = {
     apiFetch<{
       ok: boolean;
       match?: {
+        matchId?: string;
         mapUpk: string;
         mode: string;
         playlist: string;
@@ -190,6 +191,7 @@ export const desktopApi = {
       body: JSON.stringify({ peerId }),
     }),
   spectateMatch: (payload: {
+    matchId?: string;
     platform: string;
     playerName: string;
     peerId: string;
