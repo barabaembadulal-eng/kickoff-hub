@@ -1055,19 +1055,23 @@ export function checkTeamLockViolation(params: {
   expectedHumanTeam?: 0 | 1;
   isSpectator?: boolean;
   localPlayerName?: string;
+  observedInGameName?: string;
   players: DecodedPlayerFrame[];
   matchPhase?: number;
 }): { violated: boolean; correctiveCommand?: string; reason?: "wrong_team" | "escaped_to_spectate" | "spectator_joined_team" } {
   const humans = params.players.filter((p) => !p.isBot);
   const nameKey = normalizePlayerNameKey(params.localPlayerName);
+  const observedKey = normalizePlayerNameKey(params.observedInGameName);
+  const matchesLocal = (p: DecodedPlayerFrame) => {
+    const pk = normalizePlayerNameKey(p.name);
+    if (!pk) return false;
+    return (Boolean(nameKey) && pk === nameKey) || (Boolean(observedKey) && pk === observedKey);
+  };
 
   if (params.isSpectator) {
     if (humans.length === 0) return { violated: false };
-    const localCar = nameKey
-      ? humans.find((p) => normalizePlayerNameKey(p.name) === nameKey)
-      : humans.length === 1
-        ? humans[0]
-        : null;
+    const localCar =
+      humans.find((p) => matchesLocal(p)) || (humans.length === 1 ? humans[0] : null);
     if (localCar && (localCar.team === 0 || localCar.team === 1)) {
       return { violated: true, correctiveCommand: "spectate", reason: "spectator_joined_team" };
     }
@@ -1075,20 +1079,14 @@ export function checkTeamLockViolation(params: {
   }
 
   if (params.expectedHumanTeam === 0 || params.expectedHumanTeam === 1) {
-    // 1. Check if the player is currently on their assigned team (match by displayName when known, or fallback for single-human)
-    const onExpected = humans.some(
-      (p) =>
-        p.team === params.expectedHumanTeam &&
-        (!nameKey || normalizePlayerNameKey(p.name) === nameKey || humans.length === 1)
-    );
-    if (onExpected) return { violated: false };
+    const teamHumans = humans.filter((p) => p.team === params.expectedHumanTeam);
 
-    // 2. Player switched to the opposite team -> force right back!
-    const wrongCar = nameKey
-      ? humans.find((p) => normalizePlayerNameKey(p.name) === nameKey && p.team !== params.expectedHumanTeam)
-      : humans.length === 1 && humans[0].team !== params.expectedHumanTeam
+    // 1. Check if the player explicitly switched to the opposite team -> force right back!
+    const wrongCar =
+      humans.find((p) => p.team !== params.expectedHumanTeam && matchesLocal(p)) ||
+      (!nameKey && !observedKey && humans.length === 1 && humans[0].team !== params.expectedHumanTeam
         ? humans[0]
-        : null;
+        : null);
     if (wrongCar) {
       return {
         violated: true,
@@ -1097,7 +1095,18 @@ export function checkTeamLockViolation(params: {
       };
     }
 
-    // 3. Player switched to SPECTATE (car removed from players[]!) while the match is active -> force right back onto assigned team!
+    // 2. If our exact car (by Hub name OR previously observed Steam/Epic in-game name) is on expected team -> valid!
+    if (teamHumans.some((p) => matchesLocal(p))) {
+      return { violated: false };
+    }
+
+    // 3. If we haven't matched by name yet (e.g. Steam kept Steam handle instead of Hub name),
+    // any human present on our expected team means we're seated cleanly — NEVER falsely spam ChangeTeam!
+    if (teamHumans.length > 0 && !observedKey) {
+      return { violated: false };
+    }
+
+    // 4. Player switched to SPECTATE (0 humans on expected team, or observed local car disappeared!) -> snap back!
     const activePhase = (params.matchPhase ?? 3) >= 1 && (params.matchPhase ?? 3) <= 6;
     if (activePhase && (params.players.length > 0 || (params.matchPhase ?? 0) >= 1)) {
       return {
@@ -1192,10 +1201,23 @@ export function evaluateForfeitOutcome(params: {
   oppScore: number;
   opponentCarsSeen: number;
   activePlaySeconds: number;
-}): { outcome: "win" | "loss" | "void"; reason: string } {
-  const { myScore, oppScore, opponentCarsSeen, activePlaySeconds } = params;
+  matchFormat?: "long" | "short";
+  gameTimeRemaining?: number;
+  isOvertime?: boolean;
+  matchPhase?: number;
+}): { outcome: "win" | "loss" | "void"; reason: string; naturalFinish?: boolean } {
+  const {
+    myScore,
+    oppScore,
+    opponentCarsSeen,
+    activePlaySeconds,
+    matchFormat,
+    gameTimeRemaining,
+    isOvertime,
+    matchPhase,
+  } = params;
   if (myScore - oppScore >= MERCY_CLOSE_DIFF) {
-    return { outcome: "win", reason: `21-goal Mercy Rule win (${myScore}–${oppScore})` };
+    return { outcome: "win", reason: `21-goal Mercy Rule win (${myScore}–${oppScore})`, naturalFinish: true };
   }
   if (opponentCarsSeen <= 0) {
     return {
@@ -1203,6 +1225,47 @@ export function evaluateForfeitOutcome(params: {
       reason: "No opponent bots spawned in match — match voided (0 MMR lost)",
     };
   }
+
+  // COMPLETED MATCH DETECTION: Never void a match that ACTUALLY FINISHED cleanly!
+  // 1. Short Match (First to 5): either side reached >= 5 goals with a winner (e.g. 5-2)
+  if (matchFormat === "short" && Math.max(myScore, oppScore) >= 5 && myScore !== oppScore) {
+    return {
+      outcome: myScore > oppScore ? "win" : "loss",
+      reason: `Short Match (FT5) completed (${myScore}–${oppScore})`,
+      naturalFinish: true,
+    };
+  }
+  // 2. Match already entered Rocket League's Ended phase (7) with a winner
+  if (matchPhase === 7 && myScore !== oppScore) {
+    return {
+      outcome: myScore > oppScore ? "win" : "loss",
+      reason: `Match completed (${myScore}–${oppScore})`,
+      naturalFinish: true,
+    };
+  }
+  // 3. Overtime golden goal scored
+  if (isOvertime && myScore !== oppScore) {
+    return {
+      outcome: myScore > oppScore ? "win" : "loss",
+      reason: `Overtime completed (${myScore}–${oppScore})`,
+      naturalFinish: true,
+    };
+  }
+  // 4. Long 5:00 regulation clock reached 0:00 with a winner after real play
+  if (
+    !isOvertime &&
+    typeof gameTimeRemaining === "number" &&
+    gameTimeRemaining <= 1.0 &&
+    activePlaySeconds >= 20 &&
+    myScore !== oppScore
+  ) {
+    return {
+      outcome: myScore > oppScore ? "win" : "loss",
+      reason: `Regulation time completed (${myScore}–${oppScore})`,
+      naturalFinish: true,
+    };
+  }
+
   if (myScore === 0 && oppScore === 0) {
     return {
       outcome: "void",
@@ -1228,6 +1291,7 @@ export function evaluateForfeitOutcome(params: {
  * Pure deterministic match-end & mercy-rule evaluator (unit-tested).
  * Guarantees:
  * - Never ends a match while tied (waits for Overtime to produce a single winner).
+ * - Immediately recognizes Short Match (First to 5) completion as well as MatchPhase.Ended (7) and 0:00 clock end.
  * - Triggers warning at exact 20-goal differential.
  * - Immediately closes match at >= 21-goal differential with win/loss MMR recorded.
  */
@@ -1237,19 +1301,49 @@ export function evaluateMatchEndCondition(params: {
   matchPhase: number;
   isOvertime: boolean;
   samples: number;
+  matchFormat?: "long" | "short";
+  hadActivePlay?: boolean;
+  gameTimeRemaining?: number;
+  isUnlimitedTime?: boolean;
+  activePlaySeconds?: number;
 }): {
   action: "continue" | "warn_mercy" | "end_mercy" | "end_normal" | "end_overtime";
   diff: number;
 } {
   const diff = Math.abs(params.blueScore - params.orangeScore);
+  const playedEnough = params.samples >= 8 || Boolean(params.hadActivePlay && (params.samples >= 2 || (params.activePlaySeconds ?? 0) >= 4));
 
   if (diff >= MERCY_CLOSE_DIFF && params.samples >= 6) {
     return { action: "end_mercy", diff };
   }
 
   // Strictly require a winner (never end on a tie; wait through overtime!)
-  if (params.matchPhase === 7 && params.blueScore !== params.orangeScore && params.samples >= 8) {
+  if (params.matchPhase === 7 && params.blueScore !== params.orangeScore && playedEnough) {
     return { action: params.isOvertime ? "end_overtime" : "end_normal", diff };
+  }
+
+  // Short Match (FT5 / Max5): once either side reaches 5 goals and enters Ended/Inactive, finalize cleanly!
+  if (
+    params.matchFormat === "short" &&
+    Math.max(params.blueScore, params.orangeScore) >= 5 &&
+    params.blueScore !== params.orangeScore &&
+    playedEnough &&
+    (params.matchPhase === 7 || params.matchPhase === 0)
+  ) {
+    return { action: params.isOvertime ? "end_overtime" : "end_normal", diff };
+  }
+
+  // Regulation clock hit 0:00 and match entered Inactive/Ended with a winner
+  if (
+    !params.isOvertime &&
+    !params.isUnlimitedTime &&
+    typeof params.gameTimeRemaining === "number" &&
+    params.gameTimeRemaining <= 0.5 &&
+    (params.activePlaySeconds ?? 0) >= 20 &&
+    params.blueScore !== params.orangeScore &&
+    (params.matchPhase === 7 || params.matchPhase === 0)
+  ) {
+    return { action: "end_normal", diff };
   }
 
   if (diff === MERCY_WARNING_DIFF && params.samples >= 6) {
@@ -1401,6 +1495,8 @@ export class LiveMatchTelemetryObserver {
   private lastIntegrityEnforceWallMs = 0;
   private lastNameEnforceWallMs = 0;
   private nameEnforceAttempts = 0;
+  private observedLocalInGameName = "";
+  private shortFt5FinishTimer: ReturnType<typeof setTimeout> | null = null;
   private onMercyWarning?: (event: MercyWarningEvent) => void;
   private onMercyCleared?: () => void;
 
@@ -1498,8 +1594,8 @@ export class LiveMatchTelemetryObserver {
     this.leaveWatchdogTimer = setInterval(() => {
       if (!this.active || this.finished || !this.hadActivePlay) return;
       const now = Date.now();
-      const leftViaInactivePhase = this.inactiveSinceMs !== null && now - this.inactiveSinceMs >= 2200;
-      const leftViaPacketSilence = this.lastPacketWallMs > 0 && now - this.lastPacketWallMs >= 4500;
+      const leftViaInactivePhase = this.inactiveSinceMs !== null && now - this.inactiveSinceMs >= 3500;
+      const leftViaPacketSilence = this.lastPacketWallMs > 0 && now - this.lastPacketWallMs >= 6500;
       if (leftViaInactivePhase || leftViaPacketSilence) {
         this.forceFinalize("forfeit");
       }
@@ -1599,6 +1695,11 @@ export class LiveMatchTelemetryObserver {
     this.lastIntegrityEnforceWallMs = 0;
     this.lastNameEnforceWallMs = 0;
     this.nameEnforceAttempts = 0;
+    this.observedLocalInGameName = "";
+    if (this.shortFt5FinishTimer) {
+      clearTimeout(this.shortFt5FinishTimer);
+      this.shortFt5FinishTimer = null;
+    }
     this.boostSum = 0;
     this.zeroBoostSamples = 0;
     this.fullBoostSamples = 0;
@@ -1627,6 +1728,10 @@ export class LiveMatchTelemetryObserver {
     if (this.otGoldenGoalTimer) {
       clearTimeout(this.otGoldenGoalTimer);
       this.otGoldenGoalTimer = null;
+    }
+    if (this.shortFt5FinishTimer) {
+      clearTimeout(this.shortFt5FinishTimer);
+      this.shortFt5FinishTimer = null;
     }
     this.latestPacket = null;
   }
@@ -1658,6 +1763,9 @@ export class LiveMatchTelemetryObserver {
       this.meta?.localPlayerName,
       this.lastHumanState?.team ?? 0
     );
+    if (human && human.name && (!this.meta?.expectedHumanTeam || human.team === this.meta.expectedHumanTeam)) {
+      this.observedLocalInGameName = human.name;
+    }
 
     // Track real spawned bots & opponent cars so empty/no-bot matches are detected reliably
     const botCountNow = gp.players.filter((p) => p.isBot).length;
@@ -1713,6 +1821,7 @@ export class LiveMatchTelemetryObserver {
         expectedHumanTeam: this.meta.expectedHumanTeam,
         isSpectator: this.meta.isSpectator,
         localPlayerName: this.meta.localPlayerName,
+        observedInGameName: this.observedLocalInGameName || undefined,
         players: gp.players,
         matchPhase: gp.matchPhase,
       });
@@ -1955,6 +2064,11 @@ export class LiveMatchTelemetryObserver {
       matchPhase: gp.matchPhase,
       isOvertime: gp.isOvertime,
       samples: this.samples,
+      matchFormat: this.meta?.matchFormat === "short" ? "short" : "long",
+      hadActivePlay: this.hadActivePlay,
+      gameTimeRemaining: gp.gameTimeRemaining,
+      isUnlimitedTime: gp.isUnlimitedTime,
+      activePlaySeconds: this.activePlaySeconds,
     });
 
     if (evalRes.action === "warn_mercy") {
@@ -1989,6 +2103,24 @@ export class LiveMatchTelemetryObserver {
     if ((evalRes.action === "end_normal" || evalRes.action === "end_overtime") && !this.finished) {
       this.finalizeMatch(gp, evalRes.action === "end_overtime" ? "overtime" : "normal");
       return;
+    }
+
+    // Safety net for Short Match (First to 5 / Max5): once either team reaches 5 goals with a winner,
+    // wait 2.2s for goal explosion / RL MatchPhase.Ended (7) — and ALWAYS finalize cleanly as a real win/loss!
+    if (
+      this.meta?.matchFormat === "short" &&
+      Math.max(gp.blueScore, gp.orangeScore) >= 5 &&
+      gp.blueScore !== gp.orangeScore &&
+      this.hadActivePlay &&
+      !this.finished &&
+      !this.shortFt5FinishTimer
+    ) {
+      const snapshot = gp;
+      this.shortFt5FinishTimer = setTimeout(() => {
+        if (!this.finished && this.active) {
+          this.finalizeMatch(this.latestPacket || snapshot, snapshot.isOvertime ? "overtime" : "normal");
+        }
+      }, 2200);
     }
 
     // Safety net for Overtime golden goal: once OT has a winner (blueScore !== orangeScore),
@@ -2052,6 +2184,10 @@ export class LiveMatchTelemetryObserver {
       clearTimeout(this.otGoldenGoalTimer);
       this.otGoldenGoalTimer = null;
     }
+    if (this.shortFt5FinishTimer) {
+      clearTimeout(this.shortFt5FinishTimer);
+      this.shortFt5FinishTimer = null;
+    }
     if (this.leaveWatchdogTimer) {
       clearInterval(this.leaveWatchdogTimer);
       this.leaveWatchdogTimer = null;
@@ -2072,12 +2208,17 @@ export class LiveMatchTelemetryObserver {
 
     let won = myScore > oppScore;
     let forfeitReasonOverride = "";
+    let effectiveEndReason = endReason;
     if (endReason === "forfeit") {
       const fEval = evaluateForfeitOutcome({
         myScore,
         oppScore,
         opponentCarsSeen: this.opponentCarsSeen,
         activePlaySeconds: this.activePlaySeconds,
+        matchFormat: this.meta.matchFormat === "short" ? "short" : "long",
+        gameTimeRemaining: gp.gameTimeRemaining,
+        isOvertime: gp.isOvertime,
+        matchPhase: gp.matchPhase,
       });
       if (fEval.outcome === "void") {
         this.onMatchVoided?.({
@@ -2089,7 +2230,11 @@ export class LiveMatchTelemetryObserver {
         return null;
       }
       won = fEval.outcome === "win";
-      forfeitReasonOverride = fEval.reason;
+      if (fEval.naturalFinish) {
+        effectiveEndReason = gp.isOvertime ? "overtime" : "normal";
+      } else {
+        forfeitReasonOverride = fEval.reason;
+      }
     }
 
     // Anti-Cheat Integrity Void: if Match Admin score tampering was detected, void MMR completely!
@@ -2230,12 +2375,12 @@ export class LiveMatchTelemetryObserver {
     );
 
     const finalReason =
-      endReason === "forfeit"
+      effectiveEndReason === "forfeit"
         ? forfeitReasonOverride ||
           (won
             ? `Match ended with commanding lead (${gp.blueScore}–${gp.orangeScore})`
             : `Forfeited while trailing (${gp.blueScore}–${gp.orangeScore})`)
-        : endReason === "mercy_rule"
+        : effectiveEndReason === "mercy_rule"
           ? won
             ? `21-goal Mercy Rule win (${gp.blueScore}–${gp.orangeScore})`
             : `21-goal Mercy Rule defeat (${gp.blueScore}–${gp.orangeScore})`
@@ -2252,8 +2397,8 @@ export class LiveMatchTelemetryObserver {
       blueScore: gp.blueScore,
       orangeScore: gp.orangeScore,
       humanTeam,
-      isOvertime: gp.isOvertime || endReason === "overtime",
-      endReason,
+      isOvertime: gp.isOvertime || effectiveEndReason === "overtime",
+      endReason: effectiveEndReason,
       durationSeconds: Math.max(1, Math.round(gp.secondsElapsed)),
       mmrBefore,
       mmrAfter: mmrRes.newMmr,
@@ -2327,6 +2472,10 @@ export class LiveMatchTelemetryObserver {
     if (this.otGoldenGoalTimer) {
       clearTimeout(this.otGoldenGoalTimer);
       this.otGoldenGoalTimer = null;
+    }
+    if (this.shortFt5FinishTimer) {
+      clearTimeout(this.shortFt5FinishTimer);
+      this.shortFt5FinishTimer = null;
     }
     if (this.leaveWatchdogTimer) {
       clearInterval(this.leaveWatchdogTimer);

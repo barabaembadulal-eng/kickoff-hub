@@ -2315,3 +2315,118 @@ test("v2.3.0 PlayHubView supports live queue mode switching and hides jumping pl
     "PlayHubView search stage text must NOT display jumping internal placement targetMmr (~700 MMR)"
   );
 });
+
+test("v2.3.1 completed 5-2 Short FT5, 0:00 Long, and Overtime matches ALWAYS award MMR (never voided as early leave!)", () => {
+  // 1. Short FT5 5-2 victory caught by watchdog -> MUST award WIN (naturalFinish), NEVER void!
+  const ft5Win = evaluateForfeitOutcome({
+    myScore: 5,
+    oppScore: 2,
+    opponentCarsSeen: 1,
+    activePlaySeconds: 185,
+    matchFormat: "short",
+    gameTimeRemaining: 115,
+    isOvertime: false,
+    matchPhase: 0,
+  });
+  assert.equal(ft5Win.outcome, "win");
+  assert.equal(ft5Win.naturalFinish, true);
+
+  // 2. Short FT5 2-5 defeat -> MUST deduct LOSS (naturalFinish)
+  const ft5Loss = evaluateForfeitOutcome({
+    myScore: 2,
+    oppScore: 5,
+    opponentCarsSeen: 1,
+    activePlaySeconds: 185,
+    matchFormat: "short",
+    gameTimeRemaining: 115,
+    isOvertime: false,
+    matchPhase: 0,
+  });
+  assert.equal(ft5Loss.outcome, "loss");
+  assert.equal(ft5Loss.naturalFinish, true);
+
+  // 3. Long 5:00 regulation win at 0:00 (3-1) -> MUST award WIN (naturalFinish), NEVER void!
+  const longWin = evaluateForfeitOutcome({
+    myScore: 3,
+    oppScore: 1,
+    opponentCarsSeen: 2,
+    activePlaySeconds: 298,
+    matchFormat: "long",
+    gameTimeRemaining: 0,
+    isOvertime: false,
+    matchPhase: 0,
+  });
+  assert.equal(longWin.outcome, "win");
+  assert.equal(longWin.naturalFinish, true);
+
+  // 4. Overtime golden goal win (4-3) -> MUST award WIN (naturalFinish)!
+  const otWin = evaluateForfeitOutcome({
+    myScore: 4,
+    oppScore: 3,
+    opponentCarsSeen: 1,
+    activePlaySeconds: 315,
+    matchFormat: "long",
+    gameTimeRemaining: 15,
+    isOvertime: true,
+    matchPhase: 0,
+  });
+  assert.equal(otWin.outcome, "win");
+  assert.equal(otWin.naturalFinish, true);
+
+  // 5. Actual mid-match early leave while leading 2-1 with 3:30 left -> STILL void (0 MMR)!
+  const trueEarlyLeave = evaluateForfeitOutcome({
+    myScore: 2,
+    oppScore: 1,
+    opponentCarsSeen: 1,
+    activePlaySeconds: 90,
+    matchFormat: "long",
+    gameTimeRemaining: 210,
+    isOvertime: false,
+    matchPhase: 3,
+  });
+  assert.equal(trueEarlyLeave.outcome, "void");
+
+  // 6. evaluateMatchEndCondition immediately finishes Short FT5 5-2 on Inactive(0) or Ended(7)
+  const ft5End = evaluateMatchEndCondition({
+    blueScore: 5,
+    orangeScore: 2,
+    matchPhase: 0,
+    isOvertime: false,
+    samples: 4,
+    matchFormat: "short",
+    hadActivePlay: true,
+    gameTimeRemaining: 115,
+    activePlaySeconds: 180,
+  });
+  assert.equal(ft5End.action, "end_normal");
+
+  // 7. Multiplayer team-lock does NOT false-fire when Steam keeps Steam handle instead of Hub displayName
+  const steamBlue: DecodedPlayerFrame = {
+    name: "SHudgaow23fsa",
+    team: 0,
+    isBot: false,
+    boost: 33,
+    isSupersonic: false,
+    airState: 0,
+    locX: 0,
+    locY: 0,
+    locZ: 17,
+    speed: 0,
+    score: 0,
+    goals: 0,
+    ownGoals: 0,
+    assists: 0,
+    saves: 0,
+    shots: 0,
+    demolitions: 0,
+  };
+  const epicOrange: DecodedPlayerFrame = { ...steamBlue, name: "Samtares", team: 1 };
+  const okCheck = checkTeamLockViolation({
+    expectedHumanTeam: 0,
+    isSpectator: false,
+    localPlayerName: "Dreccan",
+    players: [steamBlue, epicOrange],
+    matchPhase: 3,
+  });
+  assert.equal(okCheck.violated, false, "Must NOT falsely trigger spectate snap-back when Steam kept Steam username on Blue");
+});

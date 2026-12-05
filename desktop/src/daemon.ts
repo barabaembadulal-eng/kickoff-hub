@@ -587,7 +587,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.3.0",
+          appVersion: "2.3.1",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -956,7 +956,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                     : "Match finished — ending match server & returning to Hub (RL stays open)",
               });
 
-              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1000;
+              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1800;
               setTimeout(() => {
                 // Keep RocketLeague.exe open for instant next-match transition; only close match server & tunnel!
                 rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
@@ -1611,7 +1611,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                 percent: 0,
                 message: "Match finished — ending match server & returning to Hub (RL stays open)",
               });
-              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1000;
+              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1800;
               setTimeout(() => {
                 rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
                 rlbotController.stopMatch(false).catch(() => {});
@@ -2236,7 +2236,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                 percent: 0,
                 message: "Match finished — returning to Hub (Rocket League stays open)",
               });
-              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1000;
+              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1800;
               setTimeout(() => {
                 rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
                 rlbotController.stopMatch(false).catch(() => {});
