@@ -1,17 +1,20 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { AnimatePresence, motion } from "motion/react";
-import { Bot, ShieldCheck, Sparkles, TrendingUp, Trophy, User, X } from "lucide-react";
-import type { BotPlaystyle, LeaderboardEntry, TrackerMatchLog } from "../types/hub";
+import { Bot, Cpu, ShieldCheck, Sparkles, TrendingUp, Trophy, User, X } from "lucide-react";
+import type { LeaderboardEntry, TrackerMatchLog } from "../types/hub";
 import {
-  BOT_PLAYSTYLES,
   computeCompetitorRating,
   formatRankDisplay,
+  getBotSupportedModes,
   getHumanConsistencyForMmr,
   getRankFromMmr,
+  isPlacementPlaylist,
+  PLACEMENT_MATCHES_REQUIRED,
 } from "../lib/mmrEngine";
-import { useHubStore } from "../store/hubStore";
 import { RankEmblem } from "./RankEmblem";
 import { RadarStatChart, type RadarAxisPoint } from "./RadarStatChart";
+
+export type CardModeFilter = "all" | "1v1" | "2v2" | "3v3";
 
 interface CompetitorTrackerModalProps {
   entry: LeaderboardEntry | null;
@@ -19,43 +22,122 @@ interface CompetitorTrackerModalProps {
   onClose: () => void;
 }
 
-function MmrSparkline({ points, accent }: { points: number[]; accent: string }) {
+interface GraphPoint {
+  mmr: number;
+  label: string;
+  delta?: number;
+}
+
+function buildModeMmrSeries(
+  entry: LeaderboardEntry,
+  modeFilter: CardModeFilter,
+  filteredMatches: TrackerMatchLog[]
+): GraphPoint[] {
+  const chronological = [...filteredMatches].reverse();
+  if (chronological.length > 0) {
+    const first = chronological[0];
+    const startMmr = Math.max(100, Math.round(first.mmrAfter - first.mmrDelta));
+    const pts: GraphPoint[] = [{ mmr: startMmr, label: "Start" }];
+    for (const m of chronological) {
+      pts.push({
+        mmr: m.mmrAfter,
+        label: `vs ${m.opponent} (${m.score})`,
+        delta: m.mmrDelta,
+      });
+    }
+    return pts;
+  }
+
+  // Fallback for "all" view ONLY when real history exists (NEVER fabricate fake +12 MMR lines!)
+  if (modeFilter === "all" && entry.wins + entry.losses > 0 && Array.isArray(entry.mmrHistory) && entry.mmrHistory.length >= 2) {
+    return entry.mmrHistory.map((val, i) => ({
+      mmr: val,
+      label: `Match ${i + 1}`,
+      delta: i > 0 ? val - entry.mmrHistory![i - 1] : undefined,
+    }));
+  }
+
+  return [];
+}
+
+function MmrSparkline({
+  points,
+  accent,
+  modeLabel,
+  matchCount,
+}: {
+  points: GraphPoint[];
+  accent: string;
+  modeLabel: string;
+  matchCount: number;
+}) {
+  const [hoverIdx, setHoverIdx] = useState<number | null>(null);
+
   if (points.length < 2) {
     return (
-      <div className="h-16 rounded bg-[#0A0D14] border border-[#1B2232] flex items-center justify-center text-[11px] text-[#6D7588]">
-        Play more ranked matches to plot MMR progression curve
+      <div className="h-[88px] rounded-lg bg-[#0A0D14] border border-[#1B2232] px-4 flex flex-col items-center justify-center text-center gap-1">
+        <div className="text-[10px] font-semibold uppercase tracking-[0.14em] text-[#7D8599] flex items-center gap-1.5">
+          <TrendingUp className="w-3 h-3 text-[#64748B]" />
+          <span>{modeLabel} MMR PROGRESS TRACKER</span>
+        </div>
+        <div className="text-[11px] text-[#6D7588]">
+          No {modeLabel.toLowerCase()} matches recorded yet — play {modeLabel.toLowerCase()} to chart live MMR progression.
+        </div>
       </div>
     );
   }
-  const w = 360;
-  const h = 64;
-  const pad = 6;
-  const min = Math.min(...points) - 10;
-  const max = Math.max(...points) + 10;
+
+  const w = 380;
+  const h = 72;
+  const padX = 10;
+  const padY = 10;
+  const vals = points.map((p) => p.mmr);
+  const min = Math.min(...vals) - 8;
+  const max = Math.max(...vals) + 8;
   const span = Math.max(1, max - min);
 
-  const coords = points.map((val, idx) => {
-    const x = pad + (idx / (points.length - 1)) * (w - pad * 2);
-    const y = h - pad - ((val - min) / span) * (h - pad * 2);
-    return { x, y, val };
+  const coords = points.map((pt, idx) => {
+    const x = padX + (idx / (points.length - 1)) * (w - padX * 2);
+    const y = h - padY - ((pt.mmr - min) / span) * (h - padY * 2);
+    return { x, y, ...pt };
   });
 
   const linePath = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c.x.toFixed(1)},${c.y.toFixed(1)}`).join(" ");
   const areaPath = `${linePath} L${coords[coords.length - 1].x.toFixed(1)},${h} L${coords[0].x.toFixed(1)},${h} Z`;
-  const delta = points[points.length - 1] - points[0];
+  const totalDelta = points[points.length - 1].mmr - points[0].mmr;
+  const activePt = hoverIdx !== null && coords[hoverIdx] ? coords[hoverIdx] : null;
 
   return (
-    <div className="rounded bg-[#0A0D14] border border-[#1B2232] p-2.5 space-y-1">
-      <div className="flex items-center justify-between text-[10px]">
-        <span className="font-semibold uppercase tracking-[0.14em] text-[#7D8599] flex items-center gap-1.5">
-          <TrendingUp className="w-3 h-3 text-[#D9FF3F]" />
-          MMR PROGRESS TRACKER ({points.length} MATCHES)
+    <div className="rounded-lg bg-[#0A0D14] border border-[#1B2232] p-3 space-y-1.5">
+      <div className="flex items-center justify-between text-[10px] gap-2">
+        <span className="font-semibold uppercase tracking-[0.14em] text-[#7D8599] flex items-center gap-1.5 truncate">
+          <TrendingUp className="w-3 h-3 text-[#D9FF3F] shrink-0" />
+          <span>
+            {modeLabel} MMR TRACKER ({matchCount} {matchCount === 1 ? "MATCH" : "MATCHES"})
+          </span>
         </span>
-        <span className={`font-mono-num font-bold ${delta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-          {delta >= 0 ? `+${delta}` : delta} MMR
-        </span>
+        {activePt ? (
+          <span className="font-mono-num font-bold text-white truncate">
+            {activePt.mmr} MMR
+            {typeof activePt.delta === "number" && (
+              <span className={`ml-1 ${activePt.delta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+                ({activePt.delta >= 0 ? `+${activePt.delta}` : activePt.delta})
+              </span>
+            )}
+            <span className="ml-1.5 text-[#8B94A7] font-normal">{activePt.label}</span>
+          </span>
+        ) : (
+          <span className={`font-mono-num font-bold shrink-0 ${totalDelta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+            {totalDelta >= 0 ? `+${totalDelta}` : totalDelta} MMR
+          </span>
+        )}
       </div>
-      <svg viewBox={`0 0 ${w} ${h}`} className="w-full h-14 overflow-visible">
+
+      <svg
+        viewBox={`0 0 ${w} ${h}`}
+        className="w-full h-16 overflow-visible"
+        onMouseLeave={() => setHoverIdx(null)}
+      >
         <defs>
           <linearGradient id="mmrCurveFill" x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor={accent} stopOpacity="0.35" />
@@ -63,123 +145,230 @@ function MmrSparkline({ points, accent }: { points: number[]; accent: string }) 
           </linearGradient>
         </defs>
         <motion.path
+          key={`${modeLabel}-area-${points.length}`}
           d={areaPath}
           fill="url(#mmrCurveFill)"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
-          transition={{ duration: 0.45 }}
+          transition={{ duration: 0.35 }}
         />
         <motion.path
+          key={`${modeLabel}-line-${points.length}`}
           d={linePath}
           fill="none"
           stroke={accent}
-          strokeWidth="2.2"
+          strokeWidth="2.3"
           strokeLinecap="round"
           strokeLinejoin="round"
           initial={{ pathLength: 0 }}
           animate={{ pathLength: 1 }}
-          transition={{ duration: 0.65, ease: "easeOut" }}
+          transition={{ duration: 0.5, ease: "easeOut" }}
         />
-        {coords.map((c, i) => (
-          <circle key={i} cx={c.x} cy={c.y} r="2.6" fill="#FFFFFF" stroke={accent} strokeWidth="1.5" />
-        ))}
+        {coords.map((c, i) => {
+          const isHovered = hoverIdx === i;
+          return (
+            <g
+              key={i}
+              onMouseEnter={() => setHoverIdx(i)}
+              className="cursor-pointer"
+            >
+              <circle cx={c.x} cy={c.y} r="9" fill="transparent" />
+              <circle
+                cx={c.x}
+                cy={c.y}
+                r={isHovered ? "4.2" : "2.8"}
+                fill={isHovered ? accent : "#FFFFFF"}
+                stroke={accent}
+                strokeWidth="1.6"
+              />
+            </g>
+          );
+        })}
       </svg>
+
+      <div className="flex items-center justify-between text-[9px] font-mono-num text-[#64748B]">
+        <span>START: {points[0].mmr} MMR</span>
+        <span>CURRENT: {points[points.length - 1].mmr} MMR</span>
+      </div>
     </div>
   );
 }
 
 export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrackerModalProps) {
   const [tilt, setTilt] = useState({ rx: 0, ry: 0, gx: 50, gy: 50 });
-  const botPlaystyles = useHubStore((s) => s.botPlaystyles);
-  const setBotPlaystyle = useHubStore((s) => s.setBotPlaystyle);
+  const [modeFilter, setModeFilter] = useState<CardModeFilter>("all");
+
+  // Reset mode filter smartly whenever switching to a different player/bot card
+  useEffect(() => {
+    if (!entry) return;
+    const allM = Array.isArray(entry.recentMatches) ? entry.recentMatches : [];
+    const c1 = allM.filter((m) => m.mode?.toLowerCase() === "1v1").length;
+    const c2 = allM.filter((m) => m.mode?.toLowerCase() === "2v2").length;
+    const c3 = allM.filter((m) => m.mode?.toLowerCase() === "3v3").length;
+    if (c1 > 0 && c1 >= c2 && c1 >= c3) setModeFilter("1v1");
+    else if (c2 > 0 && c2 >= c3) setModeFilter("2v2");
+    else if (c3 > 0) setModeFilter("3v3");
+    else setModeFilter("all");
+  }, [entry?.userId]);
 
   const stats = useMemo(() => {
     if (!entry) return null;
-    const totalGames = entry.wins + entry.losses;
+    const allMatches: TrackerMatchLog[] = Array.isArray(entry.recentMatches) ? entry.recentMatches : [];
+    const matches =
+      modeFilter === "all"
+        ? allMatches
+        : allMatches.filter((m) => String(m.mode || "").toLowerCase() === modeFilter);
+
+    const activeMmr =
+      modeFilter === "1v1"
+        ? entry.mmr1v1
+        : modeFilter === "2v2"
+          ? entry.mmr2v2
+          : modeFilter === "3v3"
+            ? entry.mmr3v3
+            : entry.peakMmr;
+
+    const modeMatchesPlayed =
+      modeFilter === "1v1"
+        ? entry.matches1v1
+        : modeFilter === "2v2"
+          ? entry.matches2v2
+          : modeFilter === "3v3"
+            ? entry.matches3v3
+            : undefined;
+
     const isRealHuman = !entry.isBot;
-    const winPct = totalGames > 0 ? Math.round((entry.wins / totalGames) * 100) : isRealHuman ? 0 : 50;
-    const consistency = isRealHuman
-      ? totalGames > 0 && typeof entry.consistency === "number" && entry.consistency > 0
+    const isUnrankedMode =
+      isRealHuman &&
+      typeof modeMatchesPlayed === "number" &&
+      isPlacementPlaylist(modeMatchesPlayed, false);
+
+    const wins =
+      modeFilter === "all"
+        ? entry.wins
+        : matches.filter((m) => m.won).length;
+    const losses =
+      modeFilter === "all"
+        ? entry.losses
+        : matches.filter((m) => !m.won).length;
+    const totalGames = wins + losses;
+    const winPct = totalGames > 0 ? Math.round((wins / totalGames) * 100) : 0;
+
+    const consistency: number | null = isRealHuman
+      ? entry.wins + entry.losses > 0 && typeof entry.consistency === "number" && entry.consistency > 0
         ? entry.consistency
-        : 0
-      : (entry.consistency ?? getHumanConsistencyForMmr(entry.peakMmr));
-    const rank = getRankFromMmr(entry.peakMmr);
+        : null
+      : (entry.consistency ?? getHumanConsistencyForMmr(activeMmr));
+
+    const rank = getRankFromMmr(activeMmr);
+
+    const modeGoals = matches.reduce((a, m) => a + (m.goals || 0), 0);
+    const modeAssists = matches.reduce((a, m) => a + (m.assists || 0), 0);
+    const modeSaves = matches.reduce((a, m) => a + (m.saves || 0), 0);
+    const modeShots = matches.reduce((a, m) => a + (m.shots || 0), 0);
+
     const gpg =
-      totalGames > 0 && typeof entry.goals === "number"
-        ? Math.round((entry.goals / totalGames) * 10) / 10
-        : isRealHuman
-          ? 0
-          : Math.round((0.8 + (entry.peakMmr / 2200) * 1.4) * 10) / 10;
+      modeFilter !== "all"
+        ? matches.length > 0
+          ? Math.round((modeGoals / matches.length) * 10) / 10
+          : 0
+        : totalGames > 0 && typeof entry.goals === "number"
+          ? Math.round((entry.goals / totalGames) * 10) / 10
+          : isRealHuman
+            ? 0
+            : Math.round((0.8 + (activeMmr / 2200) * 1.4) * 10) / 10;
     const apg =
-      totalGames > 0 && typeof entry.assists === "number"
-        ? Math.round((entry.assists / totalGames) * 10) / 10
-        : isRealHuman
-          ? 0
-          : Math.round((0.4 + (entry.peakMmr / 2200) * 0.7) * 10) / 10;
+      modeFilter !== "all"
+        ? matches.length > 0
+          ? Math.round((modeAssists / matches.length) * 10) / 10
+          : 0
+        : totalGames > 0 && typeof entry.assists === "number"
+          ? Math.round((entry.assists / totalGames) * 10) / 10
+          : isRealHuman
+            ? 0
+            : Math.round((0.4 + (activeMmr / 2200) * 0.7) * 10) / 10;
     const svpg =
-      totalGames > 0 && typeof entry.saves === "number"
-        ? Math.round((entry.saves / totalGames) * 10) / 10
-        : isRealHuman
-          ? 0
-          : Math.round((0.8 + (entry.peakMmr / 2200) * 1.5) * 10) / 10;
+      modeFilter !== "all"
+        ? matches.length > 0
+          ? Math.round((modeSaves / matches.length) * 10) / 10
+          : 0
+        : totalGames > 0 && typeof entry.saves === "number"
+          ? Math.round((entry.saves / totalGames) * 10) / 10
+          : isRealHuman
+            ? 0
+            : Math.round((0.8 + (activeMmr / 2200) * 1.5) * 10) / 10;
     const shpg =
-      totalGames > 0 && typeof entry.shots === "number"
-        ? Math.round((entry.shots / totalGames) * 10) / 10
-        : isRealHuman
-          ? 0
-          : Math.round((2.2 + (entry.peakMmr / 2200) * 3.1) * 10) / 10;
+      modeFilter !== "all"
+        ? matches.length > 0
+          ? Math.round((modeShots / matches.length) * 10) / 10
+          : 0
+        : totalGames > 0 && typeof entry.shots === "number"
+          ? Math.round((entry.shots / totalGames) * 10) / 10
+          : isRealHuman
+            ? 0
+            : Math.round((2.2 + (activeMmr / 2200) * 3.1) * 10) / 10;
 
     const rating =
       isRealHuman && totalGames === 0
         ? 0
         : computeCompetitorRating({
-            wins: entry.wins,
-            losses: entry.losses,
+            wins,
+            losses,
             goalsPerGame: gpg,
             assistsPerGame: apg,
             savesPerGame: svpg,
             shotsPerGame: shpg,
-            consistency: consistency || undefined,
-            mmr: entry.peakMmr,
+            consistency: consistency ?? undefined,
+            mmr: activeMmr,
           });
 
-    const offenseScore = Math.min(99, Math.round(35 + gpg * 20 + apg * 10 + (entry.peakMmr / 2200) * 20));
-    const defenseScore = Math.min(99, Math.round(36 + svpg * 18 + (consistency / 100) * 24));
-    const boostIq = Math.min(99, Math.round(34 + (consistency / 100) * 44 + (entry.peakMmr / 2200) * 18));
+    const consNum = consistency ?? 0;
+    const offenseScore =
+      isRealHuman && totalGames === 0
+        ? 0
+        : Math.min(99, Math.round(35 + gpg * 20 + apg * 10 + (activeMmr / 2200) * 20));
+    const defenseScore =
+      isRealHuman && totalGames === 0
+        ? 0
+        : Math.min(99, Math.round(36 + svpg * 18 + (consNum / 100) * 24));
+    const boostIq =
+      isRealHuman && totalGames === 0
+        ? 0
+        : Math.min(99, Math.round(34 + (consNum / 100) * 44 + (activeMmr / 2200) * 18));
 
     const axes: RadarAxisPoint[] = [
-      { label: "Rating 2.0", displayValue: rating.toFixed(2), value: Math.min(100, (rating / 1.8) * 100) },
-      { label: "Consistency", displayValue: `${consistency}%`, value: consistency },
-      { label: "Offense", displayValue: `${offenseScore}`, value: offenseScore },
-      { label: "Shots / G", displayValue: shpg.toFixed(1), value: Math.min(100, (shpg / 6.5) * 100) },
-      { label: "Win Rate", displayValue: `${winPct}%`, value: winPct },
-      { label: "Saves / G", displayValue: svpg.toFixed(1), value: Math.min(100, (svpg / 3.5) * 100) },
-      { label: "Defense", displayValue: `${defenseScore}`, value: defenseScore },
-      { label: "Boost IQ", displayValue: `${boostIq}`, value: boostIq },
+      { label: "Rating 2.0", displayValue: totalGames > 0 || !isRealHuman ? rating.toFixed(2) : "—", value: Math.min(100, (rating / 1.8) * 100) },
+      { label: "Consistency", displayValue: consistency !== null ? `${consistency}%` : "—", value: consNum },
+      { label: "Offense", displayValue: offenseScore > 0 ? `${offenseScore}` : "—", value: offenseScore },
+      { label: "Shots / G", displayValue: totalGames > 0 || !isRealHuman ? shpg.toFixed(1) : "—", value: Math.min(100, (shpg / 6.5) * 100) },
+      { label: "Win Rate", displayValue: totalGames > 0 ? `${winPct}%` : "—", value: winPct },
+      { label: "Saves / G", displayValue: totalGames > 0 || !isRealHuman ? svpg.toFixed(1) : "—", value: Math.min(100, (svpg / 3.5) * 100) },
+      { label: "Defense", displayValue: defenseScore > 0 ? `${defenseScore}` : "—", value: defenseScore },
+      { label: "Boost IQ", displayValue: boostIq > 0 ? `${boostIq}` : "—", value: boostIq },
     ];
 
-    const history =
-      entry.mmrHistory && entry.mmrHistory.length >= 2
-        ? entry.mmrHistory
-        : [Math.max(100, entry.peakMmr - 12), entry.peakMmr];
-
-    const matches: TrackerMatchLog[] = Array.isArray(entry.recentMatches) ? entry.recentMatches : [];
+    const historyPoints = buildModeMmrSeries(entry, modeFilter, matches);
+    const botModes = entry.isBot ? getBotSupportedModes(entry.userId, entry.botEngine) : (["1v1", "2v2", "3v3"] as const);
 
     return {
+      activeMmr,
+      wins,
+      losses,
       totalGames,
       winPct,
       consistency,
       rank,
-      gpg,
-      apg,
-      svpg,
-      shpg,
+      isUnrankedMode,
+      modeMatchesPlayed,
       rating,
       axes,
-      history,
+      historyPoints,
       matches,
+      botModes,
     };
-  }, [entry]);
+  }, [entry, modeFilter]);
+
+  const modeLabel = modeFilter === "all" ? "OVERALL" : modeFilter.toUpperCase();
 
   return (
     <AnimatePresence>
@@ -209,18 +398,17 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
               <X className="w-4 h-4" />
             </button>
 
-            <div className="grid grid-cols-1 lg:grid-cols-[1.02fr_1fr] gap-5 items-stretch">
-              {/* LEFT COLUMN: Animated Holographic Pro Card + Recent Match Log + MMR Sparkline */}
+            <div className="grid grid-cols-1 lg:grid-cols-[1.05fr_1fr] gap-5 items-stretch">
+              {/* LEFT COLUMN: Interactive Mode-Switchable Identity Card + Per-Mode MMR Graph + Recent Matches */}
               <div className="flex flex-col gap-4">
-                {/* Interactive 3D-Tilt Pro Identity Card (HLTV x FC 27 Style) */}
                 <motion.div
                   onMouseMove={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();
                     const px = (e.clientX - rect.left) / rect.width;
                     const py = (e.clientY - rect.top) / rect.height;
                     setTilt({
-                      rx: (0.5 - py) * 7,
-                      ry: (px - 0.5) * 9,
+                      rx: (0.5 - py) * 6,
+                      ry: (px - 0.5) * 8,
                       gx: Math.round(px * 100),
                       gy: Math.round(py * 100),
                     });
@@ -234,7 +422,7 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
                   }}
                   className="relative rounded-xl border border-[#293349] p-5 overflow-hidden shadow-xl"
                 >
-                  {/* Top Row: Role & Real Player / Bot Badge + Rank Emblem */}
+                  {/* Top Row: Identity Badge + Rank Emblem */}
                   <div className="flex items-start justify-between gap-4">
                     <div className="space-y-2 min-w-0">
                       <div className="flex items-center gap-2 flex-wrap">
@@ -260,8 +448,11 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
                           {entry.displayName}
                         </h2>
                         <div className="text-xs text-[#9AA6BD] mt-1 font-mono-num">
-                          #{entry.rank} Global · {formatRankDisplay(stats.rank)} ·{" "}
-                          <span className="text-white font-semibold">{entry.peakMmr} Peak MMR</span>
+                          #{entry.rank} Global ·{" "}
+                          {stats.isUnrankedMode
+                            ? `Unranked (${stats.modeMatchesPlayed}/${PLACEMENT_MATCHES_REQUIRED})`
+                            : formatRankDisplay(stats.rank)}{" "}
+                          · <span className="text-white font-semibold">{stats.activeMmr} {modeLabel} MMR</span>
                         </div>
                       </div>
                     </div>
@@ -269,103 +460,140 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
                     <div className="flex flex-col items-end gap-1.5 shrink-0">
                       <RankEmblem rank={stats.rank} size="lg" />
                       <div className="px-2 py-0.5 rounded bg-[#0A0E16]/90 border border-[#263147] font-mono-num text-xs font-bold text-[#D9FF3F]">
-                        {stats.rating.toFixed(2)} RTG
+                        {stats.totalGames > 0 || entry.isBot ? `${stats.rating.toFixed(2)} RTG` : "— RTG"}
                       </div>
                     </div>
                   </div>
 
-                  {/* Playlist MMR Strip + Human Consistency Bar */}
+                  {/* Interactive Mode Selector Tiles — Click 1V1, 2V2, 3V3, or ALL to inspect each mode's live MMR graph! */}
                   <div className="grid grid-cols-4 gap-2 mt-5 pt-4 border-t border-white/10">
-                    {[
-                      ["1V1", entry.mmr1v1],
-                      ["2V2", entry.mmr2v2],
-                      ["3V3", entry.mmr3v3],
-                      ["TROPHIES", entry.tournamentWins],
-                    ].map(([lbl, val]) => (
-                      <div key={String(lbl)} className="rounded bg-[#0A0D14]/80 border border-white/8 px-2.5 py-2 text-center">
-                        <div className="text-[9px] font-semibold uppercase tracking-widest text-[#7F8BA3]">{lbl}</div>
-                        <div className="font-fc text-base text-white tabular-nums mt-0.5 flex items-center justify-center gap-1">
-                          {lbl === "TROPHIES" && <Trophy className="w-3 h-3 text-[#D9FF3F]" />}
-                          <span>{val}</span>
-                        </div>
+                    {(
+                      [
+                        { id: "1v1" as const, lbl: "1V1", val: entry.mmr1v1, supported: stats.botModes.includes("1v1") },
+                        { id: "2v2" as const, lbl: "2V2", val: entry.mmr2v2, supported: stats.botModes.includes("2v2") },
+                        { id: "3v3" as const, lbl: "3V3", val: entry.mmr3v3, supported: stats.botModes.includes("3v3") },
+                      ]
+                    ).map((tile) => {
+                      const active = modeFilter === tile.id;
+                      return (
+                        <button
+                          key={tile.id}
+                          type="button"
+                          disabled={!tile.supported}
+                          onClick={() => setModeFilter(active ? "all" : tile.id)}
+                          title={tile.supported ? `View ${tile.lbl} MMR graph & match log` : `Not eligible for ${tile.lbl}`}
+                          className={`rounded px-2.5 py-2 text-center border transition-all press-scale ${
+                            active
+                              ? "bg-[#D9FF3F]/15 border-[#D9FF3F] shadow-[0_0_16px_rgba(217,255,63,0.18)]"
+                              : tile.supported
+                                ? "bg-[#0A0D14]/80 border-white/10 hover:border-white/30"
+                                : "bg-[#0A0D14]/40 border-white/5 opacity-35 cursor-not-allowed"
+                          }`}
+                        >
+                          <div className={`text-[9px] font-semibold uppercase tracking-widest ${active ? "text-[#D9FF3F]" : "text-[#7F8BA3]"}`}>
+                            {tile.lbl}
+                          </div>
+                          <div className="font-fc text-base text-white tabular-nums mt-0.5">
+                            {tile.supported ? tile.val : "—"}
+                          </div>
+                        </button>
+                      );
+                    })}
+
+                    <button
+                      type="button"
+                      onClick={() => setModeFilter("all")}
+                      title="Show combined overview across all modes"
+                      className={`rounded px-2.5 py-2 text-center border transition-all press-scale ${
+                        modeFilter === "all"
+                          ? "bg-[#D9FF3F]/15 border-[#D9FF3F]"
+                          : "bg-[#0A0D14]/80 border-white/10 hover:border-white/30"
+                      }`}
+                    >
+                      <div className={`text-[9px] font-semibold uppercase tracking-widest ${modeFilter === "all" ? "text-[#D9FF3F]" : "text-[#7F8BA3]"}`}>
+                        ALL · CUPS
                       </div>
-                    ))}
+                      <div className="font-fc text-base text-white tabular-nums mt-0.5 flex items-center justify-center gap-1">
+                        <Trophy className="w-3 h-3 text-[#D9FF3F]" />
+                        <span>{entry.tournamentWins}</span>
+                      </div>
+                    </button>
                   </div>
 
-                  {/* Human-Like Consistency Meter */}
+                  {/* Real Consistency Meter */}
                   <div className="mt-3.5 flex items-center justify-between gap-3 bg-[#0A0D14]/75 rounded px-3 py-2 border border-white/8">
                     <div className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#9AA6BD]">
                       <ShieldCheck className="w-3.5 h-3.5 text-emerald-400" />
-                      <span>Human Consistency</span>
+                      <span>{entry.isBot ? "AI Consistency" : "Real Consistency"}</span>
                     </div>
-                    <div className="flex items-center gap-2.5 flex-1 max-w-[200px]">
-                      <div className="h-1.5 flex-1 rounded-full bg-[#1C2333] overflow-hidden">
-                        <motion.div
-                          className="h-full rounded-full"
-                          initial={{ width: 0 }}
-                          animate={{ width: `${stats.consistency}%` }}
-                          transition={{ duration: 0.6, ease: "easeOut" }}
-                          style={{
-                            backgroundColor:
-                              stats.consistency >= 95
-                                ? "#D9FF3F"
-                                : stats.consistency >= 80
-                                  ? "#22C55E"
-                                  : "#38BDF8",
-                          }}
-                        />
+                    {stats.consistency === null ? (
+                      <span className="font-mono-num text-xs text-[#64748B]">Play matches to measure</span>
+                    ) : (
+                      <div className="flex items-center gap-2.5 flex-1 max-w-[200px]">
+                        <div className="h-1.5 flex-1 rounded-full bg-[#1C2333] overflow-hidden">
+                          <motion.div
+                            className="h-full rounded-full"
+                            initial={{ width: 0 }}
+                            animate={{ width: `${stats.consistency}%` }}
+                            transition={{ duration: 0.6, ease: "easeOut" }}
+                            style={{
+                              backgroundColor:
+                                stats.consistency >= 95
+                                  ? "#D9FF3F"
+                                  : stats.consistency >= 80
+                                    ? "#22C55E"
+                                    : "#38BDF8",
+                            }}
+                          />
+                        </div>
+                        <span className="font-mono-num text-xs font-bold text-white w-9 text-right">
+                          {stats.consistency}%
+                        </span>
                       </div>
-                      <span className="font-mono-num text-xs font-bold text-white w-9 text-right">
-                        {stats.consistency}%
-                      </span>
-                    </div>
+                    )}
                   </div>
 
-                  {/* Interactive Bot Playstyle Customizer */}
+                  {/* Read-only Adaptive AI Playstyle Info (Manual Playstyle Editing Removed) */}
                   {entry.isBot && (
                     <div className="mt-2.5 flex items-center justify-between gap-3 bg-[#0A0D14]/75 rounded px-3 py-2 border border-white/8">
-                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9AA6BD]">
-                        Bot Playstyle
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-[#9AA6BD] flex items-center gap-1.5">
+                        <Cpu className="w-3.5 h-3.5 text-[#D9FF3F]" />
+                        <span>Adaptive Playstyle</span>
                       </span>
-                      <select
-                        value={botPlaystyles[entry.userId] || (entry.role as BotPlaystyle) || "Balanced"}
-                        onChange={(e) => setBotPlaystyle(entry.userId, e.target.value as BotPlaystyle)}
-                        className="h-7 px-2 rounded bg-[#141925] border border-[#2A3348] text-[11px] font-medium text-[#D9FF3F] focus:outline-none focus:border-[#D9FF3F]"
-                      >
-                        {BOT_PLAYSTYLES.map((style) => (
-                          <option key={style} value={style} className="bg-[#0B0E16] text-white">
-                            {style}
-                          </option>
-                        ))}
-                      </select>
+                      <span className="text-[11px] font-medium text-[#D9FF3F]">
+                        Auto-adapts to your Coach weak points
+                      </span>
                     </div>
                   )}
                 </motion.div>
 
-                {/* MMR Progression Sparkline */}
+                {/* Per-Mode Interactive MMR Progression Graph */}
                 <MmrSparkline
-                  points={stats.history}
+                  points={stats.historyPoints}
                   accent={entry.isBot ? "#22C55E" : "#D9FF3F"}
+                  modeLabel={modeLabel}
+                  matchCount={stats.matches.length}
                 />
 
-                {/* HLTV-Style Recent Match History Table */}
+                {/* Per-Mode Recent Tracked Matches */}
                 <div className="rounded-xl border border-[#1E2536] bg-[#0D111A] overflow-hidden flex-1">
                   <div className="px-4 py-2.5 border-b border-[#1A2130] flex items-center justify-between text-[10px] font-semibold uppercase tracking-[0.15em] text-[#7D8599]">
-                    <span>RECENT TRACKED MATCHES</span>
+                    <span>RECENT {modeLabel} MATCHES</span>
                     <span className="font-mono-num text-[#C4CBD9]">
-                      {entry.wins}W – {entry.losses}L ({stats.winPct}%)
+                      {stats.wins}W – {stats.losses}L{stats.totalGames > 0 ? ` (${stats.winPct}%)` : ""}
                     </span>
                   </div>
                   {stats.matches.length === 0 ? (
                     <div className="p-6 text-center text-xs text-[#7D8599]">
-                      No matches logged yet since Season 1 reset. Play against or alongside{" "}
-                      <span className="text-white font-medium">{entry.displayName}</span> to track live stats here.
+                      No {modeFilter === "all" ? "" : `${modeLabel} `}matches logged yet this season. Play{" "}
+                      {modeFilter === "all" ? "matches" : modeLabel} to track live stats for{" "}
+                      <span className="text-white font-medium">{entry.displayName}</span> here.
                     </div>
                   ) : (
                     <table className="w-full text-left border-collapse text-xs">
                       <thead>
                         <tr className="border-b border-[#181F2E] text-[10px] uppercase tracking-wider text-[#667185] bg-[#0A0D14]">
-                          <th className="py-2 px-3">Score</th>
+                          <th className="py-2 px-3">Result</th>
                           <th className="py-2 px-3">Opponent</th>
                           <th className="py-2 px-3">Mode</th>
                           <th className="py-2 px-3 text-right">G-A-S</th>
@@ -377,13 +605,14 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
                           <tr key={`${m.ts}-${i}`} className="hover:bg-[#131926]">
                             <td className="py-2 px-3">
                               <span
-                                className={`inline-block min-w-[48px] text-center px-2 py-0.5 rounded font-fc text-xs ${
+                                className={`inline-flex items-center justify-center gap-1 min-w-[58px] px-2 py-0.5 rounded font-fc text-xs ${
                                   m.won
                                     ? "bg-emerald-500/20 border border-emerald-400/40 text-emerald-300"
                                     : "bg-rose-500/20 border border-rose-400/40 text-rose-300"
                                 }`}
                               >
-                                {m.score}
+                                <span className="text-[9px] opacity-80">{m.won ? "W" : "L"}</span>
+                                <span>{m.score}</span>
                               </span>
                             </td>
                             <td className="py-2 px-3 text-white font-medium truncate max-w-[130px]">
@@ -411,13 +640,19 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
                 </div>
               </div>
 
-              {/* RIGHT COLUMN: HLTV 8-Axis Radar Stat Card */}
-              <RadarStatChart
-                axes={stats.axes}
-                accentColor={entry.isBot ? "#22C55E" : "#D9FF3F"}
-                subtitle={`${entry.isBot ? `AI Role: ${entry.role || "All-Rounder"}` : "Verified Real Player"} · ${stats.consistency}% Consistency`}
-                footerTitle={`KICKOFF HUB · ${stats.rank.tierName.toUpperCase()}`}
-              />
+              {/* RIGHT COLUMN: 8-Axis Animated Radar Performance Profile */}
+              <div className="flex">
+                <RadarStatChart
+                  axes={stats.axes}
+                  accentColor={entry.isBot ? "#22C55E" : "#D9FF3F"}
+                  subtitle={
+                    entry.isBot
+                      ? `${modeLabel} · Adaptive AI · ${stats.consistency ?? 0}% Consistency`
+                      : `${modeLabel} · Verified Real Player · ${stats.consistency !== null ? `${stats.consistency}% Consistency` : "Unmeasured Consistency"}`
+                  }
+                  footerTitle={`KICKOFF HUB · ${modeLabel} · ${stats.isUnrankedMode ? "UNRANKED" : stats.rank.tierName.toUpperCase()}`}
+                />
+              </div>
             </div>
           </motion.div>
         </motion.div>

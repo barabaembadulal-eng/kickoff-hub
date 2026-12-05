@@ -22,6 +22,8 @@ export interface InGameHudPayload {
   activePlaySeconds: number;
   isOvertime: boolean;
   isPaused: boolean;
+  matchPhase?: number;
+  kickoffLabel?: string;
   forfeitUnlocked: boolean;
   forfeitUnlockInSec: number;
   isSpectator?: boolean;

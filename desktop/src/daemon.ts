@@ -585,7 +585,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.0.0",
+          appVersion: "2.1.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -794,16 +794,45 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           matchesPlayed: plRec?.matchesPlayed ?? 0,
           isCasual: playlist.startsWith("casual"),
         });
+        const hist = career.matchHistory || [];
+        const histCount = Math.max(1, hist.length);
+        const totalCareerMatches = Math.max(career.lifetimeStats?.totalMatches ?? 0, hist.length);
+        const totalCareerWins = Math.max(
+          career.lifetimeStats?.totalWins ?? 0,
+          hist.filter((m) => m.won).length
+        );
+        const weakPointCounts: Record<string, number> = {};
+        for (const m of hist.slice(0, 12)) {
+          for (const wp of m.weakPoints || []) {
+            if (wp.severity === "strength") continue;
+            weakPointCounts[wp.id] = (weakPointCounts[wp.id] || 0) + (wp.severity === "critical" ? 2 : 1);
+          }
+        }
+        const playerAdaptiveStats = {
+          matchesPlayed: totalCareerMatches,
+          winRatePct: totalCareerMatches > 0 ? Math.round((totalCareerWins / totalCareerMatches) * 100) : 50,
+          avgGoalsPerMatch:
+            hist.length > 0 ? hist.reduce((a, m) => a + (m.scoreboard?.goals || 0), 0) / histCount : 0,
+          avgSavesPerMatch:
+            hist.length > 0 ? hist.reduce((a, m) => a + (m.scoreboard?.saves || 0), 0) / histCount : 0,
+          avgSpeedUu:
+            hist.length > 0 ? hist.reduce((a, m) => a + (m.metrics?.avgSpeedUu || 1250), 0) / histCount : 1250,
+          zeroBoostPct:
+            hist.length > 0 ? hist.reduce((a, m) => a + (m.metrics?.zeroBoostPct || 10), 0) / histCount : 10,
+          weakPointCounts,
+        };
+
+        // 100% Weak-Point-Adaptive Randomized Bot Style (manual playstyle overrides removed!)
+        const adaptivePreferredStyle = pickAdaptiveBotStyle({
+          botMmr: matchmakingTargetMmr,
+          mode,
+          playerStats: playerAdaptiveStats,
+        });
+
         const liveBotMmrs: Record<string, number> =
           body.liveBotMmrs && typeof body.liveBotMmrs === "object"
             ? (body.liveBotMmrs as Record<string, number>)
             : {};
-        const botPlaystyles: Record<string, string> =
-          body.botPlaystyles && typeof body.botPlaystyles === "object"
-            ? (body.botPlaystyles as Record<string, string>)
-            : {};
-        const globalBotPlaystyle =
-          typeof body.globalBotPlaystyle === "string" ? body.globalBotPlaystyle : "";
         const installedBots = scanInstalledBots();
         const needBlueBots = Math.max(0, teamSize - squadBlueHumans);
         const needOrangeBots = Math.max(0, teamSize - squadOrangeHumans);
@@ -821,7 +850,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           mode,
           installedBots,
           liveBotMmrs,
-          preferredPlaystyle: globalBotPlaystyle || undefined,
+          preferredPlaystyle: adaptivePreferredStyle,
           brokenBotModes,
         });
         const orangeAssigned = selectMmrMatchedBots({
@@ -832,7 +861,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           excludeGamertags: blueAssigned.map((b) => b.gamertag),
           excludeBotIds: blueAssigned.map((b) => b.botId),
           liveBotMmrs,
-          preferredPlaystyle: globalBotPlaystyle || undefined,
+          preferredPlaystyle: adaptivePreferredStyle,
           brokenBotModes,
         });
 
@@ -858,26 +887,6 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             ? Math.round(orangeAssigned.reduce((a, b) => a + b.estimatedMmr, 0) / orangeAssigned.length)
             : playerMmr;
 
-        const hist = career.matchHistory || [];
-        const histCount = Math.max(1, hist.length);
-        const totalCareerMatches = Math.max(career.lifetimeStats?.totalMatches ?? 0, hist.length);
-        const totalCareerWins = Math.max(
-          career.lifetimeStats?.totalWins ?? 0,
-          hist.filter((m) => m.won).length
-        );
-        const playerAdaptiveStats = {
-          matchesPlayed: totalCareerMatches,
-          winRatePct: totalCareerMatches > 0 ? Math.round((totalCareerWins / totalCareerMatches) * 100) : 50,
-          avgGoalsPerMatch:
-            hist.length > 0 ? hist.reduce((a, m) => a + (m.scoreboard?.goals || 0), 0) / histCount : 0,
-          avgSavesPerMatch:
-            hist.length > 0 ? hist.reduce((a, m) => a + (m.scoreboard?.saves || 0), 0) / histCount : 0,
-          avgSpeedUu:
-            hist.length > 0 ? hist.reduce((a, m) => a + (m.metrics?.avgSpeedUu || 1250), 0) / histCount : 1250,
-          zeroBoostPct:
-            hist.length > 0 ? hist.reduce((a, m) => a + (m.metrics?.zeroBoostPct || 10), 0) / histCount : 10,
-        };
-
         const botParticipants = [
           ...blueAssigned.map((b) => ({
             botId: b.botId,
@@ -887,14 +896,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             mmrBefore: b.estimatedMmr,
             consistency: b.consistency,
             role: b.role,
-            playstyle:
-              botPlaystyles[b.botId] ||
-              pickAdaptiveBotStyle({
-                botMmr: b.estimatedMmr,
-                botEngine: b.botName,
-                mode,
-                playerStats: playerAdaptiveStats,
-              }),
+            playstyle: pickAdaptiveBotStyle({
+              botMmr: b.estimatedMmr,
+              botEngine: b.botName,
+              mode,
+              playerStats: playerAdaptiveStats,
+            }),
           })),
           ...orangeAssigned.map((b) => ({
             botId: b.botId,
@@ -904,14 +911,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             mmrBefore: b.estimatedMmr,
             consistency: b.consistency,
             role: b.role,
-            playstyle:
-              botPlaystyles[b.botId] ||
-              pickAdaptiveBotStyle({
-                botMmr: b.estimatedMmr,
-                botEngine: b.botName,
-                mode,
-                playerStats: playerAdaptiveStats,
-              }),
+            playstyle: pickAdaptiveBotStyle({
+              botMmr: b.estimatedMmr,
+              botEngine: b.botName,
+              mode,
+              playerStats: playerAdaptiveStats,
+            }),
           })),
         ];
 

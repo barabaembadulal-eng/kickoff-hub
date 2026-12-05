@@ -979,6 +979,8 @@ export function pickAdaptiveBotStyle(params: {
     avgSavesPerMatch: number;
     avgSpeedUu: number;
     zeroBoostPct: number;
+    /** Aggregated counts of real Coach weak-point IDs across the player's recent matches */
+    weakPointCounts?: Record<string, number>;
   };
   rng?: () => number;
 }): BotPlaystyle {
@@ -991,26 +993,50 @@ export function pickAdaptiveBotStyle(params: {
 
   const weights = new Map<BotPlaystyle, number>();
   for (const s of supported) weights.set(s, 1.0);
+  const boost = (style: BotPlaystyle, amount: number) => {
+    if (weights.has(style)) {
+      weights.set(style, (weights.get(style) || 1) + amount);
+    }
+  };
 
   const st = params.playerStats;
   if (st && st.matchesPlayed > 0) {
-    // High-scoring offensive player -> challenge them with Defensive Anchor / Demo / Mechanical variety
+    // 1. Real Coach Weak-Point Counter-Targeting (trains the player directly on their actual leaks!)
+    const wp = st.weakPointCounts || {};
+    if ((wp.boost_starved || 0) > 0 || (wp.boost_hoarding || 0) > 0) {
+      boost("Demo / Disruptor", 2.4);
+      boost("Aggressive Striker", 1.4);
+    }
+    if ((wp.zero_saves_under_pressure || 0) > 0 || (wp.goal_line_defense || 0) > 0 || (wp.overcommit_goals || 0) > 0) {
+      boost("Aggressive Striker", 2.6);
+      boost("Mechanical Carry", 2.0);
+    }
+    if ((wp.shot_conversion || 0) > 0 || (wp.low_shot_pressure || 0) > 0) {
+      boost("Defensive Anchor", 2.5);
+    }
+    if ((wp.double_commit || 0) > 0 || (wp.trapped_defensive_third || 0) > 0) {
+      boost("Passing Playmaker", 2.5);
+      boost("Aggressive Striker", 1.2);
+    }
+    if ((wp.kickoff_conceded || 0) > 0 || (wp.low_momentum || 0) > 0) {
+      boost("Aggressive Striker", 1.8);
+      boost("Demo / Disruptor", 1.6);
+    }
+
+    // 2. Career stat-profile counter-weights
     if (st.avgGoalsPerMatch >= 3.2) {
-      if (weights.has("Defensive Anchor")) weights.set("Defensive Anchor", (weights.get("Defensive Anchor") || 1) + 1.5);
+      boost("Defensive Anchor", 1.5);
     }
-    // High-save defensive player -> test their defense with Aggressive Striker / Passing Playmaker pressure
     if (st.avgSavesPerMatch >= 2.2) {
-      if (weights.has("Aggressive Striker")) weights.set("Aggressive Striker", (weights.get("Aggressive Striker") || 1) + 1.3);
-      if (weights.has("Passing Playmaker")) weights.set("Passing Playmaker", (weights.get("Passing Playmaker") || 1) + 1.4);
+      boost("Aggressive Striker", 1.3);
+      boost("Passing Playmaker", 1.4);
     }
-    // Player runs out of boost often -> pressure boost management with Demo / Disruptor & Aggressive Striker
     if (st.zeroBoostPct >= 15) {
-      if (weights.has("Demo / Disruptor")) weights.set("Demo / Disruptor", (weights.get("Demo / Disruptor") || 1) + 1.2);
-      if (weights.has("Aggressive Striker")) weights.set("Aggressive Striker", (weights.get("Aggressive Striker") || 1) + 0.9);
+      boost("Demo / Disruptor", 1.4);
+      boost("Aggressive Striker", 0.9);
     }
-    // Fast / hot-streak player -> mix in Mechanical Carry
     if (st.winRatePct >= 62 || st.avgSpeedUu >= 1500) {
-      if (weights.has("Mechanical Carry")) weights.set("Mechanical Carry", (weights.get("Mechanical Carry") || 1) + 1.6);
+      boost("Mechanical Carry", 1.8);
     }
   }
 

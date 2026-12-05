@@ -21,7 +21,7 @@ import { PublicServersView } from "./views/PublicServersView";
 import { useHubStore } from "./store/hubStore";
 import { useGamepadAndShortcuts } from "./hooks/useGamepad";
 import type { LeaderboardEntry } from "./types/hub";
-import { computeCompetitorRating, getHumanConsistencyForMmr } from "./lib/mmrEngine";
+import { computeCompetitorRating, computeRealPlayerConsistency } from "./lib/mmrEngine";
 
 export function App() {
   const activeTab = useHubStore((s) => s.activeTab);
@@ -56,30 +56,35 @@ export function App() {
     const assists = history.reduce((a, m) => a + (m.scoreboard?.assists || 0), 0);
     const saves = history.reduce((a, m) => a + (m.scoreboard?.saves || 0), 0);
     const shots = history.reduce((a, m) => a + (m.scoreboard?.shots || 0), 0);
-    const recentMatches = history.slice(0, 12).map((m) => ({
-      score: `${m.blueScore}-${m.orangeScore}`,
-      won: m.won,
-      opponent: m.opponents?.[0] || "Custom Bot",
-      arena: m.arena || "Stadium_P",
-      mode: m.mode || "2v2",
-      goals: m.scoreboard?.goals || 0,
-      assists: m.scoreboard?.assists || 0,
-      saves: m.scoreboard?.saves || 0,
-      shots: m.scoreboard?.shots || 0,
-      rating: computeCompetitorRating({
-        wins: m.won ? 1 : 0,
-        losses: m.won ? 0 : 1,
-        goalsPerGame: m.scoreboard?.goals || 0,
-        assistsPerGame: m.scoreboard?.assists || 0,
-        savesPerGame: m.scoreboard?.saves || 0,
-        shotsPerGame: m.scoreboard?.shots || 0,
-        mmr: m.mmrAfter,
-      }),
-      mmrDelta: m.mmrDelta,
-      mmrAfter: m.mmrAfter,
-      ts: m.timestamp,
-    }));
-    const mmrHistory = [...history].reverse().slice(-24).map((m) => m.mmrAfter);
+    const recentMatches = history.slice(0, 30).map((m) => {
+      const mySc = m.humanTeam === 1 ? m.orangeScore : m.blueScore;
+      const oppSc = m.humanTeam === 1 ? m.blueScore : m.orangeScore;
+      return {
+        score: `${mySc}-${oppSc}`,
+        won: m.won,
+        opponent: m.opponents?.[0] || "Custom Bot",
+        arena: m.arena || "Stadium_P",
+        mode: m.mode || "2v2",
+        goals: m.scoreboard?.goals || 0,
+        assists: m.scoreboard?.assists || 0,
+        saves: m.scoreboard?.saves || 0,
+        shots: m.scoreboard?.shots || 0,
+        rating: computeCompetitorRating({
+          wins: m.won ? 1 : 0,
+          losses: m.won ? 0 : 1,
+          goalsPerGame: m.scoreboard?.goals || 0,
+          assistsPerGame: m.scoreboard?.assists || 0,
+          savesPerGame: m.scoreboard?.saves || 0,
+          shotsPerGame: m.scoreboard?.shots || 0,
+          mmr: m.mmrAfter,
+        }),
+        mmrDelta: m.mmrDelta,
+        mmrAfter: m.mmrAfter,
+        ts: m.timestamp,
+      };
+    });
+    const mmrHistory = [...history].reverse().slice(-30).map((m) => m.mmrAfter);
+    const realConsistency = computeRealPlayerConsistency(history);
     return {
       rank: leaderboard.filter((e) => e.peakMmr > peakMmr).length + 1,
       userId: profile?.userId || "local-player",
@@ -89,6 +94,9 @@ export function App() {
       mmr1v1: m1,
       mmr2v2: m2,
       mmr3v3: m3,
+      matches1v1: pls.ranked_1v1?.matchesPlayed ?? 0,
+      matches2v2: pls.ranked_2v2?.matchesPlayed ?? 0,
+      matches3v3: pls.ranked_3v3?.matchesPlayed ?? 0,
       peakMmr,
       wins,
       losses,
@@ -96,13 +104,13 @@ export function App() {
       online: true,
       isBot: false,
       role: "Competitor",
-      consistency: getHumanConsistencyForMmr(peakMmr),
+      consistency: realConsistency,
       goals,
       assists,
       saves,
       shots,
       recentMatches,
-      mmrHistory: mmrHistory.length > 0 ? mmrHistory : [peakMmr],
+      mmrHistory,
       platform: profile?.platform,
       platformId: profile?.platformId,
       platformHandle: profile?.platformHandle,

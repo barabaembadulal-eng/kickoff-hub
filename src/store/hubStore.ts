@@ -747,10 +747,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
   myStatsModalOpen: false,
   setMyStatsModalOpen: (myStatsModalOpen) => set({ myStatsModalOpen }),
   globalBotPlaystyle: loadLocalPref<BotPlaystyle>("globalBotPlaystyle", "Balanced"),
-  setGlobalBotPlaystyle: (style) => {
-    saveLocalPref("globalBotPlaystyle", style);
-    set({ globalBotPlaystyle: style });
-    toast.success(`Bot playstyle set to ${style}`);
+  setGlobalBotPlaystyle: () => {
+    // Bot playstyle is 100% adaptive based on the player's real Coach weak points
   },
   matchFormat: loadLocalPref<MatchLengthFormat>("matchFormat", "long"),
   setMatchFormat: (format) => {
@@ -758,13 +756,9 @@ export const useHubStore = create<HubStore>((set, get) => ({
     saveLocalPref("matchFormat", clean);
     set({ matchFormat: clean });
   },
-  botPlaystyles: loadLocalPref<Record<string, BotPlaystyle>>("botPlaystyles", {}),
-  setBotPlaystyle: (botId, style) => {
-    const next = { ...get().botPlaystyles, [botId]: style };
-    saveLocalPref("botPlaystyles", next);
-    set({ botPlaystyles: next });
-    sendSignalingReliable({ type: "SET_BOT_PLAYSTYLE", botId, playstyle: style });
-    toast.success(`Updated bot playstyle to ${style}`);
+  botPlaystyles: {},
+  setBotPlaystyle: () => {
+    // Bot playstyle is 100% adaptive based on the player's real Coach weak points
   },
   submitBotVote: async (payload) => {
     try {
@@ -830,35 +824,39 @@ export const useHubStore = create<HubStore>((set, get) => ({
     const assists = history.reduce((acc, m) => acc + (m.scoreboard?.assists || 0), 0);
     const saves = history.reduce((acc, m) => acc + (m.scoreboard?.saves || 0), 0);
     const shots = history.reduce((acc, m) => acc + (m.scoreboard?.shots || 0), 0);
-    const recentMatches = history.slice(0, 10).map((m) => ({
-      score: `${m.blueScore}-${m.orangeScore}`,
-      won: m.won,
-      opponent: (m.opponents || []).slice(0, 2).join(", ") || "Opponents",
-      arena: m.arena || "Stadium_P",
-      mode: m.mode || "2v2",
-      goals: m.scoreboard?.goals || 0,
-      assists: m.scoreboard?.assists || 0,
-      saves: m.scoreboard?.saves || 0,
-      shots: m.scoreboard?.shots || 0,
-      rating:
-        Math.round(
-          Math.max(
-            0.55,
-            Math.min(
-              1.95,
-              (m.won ? 1.05 : 0.78) +
-                (m.scoreboard?.goals || 0) * 0.12 +
-                (m.scoreboard?.assists || 0) * 0.08 +
-                (m.scoreboard?.saves || 0) * 0.09
-            )
-          ) * 100
-        ) / 100,
-      mmrDelta: m.mmrDelta || 0,
-      mmrAfter: m.mmrAfter || 600,
-      ts: m.timestamp || Date.now(),
-    }));
+    const recentMatches = history.slice(0, 30).map((m) => {
+      const mySc = m.humanTeam === 1 ? m.orangeScore : m.blueScore;
+      const oppSc = m.humanTeam === 1 ? m.blueScore : m.orangeScore;
+      return {
+        score: `${mySc}-${oppSc}`,
+        won: m.won,
+        opponent: (m.opponents || []).slice(0, 2).join(", ") || "Opponents",
+        arena: m.arena || "Stadium_P",
+        mode: m.mode || "2v2",
+        goals: m.scoreboard?.goals || 0,
+        assists: m.scoreboard?.assists || 0,
+        saves: m.scoreboard?.saves || 0,
+        shots: m.scoreboard?.shots || 0,
+        rating:
+          Math.round(
+            Math.max(
+              0.55,
+              Math.min(
+                1.95,
+                (m.won ? 1.05 : 0.78) +
+                  (m.scoreboard?.goals || 0) * 0.12 +
+                  (m.scoreboard?.assists || 0) * 0.08 +
+                  (m.scoreboard?.saves || 0) * 0.09
+              )
+            ) * 100
+          ) / 100,
+        mmrDelta: m.mmrDelta || 0,
+        mmrAfter: m.mmrAfter || 600,
+        ts: m.timestamp || Date.now(),
+      };
+    });
     const mmrHistory = [...history]
-      .slice(0, 20)
+      .slice(0, 30)
       .reverse()
       .map((m) => m.mmrAfter)
       .filter((v) => Number.isFinite(v));

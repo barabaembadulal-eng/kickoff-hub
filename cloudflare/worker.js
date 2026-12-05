@@ -465,7 +465,7 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
-          version: "2.0.0",
+          version: "2.1.0",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           onlineUsers: online,
@@ -730,10 +730,10 @@ export class KickoffHubDO extends DurableObject {
     const saves = Math.max(0, Math.round(Number(stats.saves ?? existing?.saves ?? 0)));
     const shots = Math.max(0, Math.round(Number(stats.shots ?? existing?.shots ?? 0)));
     const recentMatchesJson = Array.isArray(stats.recentMatches)
-      ? JSON.stringify(stats.recentMatches.slice(0, 12))
+      ? JSON.stringify(stats.recentMatches.slice(0, 30))
       : existing?.recent_matches_json || "[]";
     const mmrHistoryJson = Array.isArray(stats.mmrHistory) && stats.mmrHistory.length > 0
-      ? JSON.stringify(stats.mmrHistory.slice(-24))
+      ? JSON.stringify(stats.mmrHistory.slice(-30))
       : existing?.mmr_history_json || JSON.stringify([peakMmr]);
 
     const platform = normalizePlatform(stats.platform ?? profile.platform ?? existing?.platform ?? "");
@@ -2688,17 +2688,7 @@ export class KickoffHubDO extends DurableObject {
       }
 
       case "SET_BOT_PLAYSTYLE": {
-        const botId = String(msg.botId || "").trim();
-        const playstyle = String(msg.playstyle || "").trim().slice(0, 32);
-        if (botId.startsWith("bot:") && playstyle) {
-          this.ctx.storage.sql.exec(
-            "UPDATE leaderboard SET role = ?, updated_at = ? WHERE user_id = ? AND is_bot = 1",
-            playstyle,
-            Date.now(),
-            botId
-          );
-          this.broadcastLeaderboard();
-        }
+        // Manual bot playstyle editing removed in v2.1.0 — bots adapt automatically to each player's Coach weak points!
         break;
       }
 

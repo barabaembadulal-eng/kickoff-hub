@@ -2,7 +2,7 @@ import { motion } from "motion/react";
 import { Download, Maximize2, Power, Settings, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 import { desktopApi } from "../lib/api";
-import { getRankFromMmr } from "../lib/mmrEngine";
+import { getRankFromMmr, isPlacementPlaylist } from "../lib/mmrEngine";
 import { RankEmblem } from "./RankEmblem";
 import { ControllerGlyph } from "./ControllerGlyph";
 import type { HubTab } from "../types/hub";
@@ -47,11 +47,15 @@ export function TopBroadcastBar() {
     return !c.version || c.version === "installed" || c.version === "detected" || c.version !== latest;
   }).length;
 
-  const peakMmr = Math.max(
-    career?.playlists?.ranked_1v1?.mmr ?? 600,
-    career?.playlists?.ranked_2v2?.mmr ?? 600,
-    career?.playlists?.ranked_3v3?.mmr ?? 600
-  );
+  const r1 = career?.playlists?.ranked_1v1;
+  const r2 = career?.playlists?.ranked_2v2;
+  const r3 = career?.playlists?.ranked_3v3;
+  const rankedPlaced = [r1, r2, r3].filter((p) => p && !isPlacementPlaylist(p.matchesPlayed, false));
+  const peakMmr =
+    rankedPlaced.length > 0
+      ? Math.max(...rankedPlaced.map((p) => p!.mmr))
+      : Math.max(r1?.mmr ?? 600, r2?.mmr ?? 600, r3?.mmr ?? 600);
+  const allUnranked = rankedPlaced.length === 0;
   const topRank = getRankFromMmr(peakMmr);
 
   const toggleFullscreen = async () => {
@@ -142,7 +146,7 @@ export function TopBroadcastBar() {
             <RankEmblem rank={topRank} size="sm" />
             <span className="font-mono-num text-[11px] font-bold text-white">{peakMmr}</span>
             <span className="text-[10px] font-fc text-[#9AA3B5]">
-              {topRank.shortName} · {topRank.divisionRoman}
+              {allUnranked ? "UNRANKED" : `${topRank.shortName} · ${topRank.divisionRoman}`}
             </span>
           </button>
         )}

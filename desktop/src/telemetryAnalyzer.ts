@@ -45,6 +45,7 @@ export interface DecodedGamePacket {
   secondsElapsed: number;
   gameTimeRemaining: number;
   isOvertime: boolean;
+  isUnlimitedTime: boolean;
   matchPhase: number; // 0=Inactive, 1=Countdown, 2=Kickoff, 3=Active, 4=GoalScored, 5=Replay, 6=Paused, 7=Ended
   blueScore: number;
   orangeScore: number;
@@ -237,10 +238,11 @@ export function decodeCoreGamePacket(flatbufBytes: Uint8Array): DecodedGamePacke
     if (!msgTableOff) return null;
     const gpPos = rootPos + msgTableOff + bb.readInt32(rootPos + msgTableOff);
 
-    // match_info (field 3)
+    // match_info (field 3): FlatBuffers omits fields equal to default 0/false, so start at true 0 defaults!
     let secondsElapsed = 0;
-    let gameTimeRemaining = 300;
+    let gameTimeRemaining = 0;
     let isOvertime = false;
+    let isUnlimitedTime = false;
     let matchPhase = 0;
     const miOff = readTableFieldOffset(bb, gpPos, 3);
     if (miOff) {
@@ -248,10 +250,12 @@ export function decodeCoreGamePacket(flatbufBytes: Uint8Array): DecodedGamePacke
       const f0 = readTableFieldOffset(bb, miPos, 0);
       const f1 = readTableFieldOffset(bb, miPos, 1);
       const f2 = readTableFieldOffset(bb, miPos, 2);
+      const f3 = readTableFieldOffset(bb, miPos, 3);
       const f4 = readTableFieldOffset(bb, miPos, 4);
       if (f0) secondsElapsed = bb.readFloat32(miPos + f0);
       if (f1) gameTimeRemaining = bb.readFloat32(miPos + f1);
       if (f2) isOvertime = bb.readUint8(miPos + f2) !== 0;
+      if (f3) isUnlimitedTime = bb.readUint8(miPos + f3) !== 0;
       if (f4) matchPhase = bb.readUint8(miPos + f4);
     }
 
@@ -361,6 +365,7 @@ export function decodeCoreGamePacket(flatbufBytes: Uint8Array): DecodedGamePacke
       secondsElapsed,
       gameTimeRemaining,
       isOvertime,
+      isUnlimitedTime,
       matchPhase,
       blueScore,
       orangeScore,
@@ -931,6 +936,61 @@ export function recordCompletedMatchInCareer(summary: MatchTelemetrySummary): Ca
   return career;
 }
 
+/**
+ * Pure deterministic Broadcast HUD clock & kickoff countdown resolver.
+ * Guarantees:
+ * - Match clock NEVER glitches to 0:00 during pre-kickoff Countdown, Kickoff, or Replay transitions!
+ * - Regulation clock uses authentic Rocket League ceiling display (e.g. 299.4s -> 5:00, 0.4s -> 0:01).
+ * - Overtime always ticks smoothly (+0:01, +0:02...) even if a frame reports 0.
+ * - Live kickoff countdown emits exact "3", "2", "1" during MatchPhase.Countdown (1) and "GO!" during Kickoff (2).
+ */
+export function resolveHudClockAndKickoff(params: {
+  rawTimeRemaining: number;
+  matchPhase: number;
+  isOvertime: boolean;
+  isUnlimitedTime?: boolean;
+  hadActivePlay: boolean;
+  lastValidClockSec: number;
+  countdownElapsedMs: number | null;
+  overtimeElapsedSec: number;
+  defaultDurationSec?: number;
+}): { displayClockSec: number; nextValidClockSec: number; kickoffLabel: string } {
+  const defaultDur = params.defaultDurationSec ?? 300;
+  let nextValid = params.lastValidClockSec > 0 ? params.lastValidClockSec : defaultDur;
+  if (!params.isOvertime && !params.isUnlimitedTime && params.rawTimeRemaining > 0.05) {
+    nextValid = params.rawTimeRemaining;
+  }
+
+  let displayClockSec: number;
+  if (params.isOvertime || params.isUnlimitedTime) {
+    displayClockSec =
+      params.rawTimeRemaining > 0.05
+        ? Math.floor(params.rawTimeRemaining)
+        : Math.max(0, Math.floor(params.overtimeElapsedSec));
+  } else if (params.rawTimeRemaining > 0.05) {
+    displayClockSec = Math.ceil(params.rawTimeRemaining);
+  } else if (!params.hadActivePlay) {
+    displayClockSec = defaultDur;
+  } else if (
+    (params.matchPhase === 1 || params.matchPhase === 2 || params.matchPhase === 4 || params.matchPhase === 5) &&
+    nextValid > 1.5
+  ) {
+    displayClockSec = Math.ceil(nextValid);
+  } else {
+    displayClockSec = 0;
+  }
+
+  let kickoffLabel = "";
+  if (params.matchPhase === 1 && params.countdownElapsedMs !== null) {
+    const step = Math.max(1, Math.min(3, 3 - Math.floor(Math.max(0, params.countdownElapsedMs) / 1000)));
+    kickoffLabel = String(step);
+  } else if (params.matchPhase === 2) {
+    kickoffLabel = "GO!";
+  }
+
+  return { displayClockSec, nextValidClockSec: nextValid, kickoffLabel };
+}
+
 export interface TelemetrySessionMeta {
   playlist: PlaylistId;
   mode: string;
@@ -1305,6 +1365,8 @@ export class LiveMatchTelemetryObserver {
     activePlaySeconds: number;
     isOvertime: boolean;
     isPaused: boolean;
+    matchPhase: number;
+    kickoffLabel: string;
     forfeitUnlocked: boolean;
     forfeitUnlockInSec: number;
     isSpectator?: boolean;
@@ -1312,6 +1374,10 @@ export class LiveMatchTelemetryObserver {
   }) => void;
   private lastHudEmitWallMs = 0;
   private lastHudPaused = false;
+  private lastHudPhase = 0;
+  private lastValidClockSec = 300;
+  private countdownStartedWallMs: number | null = null;
+  private overtimeStartedWallMs: number | null = null;
   private lastScoreObserved: { blue: number; orange: number } | null = null;
   private integrityTampered = false;
   private tamperReason = "";
@@ -1386,6 +1452,8 @@ export class LiveMatchTelemetryObserver {
         activePlaySeconds: number;
         isOvertime: boolean;
         isPaused: boolean;
+        matchPhase: number;
+        kickoffLabel: string;
         forfeitUnlocked: boolean;
         forfeitUnlockInSec: number;
         isSpectator?: boolean;
@@ -1502,6 +1570,11 @@ export class LiveMatchTelemetryObserver {
     this.opponentCarsSeen = 0;
     this.spawnedBotCount = 0;
     this.lastHudEmitWallMs = 0;
+    this.lastHudPaused = false;
+    this.lastHudPhase = 0;
+    this.lastValidClockSec = 300;
+    this.countdownStartedWallMs = null;
+    this.overtimeStartedWallMs = null;
     this.lastScoreObserved = null;
     this.integrityTampered = false;
     this.tamperReason = "";
@@ -1652,24 +1725,56 @@ export class LiveMatchTelemetryObserver {
       }
     }
 
-    // Emit live Broadcast Scoreboard + instant Pause Menu / Spectator Bar state
+    // Track kickoff countdown wall-clock & overtime wall-clock for crisp 3-2-1-GO! & zero 0:00 clock glitches
+    if (gp.matchPhase === 1) {
+      if (this.countdownStartedWallMs === null) {
+        this.countdownStartedWallMs = nowWall;
+      }
+    } else {
+      this.countdownStartedWallMs = null;
+    }
+    if (gp.isOvertime) {
+      if (this.overtimeStartedWallMs === null && gp.matchPhase === 3) {
+        this.overtimeStartedWallMs = nowWall;
+      }
+    } else {
+      this.overtimeStartedWallMs = null;
+    }
+
+    const hudClock = resolveHudClockAndKickoff({
+      rawTimeRemaining: gp.gameTimeRemaining,
+      matchPhase: gp.matchPhase,
+      isOvertime: gp.isOvertime,
+      isUnlimitedTime: gp.isUnlimitedTime,
+      hadActivePlay: this.hadActivePlay,
+      lastValidClockSec: this.lastValidClockSec,
+      countdownElapsedMs: this.countdownStartedWallMs !== null ? nowWall - this.countdownStartedWallMs : null,
+      overtimeElapsedSec: this.overtimeStartedWallMs !== null ? (nowWall - this.overtimeStartedWallMs) / 1000 : 0,
+      defaultDurationSec: 300,
+    });
+    this.lastValidClockSec = hudClock.nextValidClockSec;
+
+    // Emit live Broadcast Scoreboard + Kickoff Countdown (100ms during Countdown/Kickoff, 350ms normal)
     const isPausedNow = gp.matchPhase === 6;
     const pauseChanged = isPausedNow !== this.lastHudPaused;
+    const phaseChanged = gp.matchPhase !== this.lastHudPhase;
+    const hudIntervalMs = gp.matchPhase === 1 || gp.matchPhase === 2 ? 100 : 350;
     if (
       this.meta &&
       this.onLiveHudTick &&
-      (pauseChanged || nowWall - this.lastHudEmitWallMs >= 400) &&
+      (pauseChanged || phaseChanged || nowWall - this.lastHudEmitWallMs >= hudIntervalMs) &&
       gp.matchPhase >= 1 &&
       gp.matchPhase <= 6
     ) {
       this.lastHudEmitWallMs = nowWall;
       this.lastHudPaused = isPausedNow;
+      this.lastHudPhase = gp.matchPhase;
       const oppScoreNow = humanTeam === 0 ? gp.orangeScore : gp.blueScore;
       const matchFmt = this.meta.matchFormat === "short" ? "short" : "long";
       const ff = evaluateForfeitEligibility({
         matchFormat: matchFmt,
         activePlaySeconds: this.activePlaySeconds,
-        gameTimeRemaining: gp.gameTimeRemaining,
+        gameTimeRemaining: hudClock.displayClockSec,
         oppScore: oppScoreNow,
         isOvertime: gp.isOvertime,
       });
@@ -1680,10 +1785,12 @@ export class LiveMatchTelemetryObserver {
         arena: this.meta.arena,
         blueScore: gp.blueScore,
         orangeScore: gp.orangeScore,
-        gameTimeRemaining: Math.max(0, Math.round(gp.gameTimeRemaining)),
+        gameTimeRemaining: hudClock.displayClockSec,
         activePlaySeconds: Math.round(this.activePlaySeconds),
         isOvertime: gp.isOvertime,
         isPaused: isPausedNow,
+        matchPhase: gp.matchPhase,
+        kickoffLabel: hudClock.kickoffLabel,
         forfeitUnlocked: ff.unlocked,
         forfeitUnlockInSec: ff.unlockInSec,
         isSpectator: Boolean(this.meta.isSpectator),
@@ -1874,6 +1981,7 @@ export class LiveMatchTelemetryObserver {
       secondsElapsed: elapsedWallSec,
       gameTimeRemaining: Math.max(0, 300 - elapsedWallSec),
       isOvertime: false,
+      isUnlimitedTime: false,
       matchPhase: 7,
       blueScore: 0,
       orangeScore: 0,

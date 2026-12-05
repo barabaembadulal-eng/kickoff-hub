@@ -644,6 +644,20 @@ function updateInGameHud(payload) {
   }
   .fmt.short { background: rgba(217,255,63,0.16); color: #D9FF3F; }
   .fmt.spec { background: rgba(56,189,248,0.18); color: #7DD3FC; }
+  .fmt.kickoff {
+    background: #D9FF3F;
+    color: #080A10;
+    font-weight: 900;
+    padding: 2px 9px;
+    box-shadow: 0 0 14px rgba(217,255,63,0.45);
+  }
+  .fmt.kickoff-go {
+    background: #22C55E;
+    color: #080A10;
+    font-weight: 900;
+    padding: 2px 10px;
+    box-shadow: 0 0 14px rgba(34,197,94,0.5);
+  }
 </style></head>
 <body>
   <div class="bug" id="bugRoot">
@@ -679,17 +693,28 @@ function updateInGameHud(payload) {
       var ss = String(t % 60).padStart(2, "0");
       clk.textContent = s.isOvertime ? "+" + mm + ":" + ss : mm + ":" + ss;
       clk.className = s.isOvertime ? "clock ot" : "clock";
+      var ko = String(s.kickoffLabel || "");
       if (s.isSpectator) {
         if (bugRoot) bugRoot.className = "bug spec";
         if (brand) { brand.textContent = "SPECTATING"; brand.className = "brand spec"; }
-        fmt.textContent = String(s.spectatingFriendName || "LIVE").slice(0, 12).toUpperCase();
-        fmt.className = "fmt spec";
+        if (ko) {
+          fmt.textContent = ko === "GO!" ? "KICKOFF · GO!" : "KICKOFF IN " + ko;
+          fmt.className = ko === "GO!" ? "fmt kickoff-go" : "fmt kickoff";
+        } else {
+          fmt.textContent = String(s.spectatingFriendName || "LIVE").slice(0, 12).toUpperCase();
+          fmt.className = "fmt spec";
+        }
       } else {
         if (bugRoot) bugRoot.className = "bug";
-        if (brand) { brand.textContent = "KICKOFF"; brand.className = "brand"; }
-        var isShort = s.matchFormat === "short";
-        fmt.textContent = isShort ? "FT5 · 50%" : "5:00";
-        fmt.className = isShort ? "fmt short" : "fmt";
+        if (brand) { brand.textContent = ko ? "KICKOFF" : "KICKOFF"; brand.className = "brand"; }
+        if (ko) {
+          fmt.textContent = ko === "GO!" ? "GO!" : "IN " + ko + "...";
+          fmt.className = ko === "GO!" ? "fmt kickoff-go" : "fmt kickoff";
+        } else {
+          var isShort = s.matchFormat === "short";
+          fmt.textContent = isShort ? "FT5 · 50%" : "5:00";
+          fmt.className = isShort ? "fmt short" : "fmt";
+        }
       }
     };
   </script>

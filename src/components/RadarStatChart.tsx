@@ -18,7 +18,7 @@ export function RadarStatChart({
   axes,
   accentColor = "#22C55E",
   subtitle = "Scaled against Kickoff Hub active ladder (0–100 percentile)",
-  footerTitle = "KICKOFF HUB · SEASON 1 TRACKER",
+  footerTitle = "KICKOFF HUB · LIVE TRACKER",
 }: RadarStatChartProps) {
   const size = 380;
   const cx = size / 2;

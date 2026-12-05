@@ -83,6 +83,7 @@ import {
   needsDisplayNameEnforce,
   normalizePlaylistId,
   recordSquadClientMatchResult,
+  resolveHudClockAndKickoff,
   resolveLocalHumanTarget,
   type DecodedPlayerFrame,
 } from "./telemetryAnalyzer.ts";
@@ -1926,4 +1927,149 @@ test("v2.0.0 HostUdpTunnel.allowPeer dynamically authorizes live friend spectato
   assert.ok(workerSrc.includes('case "SPECTATE_HOST_READY":'));
   assert.ok(workerSrc.includes("areSpectatePeers("));
   assert.ok(workerSrc.includes("cleanup_v2_0"));
+});
+
+test("v2.1.0 Weak-point-driven adaptive bot style counters Coach leaks & manual bot playstyle dropdown is removed", () => {
+  // Shooting weak point -> heavily counters with Defensive Anchor!
+  let defensivePicks = 0;
+  for (let i = 0; i < 40; i++) {
+    const picked = pickAdaptiveBotStyle({
+      botMmr: 1200,
+      botEngine: "Necto",
+      mode: "2v2",
+      playerStats: {
+        matchesPlayed: 8,
+        winRatePct: 50,
+        avgGoalsPerMatch: 1.5,
+        avgSavesPerMatch: 1.0,
+        avgSpeedUu: 1300,
+        zeroBoostPct: 8,
+        weakPointCounts: { shot_conversion: 4, low_shot_pressure: 3 },
+      },
+      rng: () => i / 40,
+    });
+    if (picked === "Defensive Anchor") defensivePicks++;
+  }
+  assert.ok(defensivePicks >= 12, `Expected heavy Defensive Anchor counter-weighting, got ${defensivePicks}/40`);
+
+  // Boost starvation weak point -> counters with Demo / Disruptor & Aggressive Striker
+  let pressurePicks = 0;
+  for (let i = 0; i < 40; i++) {
+    const picked = pickAdaptiveBotStyle({
+      botMmr: 900,
+      botEngine: "Kilobyte Diamond I",
+      mode: "2v2",
+      playerStats: {
+        matchesPlayed: 8,
+        winRatePct: 50,
+        avgGoalsPerMatch: 1.5,
+        avgSavesPerMatch: 1.0,
+        avgSpeedUu: 1300,
+        zeroBoostPct: 20,
+        weakPointCounts: { boost_starved: 5 },
+      },
+      rng: () => i / 40,
+    });
+    if (picked === "Demo / Disruptor" || picked === "Aggressive Striker") pressurePicks++;
+  }
+  assert.ok(pressurePicks >= 24, `Expected strong boost-pressure counter-weighting, got ${pressurePicks}/40`);
+
+  // Ensure manual BOT PLAYSTYLE dropdown is completely gone from CompetitorTrackerModal
+  const modalSrc = fs.readFileSync(
+    path.join(process.cwd(), "src", "components", "CompetitorTrackerModal.tsx"),
+    "utf8"
+  );
+  assert.ok(!modalSrc.includes("BOT_PLAYSTYLES"), "Manual BOT_PLAYSTYLES selector MUST be removed");
+  assert.ok(!modalSrc.includes("setBotPlaystyle"), "Manual setBotPlaystyle handler MUST be removed");
+  assert.ok(modalSrc.includes("buildModeMmrSeries"), "Per-mode 1v1/2v2/3v3 MMR graph builder must be present");
+  assert.ok(!modalSrc.includes("Season 1"), "Stale Season 1 copy must be removed");
+});
+
+test("v2.1.0 resolveHudClockAndKickoff renders 3-2-1-GO kickoff timer & never glitches clock to 0:00", () => {
+  // 1. Pre-kickoff Countdown (rawTimeRemaining = 0 before match clock starts) -> shows 5:00 + 3, 2, 1!
+  const c3 = resolveHudClockAndKickoff({
+    rawTimeRemaining: 0,
+    matchPhase: 1,
+    isOvertime: false,
+    hadActivePlay: false,
+    lastValidClockSec: 300,
+    countdownElapsedMs: 150,
+    overtimeElapsedSec: 0,
+  });
+  assert.equal(c3.displayClockSec, 300);
+  assert.equal(c3.kickoffLabel, "3");
+
+  const c2 = resolveHudClockAndKickoff({
+    rawTimeRemaining: 0,
+    matchPhase: 1,
+    isOvertime: false,
+    hadActivePlay: false,
+    lastValidClockSec: 300,
+    countdownElapsedMs: 1200,
+    overtimeElapsedSec: 0,
+  });
+  assert.equal(c2.displayClockSec, 300);
+  assert.equal(c2.kickoffLabel, "2");
+
+  const c1 = resolveHudClockAndKickoff({
+    rawTimeRemaining: 0,
+    matchPhase: 1,
+    isOvertime: false,
+    hadActivePlay: false,
+    lastValidClockSec: 300,
+    countdownElapsedMs: 2400,
+    overtimeElapsedSec: 0,
+  });
+  assert.equal(c1.displayClockSec, 300);
+  assert.equal(c1.kickoffLabel, "1");
+
+  // 2. Kickoff live phase (2) -> shows "GO!" and keeps 5:00
+  const go = resolveHudClockAndKickoff({
+    rawTimeRemaining: 0,
+    matchPhase: 2,
+    isOvertime: false,
+    hadActivePlay: false,
+    lastValidClockSec: 300,
+    countdownElapsedMs: null,
+    overtimeElapsedSec: 0,
+  });
+  assert.equal(go.displayClockSec, 300);
+  assert.equal(go.kickoffLabel, "GO!");
+
+  // 3. Mid-match Replay glitch (rawTime = 0 with 142s left) -> preserves 142s instead of flashing 0:00!
+  const rep = resolveHudClockAndKickoff({
+    rawTimeRemaining: 0,
+    matchPhase: 5,
+    isOvertime: false,
+    hadActivePlay: true,
+    lastValidClockSec: 142,
+    countdownElapsedMs: null,
+    overtimeElapsedSec: 0,
+  });
+  assert.equal(rep.displayClockSec, 142);
+
+  // 4. Overtime counts UP from +0:00 -> +0:05 cleanly (never jumps to +5:00!)
+  const ot0 = resolveHudClockAndKickoff({
+    rawTimeRemaining: 0,
+    matchPhase: 1,
+    isOvertime: true,
+    hadActivePlay: true,
+    lastValidClockSec: 0,
+    countdownElapsedMs: 200,
+    overtimeElapsedSec: 0,
+  });
+  assert.equal(ot0.displayClockSec, 0);
+  assert.equal(ot0.kickoffLabel, "3");
+
+  const ot12 = resolveHudClockAndKickoff({
+    rawTimeRemaining: 12.4,
+    matchPhase: 3,
+    isOvertime: true,
+    hadActivePlay: true,
+    lastValidClockSec: 0,
+    countdownElapsedMs: null,
+    overtimeElapsedSec: 12,
+  });
+  assert.equal(ot12.displayClockSec, 12);
+  assert.equal(ot12.kickoffLabel, "");
 });
