@@ -21,6 +21,7 @@ import {
   buildLanHostCommand,
   buildLanJoinCommand,
   buildMatchToml,
+  getDistinctBootstrapMap,
   mapPlatformToRlbotLauncher,
   prepareBotConfigPath,
   prepareKilobyteConfigIfNeeded,
@@ -585,7 +586,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.1.0",
+          appVersion: "2.2.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -1038,7 +1039,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         activeHostMatchMeta = { mapUpk, mode, playlist, matchFormat, matchPassword };
 
         const bootstrapToml = buildMatchToml({
-          mapUpk,
+          mapUpk: getDistinctBootstrapMap(mapUpk),
           existingMatchBehavior: "Restart",
           blueBotConfigPaths: [],
           orangeBotConfigPaths: [],
@@ -1057,7 +1058,11 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const lanHostRes = await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
           waitForFieldInfoTimeoutMs: 95_000,
-          waitForSecondFieldInfoMs: 35_000,
+          waitForSecondFieldInfoMs: 32_000,
+          ignoreStaleFieldInfoMs: safety.offlineRlbotRunning ? 500 : 0,
+          settleBeforeCommandsMs: 700,
+          retryCommandsAfterMs: 13_000,
+          verifyUdpPortBound: 7777,
           onFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "opening_lan",
@@ -1794,7 +1799,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         };
 
         const bootstrapToml = buildMatchToml({
-          mapUpk,
+          mapUpk: getDistinctBootstrapMap(mapUpk),
           existingMatchBehavior: "Restart",
           blueBotConfigPaths: [],
           orangeBotConfigPaths: [],
@@ -1815,7 +1820,11 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const customLanRes = await rlbotController.launchViaRlbotAndRunCommands({
           tomlContent: bootstrapToml,
           waitForFieldInfoTimeoutMs: 95_000,
-          waitForSecondFieldInfoMs: 35_000,
+          waitForSecondFieldInfoMs: 32_000,
+          ignoreStaleFieldInfoMs: safety.offlineRlbotRunning ? 500 : 0,
+          settleBeforeCommandsMs: 700,
+          retryCommandsAfterMs: 13_000,
+          verifyUdpPortBound: 7777,
           onFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "opening_lan",

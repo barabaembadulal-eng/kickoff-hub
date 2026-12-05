@@ -90,12 +90,18 @@ function describeQueueStage(
   elapsedSec: number,
   targetMmr: number,
   searchStage: "players" | "bots",
-  onlineInQueue: number
+  onlineInQueue: number,
+  otherFormatInQueue?: number,
+  otherFormatLabel?: string
 ): string {
   if (searchStage === "players") {
+    if ((otherFormatInQueue || 0) > 0 && otherFormatLabel) {
+      return `${otherFormatInQueue} PLAYER${otherFormatInQueue === 1 ? "" : "S"} IN ${otherFormatLabel} QUEUE`;
+    }
     const qNote = onlineInQueue > 1 ? `${onlineInQueue} in queue` : "live players";
-    if (elapsedSec < 5) return `PLAYERS · ~${targetMmr} MMR (${qNote})`;
-    return `EXPANDING ±300 MMR...`;
+    if (elapsedSec < 3) return `PLAYERS · ~${targetMmr} MMR (${qNote})`;
+    if (elapsedSec < 6) return `EXPANDING ±550 MMR (${qNote})`;
+    return `EXPANDING ALL RANKS (${qNote})`;
   }
   return `MATCHING BOTS · ~${targetMmr} MMR`;
 }
@@ -498,7 +504,9 @@ export function PlayHubView() {
                                 queueState.elapsedSec,
                                 queueState.targetMmr,
                                 queueState.searchStage,
-                                queueState.onlineInQueue
+                                queueState.onlineInQueue,
+                                queueState.otherFormatInQueue,
+                                queueState.otherFormatLabel
                               )}
                       </div>
                     </div>

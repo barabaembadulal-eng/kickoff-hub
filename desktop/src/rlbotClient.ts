@@ -352,6 +352,34 @@ export function buildLanJoinCommand(
   return `open ${hostIp}:${port}?Lan?Password=${safePassword}${namePart}`;
 }
 
+/**
+ * Returns a lightweight bootstrap map guaranteed to differ from `targetMapUpk`,
+ * forcing Unreal Engine 3 to execute a genuine clean map load & emit a fresh `FieldInfo`
+ * when transitioning to `open <targetMapUpk>?Port=7777?Lan?Listen...`.
+ */
+export function getDistinctBootstrapMap(targetMapUpk: string): string {
+  const clean = String(targetMapUpk || "").trim();
+  return clean.toLowerCase() === "park_p" ? "Stadium_P" : "Park_P";
+}
+
+/**
+ * Fast OS-level check (<80ms) verifying whether Rocket League actually bound UDP port `port`
+ * (e.g. 7777 for a Private LAN Listen Server), eliminating false-negative LAN launch timeouts.
+ */
+export async function isLocalUdpPortBound(port: number): Promise<boolean> {
+  if (!Number.isFinite(port) || port <= 0) return false;
+  try {
+    const { stdout } = await execFileAsync("netstat.exe", ["-ano", "-p", "UDP"], {
+      windowsHide: true,
+      timeout: 2500,
+    });
+    const re = new RegExp(`\\b(?:0\\.0\\.0\\.0|127\\.0\\.0\\.1|\\[::\\]|\\[::1\\]):${port}\\b`);
+    return re.test(stdout);
+  } catch {
+    return false;
+  }
+}
+
 export interface DiscoveredBot {
   id: string;
   name: string;
@@ -1113,6 +1141,14 @@ export class RLBotServerController {
     getCommands?: () => Promise<string[]>;
     waitForFieldInfoTimeoutMs?: number;
     waitForSecondFieldInfoMs?: number;
+    /** Ignore cached FieldInfo packets arriving within this window after StartCommand (prevents warm-relaunch race!). */
+    ignoreStaleFieldInfoMs?: number;
+    /** Settle delay after fresh FieldInfo #1 before sending `open ...?Lan?Listen` so UE3 PlayerController is ready. */
+    settleBeforeCommandsMs?: number;
+    /** Re-issue commands automatically if secondFieldInfo has not arrived within this interval. */
+    retryCommandsAfterMs?: number;
+    /** Optional OS UDP port verification (e.g. 7777) proving LAN Listen Server opened cleanly. */
+    verifyUdpPortBound?: number;
     onFieldInfo?: () => void;
     onSecondFieldInfo?: () => void;
   }): Promise<{ matchTomlPath: string; sentCommands: string[]; secondFieldInfoReceived: boolean }> {
@@ -1124,14 +1160,24 @@ export class RLBotServerController {
     fs.writeFileSync(matchTomlPath, opts.tomlContent, "utf8");
 
     const timeoutMs = opts.waitForFieldInfoTimeoutMs ?? 90_000;
+    const ignoreStaleMs = Math.max(0, opts.ignoreStaleFieldInfoMs ?? 0);
+    const settleMs = opts.getCommands ? Math.max(0, opts.settleBeforeCommandsMs ?? 650) : 0;
+    const retryAfterMs = Math.max(0, opts.retryCommandsAfterMs ?? 0);
+    const verifyUdpPort = opts.verifyUdpPortBound ?? 0;
 
     return new Promise((resolve, reject) => {
       const sock = net.createConnection({ host: this.host, port: this.port });
       let rxBuf = Buffer.alloc(0);
       let settled = false;
+      let startedAtMs = Date.now();
       let fieldInfoReceived = false;
+      let sawStaleFieldInfo = false;
       let waitingForSecondFieldInfo = false;
       let secondTimer: ReturnType<typeof setTimeout> | null = null;
+      let staleFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+      let settleTimer: ReturnType<typeof setTimeout> | null = null;
+      let retryTimer: ReturnType<typeof setTimeout> | null = null;
+      let udpPollTimer: ReturnType<typeof setInterval> | null = null;
       let deliveredCommands: string[] = [];
 
       const closeAndFinish = (
@@ -1143,6 +1189,10 @@ export class RLBotServerController {
         settled = true;
         clearTimeout(timer);
         if (secondTimer) clearTimeout(secondTimer);
+        if (staleFallbackTimer) clearTimeout(staleFallbackTimer);
+        if (settleTimer) clearTimeout(settleTimer);
+        if (retryTimer) clearTimeout(retryTimer);
+        if (udpPollTimer) clearInterval(udpPollTimer);
         try {
           sock.write(encodeDisconnectSignal());
           sock.end();
@@ -1151,6 +1201,107 @@ export class RLBotServerController {
         }
         if (err) reject(err);
         else resolve({ matchTomlPath, sentCommands, secondFieldInfoReceived });
+      };
+
+      const dispatchPostFieldInfoCommands = () => {
+        if (settled || fieldInfoReceived) return;
+        fieldInfoReceived = true;
+        clearTimeout(timer);
+        if (staleFallbackTimer) {
+          clearTimeout(staleFallbackTimer);
+          staleFallbackTimer = null;
+        }
+        opts.onFieldInfo?.();
+
+        if (!opts.getCommands) {
+          setTimeout(() => closeAndFinish(undefined, [], false), 350);
+          return;
+        }
+
+        const runCommands = () => {
+          if (settled) return;
+          opts
+            .getCommands!()
+            .then((commands) => {
+              if (settled) return;
+              const clean = commands.map((c) => c.trim()).filter(Boolean);
+              deliveredCommands = clean;
+              if (clean.length > 0) {
+                // Send via DesiredGameState so RLBotServer v5.0.1 flushes MatchCommandQueue immediately!
+                sock.write(encodeDesiredGameStateConsoleCommands(clean));
+              }
+              if (opts.waitForSecondFieldInfoMs && opts.waitForSecondFieldInfoMs > 0) {
+                waitingForSecondFieldInfo = true;
+                const commandsSentAt = Date.now();
+                let retriedOnce = false;
+
+                if (retryAfterMs > 0 && clean.length > 0) {
+                  retryTimer = setTimeout(() => {
+                    if (settled || !waitingForSecondFieldInfo || retriedOnce) return;
+                    retriedOnce = true;
+                    try {
+                      sock.write(encodeDesiredGameStateConsoleCommands(clean));
+                    } catch {
+                      // ignore write error on retry
+                    }
+                  }, retryAfterMs);
+                }
+
+                if (verifyUdpPort > 0) {
+                  udpPollTimer = setInterval(() => {
+                    if (settled || !waitingForSecondFieldInfo) return;
+                    if (Date.now() - commandsSentAt < 2500) return;
+                    isLocalUdpPortBound(verifyUdpPort)
+                      .then((bound) => {
+                        if (bound && !settled && waitingForSecondFieldInfo) {
+                          waitingForSecondFieldInfo = false;
+                          opts.onSecondFieldInfo?.();
+                          setTimeout(() => closeAndFinish(undefined, clean, true), 450);
+                        }
+                      })
+                      .catch(() => {});
+                  }, 1800);
+                }
+
+                secondTimer = setTimeout(async () => {
+                  if (settled) return;
+                  let boundNow = false;
+                  if (verifyUdpPort > 0) {
+                    boundNow = await isLocalUdpPortBound(verifyUdpPort).catch(() => false);
+                  }
+                  waitingForSecondFieldInfo = false;
+                  if (boundNow) {
+                    opts.onSecondFieldInfo?.();
+                    closeAndFinish(undefined, clean, true);
+                  } else {
+                    closeAndFinish(undefined, clean, false);
+                  }
+                }, opts.waitForSecondFieldInfoMs);
+              } else {
+                setTimeout(() => closeAndFinish(undefined, clean, false), 500);
+              }
+            })
+            .catch((cmdErr) => {
+              try {
+                sock.write(encodeStopCommand(false));
+              } catch {
+                // ignore
+              }
+              setTimeout(
+                () =>
+                  closeAndFinish(
+                    cmdErr instanceof Error ? cmdErr : new Error(String(cmdErr))
+                  ),
+                300
+              );
+            });
+        };
+
+        if (settleMs > 0) {
+          settleTimer = setTimeout(runCommands, settleMs);
+        } else {
+          runCommands();
+        }
       };
 
       const timer = setTimeout(() => {
@@ -1182,6 +1333,7 @@ export class RLBotServerController {
       });
 
       sock.once("connect", () => {
+        startedAtMs = Date.now();
         // Exact order from RLBot/gui/rockethost.go: StartCommand -> ConnectionSettings(agentId="")
         sock.write(encodeStartCommand(matchTomlPath));
         sock.write(encodeConnectionSettings("", false, false, false));
@@ -1209,49 +1361,17 @@ export class RLBotServerController {
           }
 
           if (tag === CoreMessageTag.FieldInfo && !fieldInfoReceived) {
-            fieldInfoReceived = true;
-            clearTimeout(timer);
-            opts.onFieldInfo?.();
-
-            if (!opts.getCommands) {
-              setTimeout(() => closeAndFinish(undefined, [], false), 350);
-              return;
+            const elapsedSinceStart = Date.now() - startedAtMs;
+            if (ignoreStaleMs > 0 && elapsedSinceStart < ignoreStaleMs && !sawStaleFieldInfo) {
+              // Stale cached FieldInfo from previous match! Wait for RL to finish reloading bootstrapToml
+              // (with a safe 2.6s fallback if RL is already live in-arena and skips re-emitting FieldInfo).
+              sawStaleFieldInfo = true;
+              staleFallbackTimer = setTimeout(() => {
+                dispatchPostFieldInfoCommands();
+              }, 2600);
+              continue;
             }
-
-            opts
-              .getCommands()
-              .then((commands) => {
-                const clean = commands.map((c) => c.trim()).filter(Boolean);
-                deliveredCommands = clean;
-                if (clean.length > 0) {
-                  // Send via DesiredGameState so RLBotServer v5.0.1 flushes MatchCommandQueue immediately!
-                  sock.write(encodeDesiredGameStateConsoleCommands(clean));
-                }
-                if (opts.waitForSecondFieldInfoMs && opts.waitForSecondFieldInfoMs > 0) {
-                  waitingForSecondFieldInfo = true;
-                  secondTimer = setTimeout(() => {
-                    waitingForSecondFieldInfo = false;
-                    closeAndFinish(undefined, clean, false);
-                  }, opts.waitForSecondFieldInfoMs);
-                } else {
-                  setTimeout(() => closeAndFinish(undefined, clean, false), 500);
-                }
-              })
-              .catch((cmdErr) => {
-                // Match rockethost.go: stop the bootstrap match if cloud allocation failed
-                try {
-                  sock.write(encodeStopCommand(false));
-                } catch {
-                  // ignore
-                }
-                setTimeout(
-                  () =>
-                    closeAndFinish(
-                      cmdErr instanceof Error ? cmdErr : new Error(String(cmdErr))
-                    ),
-                  300
-                );
-              });
+            dispatchPostFieldInfoCommands();
             return;
           }
         }

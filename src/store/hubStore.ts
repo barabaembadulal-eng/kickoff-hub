@@ -282,6 +282,8 @@ interface HubStore {
     phase: "idle" | "searching" | "found" | "launching";
     searchStage: "players" | "bots";
     onlineInQueue: number;
+    otherFormatInQueue?: number;
+    otherFormatLabel?: string;
     playlist: PlaylistId;
     mode: "1v1" | "2v2" | "3v3";
     elapsedSec: number;
@@ -949,10 +951,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
       matchesPlayed: plRec?.matchesPlayed ?? 0,
       isCasual: playlist.startsWith("casual"),
     });
-    // Phase 1: Search live real players with similar MMR first (8s in Quick Queue, 10s in Ranked/Casual)
-    // Phase 2: If no live player is searching in MMR range, seamlessly switch to MMR-matched Custom Bots!
-    const humanSearchWindowSec = quickMode ? 8 : 10;
-    const botFallbackDuration = humanSearchWindowSec + (quickMode ? 3 : 4 + Math.floor(Math.random() * 5));
+    // Phase 1: Search live real players for 10s with periodic server re-scans (expanding ±250 -> ±550 -> ±1200 MMR)
+    // Phase 2: If no live players are queuing in this playlist/format, seamlessly switch to MMR-matched Custom Bots!
+    const humanSearchWindowSec = 10;
+    const botFallbackDuration = humanSearchWindowSec + (quickMode ? 2 : 3);
     if (queueInterval) clearInterval(queueInterval);
 
     set({
@@ -962,6 +964,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
         phase: "searching",
         searchStage: "players",
         onlineInQueue: 1,
+        otherFormatInQueue: 0,
+        otherFormatLabel: "",
         playlist,
         mode,
         elapsedSec: 0,
@@ -1011,6 +1015,10 @@ export const useHubStore = create<HubStore>((set, get) => ({
 
       if (cur.phase === "searching") {
         elapsed += 1;
+        // Re-scan live Cloudflare matchmaking every 2 seconds while searching so expanding MMR windows match friends!
+        if (!leftHumanQueue && elapsed < humanSearchWindowSec && elapsed % 2 === 0) {
+          sendSignalingReliable({ type: "QUICK_QUEUE_POLL" });
+        }
         if (elapsed >= humanSearchWindowSec && !leftHumanQueue) {
           leftHumanQueue = true;
           sendSignalingReliable({ type: "QUICK_QUEUE_LEAVE" });
@@ -1437,6 +1445,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
           toast.info(ev.reason || "Match voided (0–0 / no opponent spawned) — 0 MMR lost.", { duration: 6000 });
         });
         sseSource.addEventListener("match-completed", (e) => {
+          const completedLiveMatchId = activeLiveMatchId;
           activeLiveMatchId = null;
           const data = JSON.parse((e as MessageEvent).data) as {
             summary: MatchTelemetrySummary;
@@ -1465,12 +1474,15 @@ export const useHubStore = create<HubStore>((set, get) => ({
               updates: data.summary.botMmrUpdates,
             });
           }
-          // Broadcast exact match result to all squadmates so their MMR, Stats Cards & Post-Match Modal update too!
+          // Broadcast exact match result to all PvP / squad participants (Blue teammates + Orange opponents)
+          // so every real player's MMR, Stats Cards & Post-Match Modal update with their own team!
           const curSq = get().squad;
-          if (curSq && curSq.hostUserId === get().profile?.userId && curSq.members.length > 1) {
+          const isSquadHost = Boolean(curSq && curSq.hostUserId === get().profile?.userId && curSq.members.length > 1);
+          if (completedLiveMatchId || isSquadHost) {
             const teamAssignments = get().activeMatchInfo?.teamAssignments || {};
             sendSignalingReliable({
               type: "SQUAD_MATCH_COMPLETED",
+              matchId: completedLiveMatchId || undefined,
               result: {
                 playlist: data.summary.playlist,
                 mode: data.summary.mode,
@@ -1761,7 +1773,12 @@ export const useHubStore = create<HubStore>((set, get) => ({
           case "QUICK_QUEUE_STATUS": {
             set((s) => ({
               queueState: s.queueState.active
-                ? { ...s.queueState, onlineInQueue: Number(msg.onlineInQueue ?? s.queueState.onlineInQueue) }
+                ? {
+                    ...s.queueState,
+                    onlineInQueue: Number(msg.onlineInQueue ?? s.queueState.onlineInQueue),
+                    otherFormatInQueue: Number(msg.otherFormatInQueue ?? 0),
+                    otherFormatLabel: String(msg.otherFormatLabel || ""),
+                  }
                 : s.queueState,
             }));
             break;
@@ -1845,9 +1862,25 @@ export const useHubStore = create<HubStore>((set, get) => ({
                   activeMatchInfo: { ...result, quickMatchId: matchId },
                   queueState: { ...get().queueState, active: false, phase: "idle", matchedHumanOpponent: null },
                 });
+                // CRITICAL: Preserve exact server-authoritative Blue/Orange teamAssignments so party teammates
+                // and matched solo teammates ALWAYS spawn on BLUE with the Host and opponents on ORANGE!
                 const teamAssignments: Record<string, TeamSlot> = {};
-                if (hostUserId) teamAssignments[hostUserId] = "blue";
-                for (const pid of peerUserIds) teamAssignments[pid] = "orange";
+                if (msg.teamAssignments && typeof msg.teamAssignments === "object") {
+                  for (const [uid, tm] of Object.entries(msg.teamAssignments as Record<string, string>)) {
+                    teamAssignments[uid] = tm === "blue" ? "blue" : tm === "spectator" ? "spectator" : "orange";
+                  }
+                } else {
+                  if (hostUserId) teamAssignments[hostUserId] = "blue";
+                  for (const uid of Array.isArray(msg.blueUserIds) ? (msg.blueUserIds as string[]) : []) {
+                    teamAssignments[uid] = "blue";
+                  }
+                  for (const uid of Array.isArray(msg.orangeUserIds) ? (msg.orangeUserIds as string[]) : []) {
+                    teamAssignments[uid] = "orange";
+                  }
+                  for (const pid of peerUserIds) {
+                    if (!teamAssignments[pid]) teamAssignments[pid] = "orange";
+                  }
+                }
                 sendSignalingReliable({
                   type: "PUBLISH_QUICK_MATCH",
                   matchId,
@@ -2158,6 +2191,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
               });
               get().setLowPowerMode(false);
               get().syncCareerToLeaderboard();
+              sendSignalingReliable({ type: "SYNC_CLOUD_CAREER", career: recorded.career });
             } catch {
               set({ inOfflineMatch: false, launching: false, launchStage: "idle", launchPercent: 0 });
             }

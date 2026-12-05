@@ -248,6 +248,83 @@ function formatLiveMatchClock(sec, isOvertime) {
   return isOvertime ? `OT +${m}:${r}` : `${m}:${r}`;
 }
 
+/**
+ * Pure team-packing matchmaker for 1v1, 2v2, and 3v3 real-player matchmaking.
+ * - Strictly preserves parties on the same team (never splits squadmates).
+ * - Progressively expands MMR tolerance (250 -> 550 -> 1200) based on wait time so friends
+ *   queuing the same mode always match cleanly before bot fallback.
+ * - Packs solo players together into real human teammates & opponents up to full 2v2 (4 humans) / 3v3 (6 humans)!
+ */
+function packQuickQueueMatch(entries, teamSize, now) {
+  if (!Array.isArray(entries) || entries.length < 2) return null;
+  const sorted = [...entries].sort((a, b) => Number(a.joinedAt || 0) - Number(b.joinedAt || 0));
+
+  for (let i = 0; i < sorted.length; i++) {
+    const anchor = sorted[i];
+    if (!anchor.memberIds || anchor.memberIds.length === 0 || anchor.memberIds.length > teamSize) continue;
+
+    const anchorWait = Math.max(0, now - Number(anchor.joinedAt || now));
+    const blueEntries = [anchor];
+    const orangeEntries = [];
+    const blueIds = [...anchor.memberIds];
+    const orangeIds = [];
+    const usedIds = new Set(anchor.memberIds);
+    const usedSquads = new Set(anchor.squadId ? [anchor.squadId] : []);
+
+    for (let j = 0; j < sorted.length; j++) {
+      if (j === i) continue;
+      const cand = sorted[j];
+      if (!cand.memberIds || cand.memberIds.length === 0 || cand.memberIds.length > teamSize) continue;
+      if (cand.squadId && usedSquads.has(cand.squadId)) continue;
+      if (cand.memberIds.some((id) => usedIds.has(id))) continue;
+
+      const candWait = Math.max(0, now - Number(cand.joinedAt || now));
+      const longestWait = Math.max(anchorWait, candWait);
+      const maxDiff = longestWait >= 5000 ? 1200 : longestWait >= 2500 ? 550 : 250;
+      if (Math.abs(Number(cand.mmr || 600) - Number(anchor.mmr || 600)) > maxDiff) continue;
+
+      // Priority 1: Fill at least one real opponent on Orange first
+      if (orangeEntries.length === 0) {
+        orangeEntries.push(cand);
+        orangeIds.push(...cand.memberIds);
+        cand.memberIds.forEach((id) => usedIds.add(id));
+        if (cand.squadId) usedSquads.add(cand.squadId);
+        continue;
+      }
+
+      // Priority 2 (2v2 & 3v3): Fill additional waiting players/parties as real teammates & opponents!
+      const canFitBlue = blueIds.length + cand.memberIds.length <= teamSize;
+      const canFitOrange = orangeIds.length + cand.memberIds.length <= teamSize;
+      if (!canFitBlue && !canFitOrange) continue;
+
+      if (canFitOrange && (!canFitBlue || orangeIds.length <= blueIds.length)) {
+        orangeEntries.push(cand);
+        orangeIds.push(...cand.memberIds);
+      } else {
+        blueEntries.push(cand);
+        blueIds.push(...cand.memberIds);
+      }
+      cand.memberIds.forEach((id) => usedIds.add(id));
+      if (cand.squadId) usedSquads.add(cand.squadId);
+    }
+
+    if (orangeEntries.length > 0) {
+      const teamAssignments = {};
+      for (const uid of blueIds) teamAssignments[uid] = "blue";
+      for (const uid of orangeIds) teamAssignments[uid] = "orange";
+      return {
+        hostEntry: anchor,
+        primaryOrangeEntry: orangeEntries[0],
+        consumedQueueUserIds: [...blueEntries, ...orangeEntries].map((e) => e.userId),
+        blueUserIds: blueIds,
+        orangeUserIds: orangeIds,
+        teamAssignments,
+      };
+    }
+  }
+  return null;
+}
+
 export class KickoffHubDO extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
@@ -465,7 +542,7 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
-          version: "2.1.0",
+          version: "2.2.0",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           onlineUsers: online,
@@ -1053,12 +1130,20 @@ export class KickoffHubDO extends DurableObject {
       const ws = online.get(r.user_id);
       if (!ws) continue;
       const fmt = r.match_format === "short" ? "short" : "long";
+      const otherFmt = fmt === "short" ? "long" : "short";
       // Strictly count players in the EXACT same Ranked/Casual playlist, mode, and Long/Short format!
       const sameBucket = rows.filter(
         (x) =>
           x.playlist === r.playlist &&
           x.mode === r.mode &&
           (x.match_format === "short" ? "short" : "long") === fmt
+      ).length;
+      const otherFormatCount = rows.filter(
+        (x) =>
+          x.user_id !== r.user_id &&
+          x.playlist === r.playlist &&
+          x.mode === r.mode &&
+          (x.match_format === "short" ? "short" : "long") === otherFmt
       ).length;
       this.sendJson(ws, {
         type: "QUICK_QUEUE_STATUS",
@@ -1067,9 +1152,125 @@ export class KickoffHubDO extends DurableObject {
         playlist: r.playlist,
         matchFormat: fmt,
         onlineInQueue: sameBucket,
+        otherFormatInQueue: otherFormatCount,
+        otherFormatLabel: otherFmt === "short" ? "SHORT FT5" : "LONG 5:00",
         totalInQueue: rows.length,
       });
     }
+  }
+
+  tryMatchQuickQueueBucket(playlist, mode, matchFormat) {
+    this.pruneStaleQuickQueue();
+    const onlineMap = this.getOnlineSocketMap();
+    const teamSize = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+    const rows = this.ctx.storage.sql
+      .exec(
+        "SELECT * FROM quick_queue WHERE playlist = ? AND mode = ? AND match_format = ? ORDER BY joined_at ASC",
+        playlist,
+        mode,
+        matchFormat
+      )
+      .toArray();
+
+    const entries = [];
+    for (const r of rows) {
+      if (!onlineMap.has(r.user_id)) continue;
+      let memberIds = [r.user_id];
+      try {
+        const parsed = JSON.parse(r.member_ids_json || "[]");
+        if (Array.isArray(parsed) && parsed.length > 0) memberIds = parsed.slice(0, teamSize);
+      } catch {}
+      entries.push({
+        userId: r.user_id,
+        displayName: r.display_name,
+        platform: normalizePlatform(r.platform) || undefined,
+        platformHandle: r.platform_handle || undefined,
+        verified: Boolean(r.verified),
+        mmr: Number(r.mmr || 600),
+        arena: r.arena || "RANDOM_ALL",
+        squadId: r.squad_id || "",
+        memberIds,
+        joinedAt: Number(r.joined_at || Date.now()),
+      });
+    }
+
+    const now = Date.now();
+    const packed = packQuickQueueMatch(entries, teamSize, now);
+    if (!packed) return false;
+
+    for (const qUid of packed.consumedQueueUserIds) {
+      this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ?", qUid);
+    }
+
+    const { hostEntry, primaryOrangeEntry, blueUserIds, orangeUserIds, teamAssignments } = packed;
+    const matchId = `qm-${crypto.randomUUID().slice(0, 8)}`;
+    const chosenArena =
+      hostEntry.arena && hostEntry.arena !== "RANDOM_ALL"
+        ? hostEntry.arena
+        : primaryOrangeEntry.arena || "RANDOM_ALL";
+
+    const qmRecord = {
+      matchId,
+      playlist,
+      mode,
+      matchFormat,
+      arena: chosenArena,
+      hostUserId: hostEntry.userId,
+      clientUserId: primaryOrangeEntry.userId,
+      blueUserIds,
+      orangeUserIds,
+      teamAssignments,
+      createdAt: now,
+    };
+    this.ctx.storage.sql.exec(
+      "INSERT OR REPLACE INTO quick_matches (match_id, data_json, created_at) VALUES (?, ?, ?)",
+      matchId,
+      JSON.stringify(qmRecord),
+      now
+    );
+
+    const allParticipants = [...blueUserIds, ...orangeUserIds];
+    const oppForBlue = {
+      userId: primaryOrangeEntry.userId,
+      displayName: primaryOrangeEntry.displayName,
+      platform: primaryOrangeEntry.platform,
+      platformHandle: primaryOrangeEntry.platformHandle,
+      verified: primaryOrangeEntry.verified,
+      mmr: primaryOrangeEntry.mmr,
+    };
+    const oppForOrange = {
+      userId: hostEntry.userId,
+      displayName: hostEntry.displayName,
+      platform: hostEntry.platform,
+      platformHandle: hostEntry.platformHandle,
+      verified: hostEntry.verified,
+      mmr: hostEntry.mmr,
+    };
+
+    for (const uid of allParticipants) {
+      const tws = onlineMap.get(uid);
+      if (!tws) continue;
+      const myTeam = teamAssignments[uid] || "orange";
+      this.sendJson(tws, {
+        type: "QUICK_MATCH_FOUND",
+        matchId,
+        role: uid === hostEntry.userId ? "host" : "client",
+        myTeam,
+        playlist,
+        mode,
+        matchFormat,
+        arena: chosenArena,
+        blueUserIds,
+        orangeUserIds,
+        teamAssignments,
+        blueHumanCount: blueUserIds.length,
+        orangeHumanCount: orangeUserIds.length,
+        peerUserIds: allParticipants.filter((id) => id !== uid),
+        opponent: myTeam === "blue" ? oppForBlue : oppForOrange,
+      });
+    }
+    this.broadcastQuickQueueCounts();
+    return true;
   }
 
   broadcastLeaderboard() {
@@ -1663,7 +1864,6 @@ export class KickoffHubDO extends DurableObject {
         const teamSize = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
         const rawPlaylist = String(msg.playlist || `ranked_${mode}`).trim().toLowerCase();
         // STRICT SEPARATION: Casual ONLY matches Casual; Ranked ONLY matches Ranked!
-        // Legacy "quick_<mode>" normalizes strictly to "ranked_<mode>" (NEVER matches Casual!).
         const isCasual = rawPlaylist.startsWith("casual");
         const playlist = `${isCasual ? "casual" : "ranked"}_${mode}`;
         const matchFormat = msg.matchFormat === "short" ? "short" : "long";
@@ -1680,122 +1880,9 @@ export class KickoffHubDO extends DurableObject {
             ]
           : [me.userId];
         const memberIds = rawMembers.slice(0, teamSize);
-        const myMemberSet = new Set(memberIds);
         const now = Date.now();
 
-        // Check for a waiting live player in the EXACT same Ranked/Casual playlist, mode, and Long/Short format!
-        const candidates = this.ctx.storage.sql
-          .exec(
-            "SELECT * FROM quick_queue WHERE user_id != ? AND playlist = ? AND mode = ? AND match_format = ? ORDER BY joined_at ASC",
-            me.userId,
-            playlist,
-            mode,
-            matchFormat
-          )
-          .toArray();
-        const onlineMap = this.getOnlineSocketMap();
-        let matched = null;
-        for (const cand of candidates) {
-          if (!onlineMap.has(cand.user_id)) continue;
-          if (squadId && cand.squad_id === squadId) continue;
-          let candMembers = [cand.user_id];
-          try {
-            const parsed = JSON.parse(cand.member_ids_json || "[]");
-            if (Array.isArray(parsed) && parsed.length > 0) candMembers = parsed;
-          } catch {}
-          // Never match overlapping party members against themselves
-          if (candMembers.some((id) => myMemberSet.has(id))) continue;
-          const waitedMs = now - Number(cand.joined_at || now);
-          const maxDiff = waitedMs >= 4000 ? 320 : 175;
-          if (Math.abs(Number(cand.mmr || 600) - mmr) <= maxDiff) {
-            matched = cand;
-            break;
-          }
-        }
-
-        if (matched) {
-          this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ? OR user_id = ?", me.userId, matched.user_id);
-          const matchId = `qm-${crypto.randomUUID().slice(0, 8)}`;
-          let blueUserIds = [matched.user_id];
-          try {
-            const parsed = JSON.parse(matched.member_ids_json || "[]");
-            if (Array.isArray(parsed) && parsed.length > 0) blueUserIds = parsed.slice(0, teamSize);
-          } catch {}
-          const orangeUserIds = memberIds;
-
-          const qmRecord = {
-            matchId,
-            playlist,
-            mode,
-            matchFormat,
-            arena: matched.arena && matched.arena !== "RANDOM_ALL" ? matched.arena : arena,
-            hostUserId: matched.user_id,
-            clientUserId: me.userId,
-            blueUserIds,
-            orangeUserIds,
-            createdAt: now,
-          };
-          this.ctx.storage.sql.exec(
-            "INSERT OR REPLACE INTO quick_matches (match_id, data_json, created_at) VALUES (?, ?, ?)",
-            matchId,
-            JSON.stringify(qmRecord),
-            now
-          );
-
-          const hostWs = onlineMap.get(matched.user_id);
-          const hostPayload = {
-            type: "QUICK_MATCH_FOUND",
-            matchId,
-            role: "host",
-            playlist: qmRecord.playlist,
-            mode,
-            matchFormat,
-            arena: qmRecord.arena,
-            blueHumanCount: blueUserIds.length,
-            orangeHumanCount: orangeUserIds.length,
-            peerUserIds: [...blueUserIds, ...orangeUserIds].filter((id) => id !== matched.user_id),
-            opponent: {
-              userId: me.userId,
-              displayName: me.displayName,
-              platform: me.platform,
-              platformHandle: me.platformHandle,
-              verified: me.verified,
-              mmr,
-            },
-          };
-          const clientPayload = {
-            type: "QUICK_MATCH_FOUND",
-            matchId,
-            role: "client",
-            playlist: qmRecord.playlist,
-            mode,
-            matchFormat,
-            arena: qmRecord.arena,
-            blueHumanCount: blueUserIds.length,
-            orangeHumanCount: orangeUserIds.length,
-            peerUserIds: [...blueUserIds, ...orangeUserIds].filter((id) => id !== me.userId),
-            opponent: {
-              userId: matched.user_id,
-              displayName: matched.display_name,
-              platform: normalizePlatform(matched.platform) || undefined,
-              platformHandle: matched.platform_handle || undefined,
-              verified: Boolean(matched.verified),
-              mmr: Number(matched.mmr || 600),
-            },
-          };
-          if (hostWs) this.sendJson(hostWs, hostPayload);
-          this.sendJson(ws, clientPayload);
-          // Also notify any non-leader party teammates on either team so their UI shows Match Found immediately
-          for (const mateId of [...blueUserIds, ...orangeUserIds]) {
-            if (mateId === matched.user_id || mateId === me.userId) continue;
-            const mateWs = onlineMap.get(mateId);
-            if (mateWs) this.sendJson(mateWs, clientPayload);
-          }
-          this.broadcastQuickQueueCounts();
-          break;
-        }
-
-        // Not matched immediately — enter live player search queue in this EXACT Ranked/Casual + format bucket!
+        // Insert into queue bucket first, then run the unified team-packing matchmaker!
         this.ctx.storage.sql.exec(
           `INSERT OR REPLACE INTO quick_queue
            (user_id, display_name, platform, platform_handle, verified, playlist, mode, mmr, arena, squad_id, member_ids_json, match_format, joined_at)
@@ -1814,7 +1901,24 @@ export class KickoffHubDO extends DurableObject {
           matchFormat,
           now
         );
-        this.broadcastQuickQueueCounts();
+
+        const matchedNow = this.tryMatchQuickQueueBucket(playlist, mode, matchFormat);
+        if (!matchedNow) {
+          this.broadcastQuickQueueCounts();
+        }
+        break;
+      }
+
+      case "QUICK_QUEUE_POLL": {
+        const myRow = this.ctx.storage.sql
+          .exec("SELECT playlist, mode, match_format FROM quick_queue WHERE user_id = ?", me.userId)
+          .toArray()[0];
+        if (!myRow) break;
+        const fmt = myRow.match_format === "short" ? "short" : "long";
+        const matchedNow = this.tryMatchQuickQueueBucket(myRow.playlist, myRow.mode, fmt);
+        if (!matchedNow) {
+          this.broadcastQuickQueueCounts();
+        }
         break;
       }
 
@@ -2666,24 +2770,63 @@ export class KickoffHubDO extends DurableObject {
       }
 
       case "SQUAD_MATCH_COMPLETED": {
-        const room = this.findSquadByUser(me.userId);
-        if (!room || room.hostUserId !== me.userId) return;
-        room.activeMatch = null;
-        room.memberLoadState = null;
-        room.queueState = null;
-        room.status = "lobby";
-        for (const m of room.members) m.ready = false;
-        this.saveSquad(room);
         const onlineMap = this.getOnlineSocketMap();
-        for (const m of room.members) {
-          if (m.userId !== me.userId) {
+        const deliveredTo = new Set([me.userId]);
+        const matchId = String(msg.matchId || "").trim();
+
+        // 1. Deliver to all Quick-Queue PvP participants (1v1 / 2v2 / 3v3 Blue teammates + Orange opponents)
+        const qRows = matchId
+          ? this.ctx.storage.sql
+              .exec("SELECT match_id, data_json FROM quick_matches WHERE match_id = ?", matchId)
+              .toArray()
+          : this.ctx.storage.sql.exec("SELECT match_id, data_json FROM quick_matches").toArray();
+        for (const row of qRows) {
+          try {
+            const qm = JSON.parse(row.data_json);
+            if (qm.hostUserId !== me.userId) continue;
+            const mergedAssignments = {
+              ...(qm.teamAssignments || {}),
+              ...(msg.result?.teamAssignments || {}),
+            };
+            const mergedResult = {
+              ...(msg.result || {}),
+              teamAssignments: mergedAssignments,
+            };
+            const participants = Array.from(
+              new Set([...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])])
+            );
+            for (const uid of participants) {
+              if (deliveredTo.has(uid)) continue;
+              deliveredTo.add(uid);
+              this.sendJson(onlineMap.get(uid), {
+                type: "SQUAD_MATCH_COMPLETED",
+                matchId: row.match_id,
+                result: mergedResult,
+              });
+            }
+            this.ctx.storage.sql.exec("DELETE FROM quick_matches WHERE match_id = ?", row.match_id);
+          } catch {}
+        }
+
+        // 2. Also deliver to any Squad members & reset Squad back to lobby
+        const room = this.findSquadByUser(me.userId);
+        if (room && room.hostUserId === me.userId) {
+          room.activeMatch = null;
+          room.memberLoadState = null;
+          room.queueState = null;
+          room.status = "lobby";
+          for (const m of room.members) m.ready = false;
+          this.saveSquad(room);
+          for (const m of room.members) {
+            if (deliveredTo.has(m.userId)) continue;
+            deliveredTo.add(m.userId);
             this.sendJson(onlineMap.get(m.userId), {
               type: "SQUAD_MATCH_COMPLETED",
               result: msg.result,
             });
           }
+          this.broadcastSquad(room);
         }
-        this.broadcastSquad(room);
         break;
       }
 

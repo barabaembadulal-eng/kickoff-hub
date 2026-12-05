@@ -21,7 +21,9 @@ import {
   encodeDesiredGameStateConsoleCommands,
   encodeInitComplete,
   encodeStartCommand,
+  getDistinctBootstrapMap,
   InterfaceMessageTag,
+  isLocalUdpPortBound,
   mapPlatformToRlbotLauncher,
   mmrToKilobyteSkill,
   prepareKilobyteConfigIfNeeded,
@@ -1597,8 +1599,8 @@ test("v1.9.4 mmrToKilobyteSkill & headless Kilobyte --skill N --no-ui wrapper ca
 test("v1.9.4 Cloudflare Worker strictly separates Casual vs Ranked and Long vs Short queues", () => {
   const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
   assert.ok(
-    workerSrc.includes("WHERE user_id != ? AND playlist = ? AND mode = ? AND match_format = ?"),
-    "QUICK_QUEUE_JOIN must strictly require exact playlist + mode + match_format match"
+    workerSrc.includes("WHERE playlist = ? AND mode = ? AND match_format = ?"),
+    "tryMatchQuickQueueBucket must strictly require exact playlist + mode + match_format match"
   );
   assert.ok(
     !workerSrc.includes('playlist.startsWith("quick") ||\n            cand.playlist.startsWith("quick")'),
@@ -2072,4 +2074,147 @@ test("v2.1.0 resolveHudClockAndKickoff renders 3-2-1-GO kickoff timer & never gl
   });
   assert.equal(ot12.displayClockSec, 12);
   assert.equal(ot12.kickoffLabel, "");
+});
+
+test("v2.2.0 getDistinctBootstrapMap guarantees a different bootstrap map so UE3 open ?Lan?Listen always reloads cleanly", () => {
+  assert.notEqual(getDistinctBootstrapMap("Stadium_P"), "Stadium_P");
+  assert.equal(getDistinctBootstrapMap("Stadium_P"), "Park_P");
+  assert.equal(getDistinctBootstrapMap("Park_P"), "Stadium_P");
+  assert.equal(getDistinctBootstrapMap("EuroStadium_Night_P"), "Park_P");
+  assert.equal(getDistinctBootstrapMap("park_p"), "Stadium_P");
+});
+
+test("v2.2.0 isLocalUdpPortBound verifies OS UDP listener binding accurately", async () => {
+  const sock = dgram.createSocket("udp4");
+  await new Promise<void>((r) => sock.bind(0, "0.0.0.0", r));
+  const port = sock.address().port;
+  try {
+    const bound = await isLocalUdpPortBound(port);
+    assert.equal(bound, true, `Bound UDP port ${port} must be detected by isLocalUdpPortBound`);
+  } finally {
+    await new Promise<void>((r) => sock.close(r));
+  }
+  const unbound = await isLocalUdpPortBound(port);
+  assert.equal(unbound, false, `Closed UDP port ${port} must no longer report bound`);
+});
+
+test("v2.2.0 Cloudflare Worker packQuickQueueMatch handles 1v1 progressive MMR expansion + 2v2/3v3 real teammates & parties", async () => {
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  const startIdx = workerSrc.indexOf("function packQuickQueueMatch(");
+  assert.ok(startIdx > 0, "packQuickQueueMatch must exist in cloudflare/worker.js");
+  const endIdx = workerSrc.indexOf("\nexport class KickoffHub", startIdx);
+  assert.ok(endIdx > startIdx, "packQuickQueueMatch must precede KickoffHub class");
+  const fnSource = workerSrc.slice(startIdx, endIdx);
+  const packQuickQueueMatch = new Function(`${fnSource}\nreturn packQuickQueueMatch;`)() as (
+    entries: Array<{
+      userId: string;
+      displayName: string;
+      mmr: number;
+      squadId: string;
+      memberIds: string[];
+      joinedAt: number;
+    }>,
+    teamSize: number,
+    now: number
+  ) => {
+    blueUserIds: string[];
+    orangeUserIds: string[];
+    teamAssignments: Record<string, "blue" | "orange">;
+    consumedQueueUserIds: string[];
+  } | null;
+
+  const now = 100_000;
+
+  // 1. 1v1 friends 400 MMR apart (600 vs 1000): at t=1s (window ±250) don't match yet; at t=3s (window ±550) MUST match!
+  const duelTooEarly = packQuickQueueMatch(
+    [
+      { userId: "p1", displayName: "Dreccan", mmr: 600, squadId: "", memberIds: ["p1"], joinedAt: now - 1000 },
+      { userId: "p2", displayName: "Samtares", mmr: 1000, squadId: "", memberIds: ["p2"], joinedAt: now - 500 },
+    ],
+    1,
+    now
+  );
+  assert.equal(duelTooEarly, null, "400 MMR gap should wait until progressive window expands past ±250");
+
+  const duelExpanded = packQuickQueueMatch(
+    [
+      { userId: "p1", displayName: "Dreccan", mmr: 600, squadId: "", memberIds: ["p1"], joinedAt: now - 3000 },
+      { userId: "p2", displayName: "Samtares", mmr: 1000, squadId: "", memberIds: ["p2"], joinedAt: now - 500 },
+    ],
+    1,
+    now
+  );
+  assert.ok(duelExpanded, "1v1 friends 400 MMR apart MUST match once wait >= 2.5s (±550 window)");
+  assert.deepEqual(duelExpanded.blueUserIds, ["p1"]);
+  assert.deepEqual(duelExpanded.orangeUserIds, ["p2"]);
+  assert.equal(duelExpanded.teamAssignments.p1, "blue");
+  assert.equal(duelExpanded.teamAssignments.p2, "orange");
+
+  // 2. 2v2: 4 solo players -> packs 2 real teammates on Blue + 2 real opponents on Orange!
+  const fourSolos2v2 = packQuickQueueMatch(
+    [
+      { userId: "a", displayName: "A", mmr: 600, squadId: "", memberIds: ["a"], joinedAt: now - 2000 },
+      { userId: "b", displayName: "B", mmr: 620, squadId: "", memberIds: ["b"], joinedAt: now - 1800 },
+      { userId: "c", displayName: "C", mmr: 640, squadId: "", memberIds: ["c"], joinedAt: now - 1500 },
+      { userId: "d", displayName: "D", mmr: 610, squadId: "", memberIds: ["d"], joinedAt: now - 1200 },
+    ],
+    2,
+    now
+  );
+  assert.ok(fourSolos2v2, "4 solo players in 2v2 must pack into a full 2v2 match");
+  assert.equal(fourSolos2v2.blueUserIds.length, 2, "Blue team must have 2 real players");
+  assert.equal(fourSolos2v2.orangeUserIds.length, 2, "Orange team must have 2 real players");
+
+  // 3. 2v2: Party of 2 + 2 solos -> Party stays together on Blue, 2 solos team up on Orange!
+  const partyVsSolos = packQuickQueueMatch(
+    [
+      { userId: "lead", displayName: "Lead", mmr: 650, squadId: "sq1", memberIds: ["lead", "mate"], joinedAt: now - 2000 },
+      { userId: "s1", displayName: "Solo1", mmr: 680, squadId: "", memberIds: ["s1"], joinedAt: now - 1500 },
+      { userId: "s2", displayName: "Solo2", mmr: 640, squadId: "", memberIds: ["s2"], joinedAt: now - 1000 },
+    ],
+    2,
+    now
+  );
+  assert.ok(partyVsSolos, "2-man party + 2 solos must pack into full 2v2");
+  assert.deepEqual(partyVsSolos.blueUserIds, ["lead", "mate"], "Party members must stay together on Blue");
+  assert.deepEqual(partyVsSolos.orangeUserIds, ["s1", "s2"], "Solos must team up together on Orange");
+  assert.equal(partyVsSolos.teamAssignments.mate, "blue", "Blue party teammate MUST stay on blue");
+
+  // 4. 3v3: Party of 2 + 4 solos -> 3 real players Blue (party + 1 solo) + 3 real players Orange!
+  const full3v3 = packQuickQueueMatch(
+    [
+      { userId: "p1", displayName: "P1", mmr: 700, squadId: "sq2", memberIds: ["p1", "p2"], joinedAt: now - 2000 },
+      { userId: "u1", displayName: "U1", mmr: 710, squadId: "", memberIds: ["u1"], joinedAt: now - 1800 },
+      { userId: "u2", displayName: "U2", mmr: 690, squadId: "", memberIds: ["u2"], joinedAt: now - 1600 },
+      { userId: "u3", displayName: "U3", mmr: 720, squadId: "", memberIds: ["u3"], joinedAt: now - 1400 },
+      { userId: "u4", displayName: "U4", mmr: 680, squadId: "", memberIds: ["u4"], joinedAt: now - 1200 },
+    ],
+    3,
+    now
+  );
+  assert.ok(full3v3, "Party of 2 + 4 solos must pack into a full 3v3 human match");
+  assert.equal(full3v3.blueUserIds.length, 3);
+  assert.equal(full3v3.orangeUserIds.length, 3);
+  assert.ok(full3v3.blueUserIds.includes("p1") && full3v3.blueUserIds.includes("p2"), "Party must never be split in 3v3");
+});
+
+test("v2.2.0 hubStore preserves server-authoritative Blue/Orange teamAssignments & sends QUICK_QUEUE_POLL", () => {
+  const hubSrc = fs.readFileSync(path.join(process.cwd(), "src", "store", "hubStore.ts"), "utf8");
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  assert.ok(
+    hubSrc.includes('type: "QUICK_QUEUE_POLL"'),
+    "hubStore must send QUICK_QUEUE_POLL while searching so expanding MMR windows match waiting players"
+  );
+  assert.ok(
+    workerSrc.includes('case "QUICK_QUEUE_POLL":'),
+    "Cloudflare Worker must handle QUICK_QUEUE_POLL"
+  );
+  assert.ok(
+    hubSrc.includes("msg.teamAssignments && typeof msg.teamAssignments === \"object\""),
+    "hubStore must preserve server-authoritative teamAssignments so Blue teammates are NEVER put on Orange"
+  );
+  assert.ok(
+    hubSrc.includes("if (completedLiveMatchId || isSquadHost)"),
+    "Host must broadcast SQUAD_MATCH_COMPLETED to all PvP quick_matches participants (not only Squad members)"
+  );
 });
