@@ -1424,6 +1424,26 @@ export const useHubStore = create<HubStore>((set, get) => ({
             });
           }
         });
+        sseSource.addEventListener("host-rl-password-detected", (e) => {
+          try {
+            const data = JSON.parse((e as MessageEvent).data) as {
+              password?: string;
+              peerIds?: string[];
+            };
+            const peerIds = Array.isArray(data.peerIds) ? data.peerIds : [];
+            for (const pid of peerIds) {
+              if (!pid) continue;
+              sendSignalingReliable({
+                type: "P2P_SIGNAL",
+                targetUserId: pid,
+                signal: {
+                  kind: "rl_expected_password",
+                  password: String(data.password ?? ""),
+                },
+              });
+            }
+          } catch {}
+        });
         sseSource.addEventListener("live-match-presence", (e) => {
           try {
             const ev = JSON.parse((e as MessageEvent).data) as Record<string, unknown>;
@@ -2334,6 +2354,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
                 playlist: String(m.playlist || "ranked_2v2"),
                 matchFormat: m.matchFormat === "short" ? "short" : "long",
                 matchPassword: String(m.matchPassword || ""),
+                rlExpectedPassword: String(m.rlExpectedPassword || ""),
                 hostPublicUdp: String(m.hostPublicUdp || ""),
                 hostLanUdp: String(m.hostLanUdp || ""),
                 sessionKeyB64: String(m.sessionKeyB64 || ""),
@@ -2524,6 +2545,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
               if (lanEndpoint && lanEndpoint !== endpoint) {
                 desktopApi.punchTunnelPeer(fromUserId, lanEndpoint).catch(() => {});
               }
+            } else if (msg.signal?.kind === "rl_expected_password") {
+              desktopApi.setClientRlPassword(String(msg.signal?.password ?? "")).catch(() => {});
             }
             break;
           }
@@ -3061,6 +3084,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         transport: match.transport || "p2p",
         rocketHostAddress: match.rocketHostAddress,
         matchPassword: match.matchPassword || "",
+        rlExpectedPassword: match.rlExpectedPassword || "",
         hostPublicUdp: match.hostPublicUdp,
         hostLanUdp: match.hostLanUdp,
         sessionKeyB64: match.sessionKeyB64,

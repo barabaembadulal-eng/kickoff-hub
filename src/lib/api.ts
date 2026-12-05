@@ -134,6 +134,11 @@ export const desktopApi = {
       method: "POST",
       body: JSON.stringify({ peerId, endpoint }),
     }),
+  setClientRlPassword: (password: string) =>
+    apiFetch<{ ok: true }>("/api/tunnel/rl-password", {
+      method: "POST",
+      body: JSON.stringify({ password }),
+    }),
   getDetectedAccounts: () =>
     apiFetch<{ ok: true; accounts: DetectedPlatformAccount[] }>("/api/accounts/detected"),
   getCareer: () => apiFetch<{ ok: true; career: CareerProfile }>("/api/career"),
@@ -182,6 +187,7 @@ export const desktopApi = {
         playlist: string;
         matchFormat: "long" | "short";
         matchPassword: string;
+        rlExpectedPassword?: string;
         hostPublicUdp: string;
         hostLanUdp: string;
         sessionKeyB64: string;
@@ -202,6 +208,7 @@ export const desktopApi = {
     playlist: string;
     matchFormat?: "long" | "short";
     matchPassword: string;
+    rlExpectedPassword?: string;
     hostPublicUdp: string;
     hostLanUdp: string;
     sessionKeyB64: string;

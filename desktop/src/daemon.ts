@@ -135,7 +135,73 @@ let lastCompletedJoinKey = "";
 let lastCompletedJoinAt = 0;
 let lastCompletedJoinResult: Record<string, unknown> | null = null;
 const recentLaunchedBotGroups: string[][] = [];
+let cachedRlListenPassword = "";
+let activeClientJoinCtx: {
+  localPort: number;
+  playerName: string;
+  expectedPassword: string;
+} | null = null;
 let lastPresenceBroadcastMs = 0;
+
+/**
+ * Parses Rocket League's `Launch.log` for `ListenServer_TA AllowPlayerLogin password mismatch. Expected=<PASS> Given=<GIVEN>`.
+ * Returns the LAST observed expected password (which may be `""` if ListenServer expects empty password),
+ * or `null` if no password mismatch line appears in the chunk.
+ */
+export function parseListenServerExpectedPassword(
+  logChunk: string
+): { expectedPassword: string } | null {
+  if (!logChunk) return null;
+  const re = /AllowPlayerLogin password mismatch\.\s*Expected=([A-Za-z0-9_-]*)\s+Given=/g;
+  let match: RegExpExecArray | null = null;
+  let lastExpected: string | null = null;
+  while ((match = re.exec(logChunk)) !== null) {
+    lastExpected = String(match[1] || "").trim();
+  }
+  return lastExpected !== null ? { expectedPassword: lastExpected } : null;
+}
+
+function getRocketLeagueLaunchLogPath(): string {
+  const candidates = [
+    path.join(os.homedir(), "Documents", "My Games", "Rocket League", "TAGame", "Logs", "Launch.log"),
+    path.join(os.homedir(), "OneDrive", "Documents", "My Games", "Rocket League", "TAGame", "Logs", "Launch.log"),
+  ];
+  for (const p of candidates) {
+    if (fs.existsSync(p)) return p;
+  }
+  return candidates[0];
+}
+
+function readTailOfFile(filePath: string, maxBytes = 65536): string {
+  try {
+    if (!fs.existsSync(filePath)) return "";
+    const stat = fs.statSync(filePath);
+    const size = stat.size;
+    if (size <= 0) return "";
+    const start = Math.max(0, size - maxBytes);
+    const len = size - start;
+    const fd = fs.openSync(filePath, "r");
+    try {
+      const buf = Buffer.alloc(len);
+      fs.readSync(fd, buf, 0, len, start);
+      return buf.toString("utf8");
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch {
+    return "";
+  }
+}
+
+function refreshCachedRlListenPassword(): string {
+  const logPath = getRocketLeagueLaunchLogPath();
+  const tail = readTailOfFile(logPath, 131072);
+  const parsed = parseListenServerExpectedPassword(tail);
+  if (parsed !== null) {
+    cachedRlListenPassword = parsed.expectedPassword;
+  }
+  return cachedRlListenPassword;
+}
 
 /**
  * Validates that an HTTP request came strictly from the local Kickoff Hub app / loopback
@@ -284,6 +350,7 @@ function armHostJoinBarrier(opts: {
   const clearTimers = () => {
     clearTimeout(timeoutTimer);
     clearInterval(pollTimer);
+    clearInterval(logWatchTimer);
   };
 
   const release = async () => {
@@ -326,17 +393,63 @@ function armHostJoinBarrier(opts: {
   }, opts.timeoutMs ?? 55_000);
   timeoutTimer.unref?.();
 
+  // Live Launch.log watcher (300ms, 0% CPU): if Host's Rocket League ListenServer_TA rejects a friend
+  // with `AllowPlayerLogin password mismatch. Expected=<PASS>`, immediately harvest <PASS> and push it
+  // to all joining peers so they reconnect with the exact password in <500ms!
+  const logPath = getRocketLeagueLaunchLogPath();
+  let lastLogOffset = 0;
+  try {
+    if (fs.existsSync(logPath)) lastLogOffset = fs.statSync(logPath).size;
+  } catch {}
+  let lastBroadcastPass: string | null = null;
+
+  const logWatchTimer = setInterval(() => {
+    if (released || aborted) return;
+    try {
+      if (!fs.existsSync(logPath)) return;
+      const stat = fs.statSync(logPath);
+      if (stat.size < lastLogOffset) {
+        lastLogOffset = 0;
+      }
+      if (stat.size <= lastLogOffset) return;
+      const delta = Math.min(65536, stat.size - lastLogOffset);
+      const fd = fs.openSync(logPath, "r");
+      let chunk = "";
+      try {
+        const buf = Buffer.alloc(delta);
+        fs.readSync(fd, buf, 0, delta, lastLogOffset);
+        lastLogOffset += delta;
+        chunk = buf.toString("utf8");
+      } finally {
+        fs.closeSync(fd);
+      }
+      const parsed = parseListenServerExpectedPassword(chunk);
+      if (parsed !== null && parsed.expectedPassword !== lastBroadcastPass) {
+        lastBroadcastPass = parsed.expectedPassword;
+        cachedRlListenPassword = parsed.expectedPassword;
+        broadcastSse("host-rl-password-detected", {
+          password: parsed.expectedPassword,
+          peerIds: expectedPeers,
+        });
+      }
+    } catch {
+      // ignore log read errors
+    }
+  }, 300);
+  logWatchTimer.unref?.();
+
   const pollTimer = setInterval(() => {
     if (released || aborted) return;
-    // Require sustained 60Hz UE3 replication traffic (>= 15 packets within last 5s) — NEVER release on a rejected 2-packet handshake!
-    const connectedSet = new Set(activeHostTunnel?.getActivePeerIds(15, 5000) || []);
+    // Require genuine sustained 60Hz UE3 replication traffic (>= 45 packets within the last 3.5s sliding window)
+    // so rejected 8-packet InvalidPassword handshakes can NEVER falsely release the barrier & spawn bots!
+    const connectedSet = new Set(activeHostTunnel?.getActivePeerIds(45, 3500) || []);
     const connectedCount = expectedPeers.filter((id) => connectedSet.has(id)).length;
     broadcastSse("launch-stage", {
       stage: "waiting_players",
       percent: 88,
       message: `Waiting for all players to join (${connectedCount + 1}/${expectedPeers.length + 1} connected)...`,
     });
-    // Fallback auto-release ONLY if every expected peer has sustained active bidirectional traffic for >=3s
+    // Fallback auto-release ONLY if every expected peer has sustained active 60Hz bidirectional traffic for >=3s
     if (expectedPeers.length > 0 && connectedCount >= expectedPeers.length) {
       consecutiveAllConnectedTicks += 1;
       if (consecutiveAllConnectedTicks >= 3) {
@@ -647,7 +760,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.7.0",
+          appVersion: "2.7.1",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -1324,6 +1437,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             message: "Host loaded — Match LIVE!",
           });
         }
+        const detectedHostRlPass = refreshCachedRlListenPassword();
         sendJson(res, 200, {
           ok: true,
           matchId,
@@ -1332,6 +1446,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           waitingForPlayers: allowedPeerIds.length > 0,
           playlist,
           matchPassword,
+          rlExpectedPassword: detectedHostRlPass,
           mapUpk,
           mode,
           opponentAvgMmr,
@@ -2102,6 +2217,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             message: "Host loaded in 100% Private Match!",
           });
         }
+        const detectedCustomRlPass = refreshCachedRlListenPassword();
         sendJson(res, 200, {
           ok: true,
           matchId: customMatchId,
@@ -2109,6 +2225,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           privateLocked: true,
           waitingForPlayers: allowedPeerIds.length > 0,
           matchPassword,
+          rlExpectedPassword: detectedCustomRlPass,
           mapUpk,
           mode,
           difficulty,
@@ -2290,9 +2407,13 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             lanEndpoint: clientInfo.localLanEndpoint,
           });
         }
-        // NEVER pass ?Password= to Private P2P LAN join — Host omits ?Password= to prevent UE3 InvalidPassword rejections,
-        // and our 256-bit AES-256-GCM tunnel + allowedPeerIds already locks the match cryptographically!
-        const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, "", playerName);
+        // Use Host's known ListenServer_TA expected password (if any) upfront, and allow live mid-join
+        // self-healing updates via POST /api/tunnel/rl-password if Host's Launch.log reveals a new Expected=<PASS>!
+        activeClientJoinCtx = {
+          localPort: clientInfo.localPort,
+          playerName,
+          expectedPassword: String(body.rlExpectedPassword || "").replace(/[^a-zA-Z0-9_-]/g, ""),
+        };
 
         // Give Host 450ms to process P2P_SIGNAL & punch NAT pinhole before Rocket League connects
         await new Promise((r) => setTimeout(r, 450));
@@ -2324,10 +2445,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           });
         }
 
-        // Step 2: Verified 3-Attempt Join Loop — ignores 2ms cached FieldInfo and waits up to 14s per attempt
-        // for a genuine fresh FieldInfo + live sustained 60Hz packets from Host!
+        // Step 2: Verified 3-Attempt Join Loop — rebuilds joinCmd with latest expectedPassword on every attempt
+        // and requires genuine sustained 60Hz packets from Host (not just a rejected 8-packet handshake!).
         let verifiedConnected = false;
         for (let attempt = 1; attempt <= 3; attempt++) {
+          const currentPass = activeClientJoinCtx?.expectedPassword ?? "";
+          const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, currentPass, playerName);
           broadcastSse("launch-stage", {
             stage: "joining_match",
             percent: 64 + attempt * 8,
@@ -2344,12 +2467,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             isTunnelFlowing: () => {
               const st = activeClientTunnel?.getStatus();
               const pkNow = st?.packetsFromHost ?? 0;
-              return pkNow >= 8 && pkNow > packetsBefore + 3;
+              return pkNow >= packetsBefore + 25;
             },
           });
           const tStatus = activeClientTunnel?.getStatus();
           const packetsNow = tStatus?.packetsFromHost ?? 0;
-          if ((joinWait.tunnelFlowing || joinWait.fieldLoaded) && packetsNow >= 8 && packetsNow > packetsBefore + 3) {
+          if ((joinWait.tunnelFlowing || joinWait.fieldLoaded) && packetsNow >= packetsBefore + 20) {
             verifiedConnected = true;
             break;
           }
@@ -2600,6 +2723,26 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         return;
       }
 
+      if (pathname === "/api/tunnel/rl-password" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const nextPass = String(body.password ?? "").replace(/[^a-zA-Z0-9_-]/g, "");
+        if (activeClientJoinCtx) {
+          const changed = activeClientJoinCtx.expectedPassword !== nextPass;
+          activeClientJoinCtx.expectedPassword = nextPass;
+          if (changed && activeClientJoinCtx.localPort > 0) {
+            const updatedCmd = buildLanJoinCommand(
+              "127.0.0.1",
+              activeClientJoinCtx.localPort,
+              nextPass,
+              activeClientJoinCtx.playerName
+            );
+            rlbotController.sendConsoleCommands([updatedCmd]).catch(() => {});
+          }
+        }
+        sendJson(res, 200, { ok: true });
+        return;
+      }
+
       if (pathname === "/api/career/record-squad-result" && req.method === "POST") {
         const body = await readJsonBody(req);
         // Stop local observer without double-recording, then record exact result broadcast by Party Leader
@@ -2647,6 +2790,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           ok: true,
           match: {
             ...activeHostMatchMeta,
+            rlExpectedPassword: refreshCachedRlListenPassword(),
             hostPublicUdp: info.publicEndpoint || "",
             hostLanUdp: info.localLanEndpoint || "",
             sessionKeyB64: info.sessionKeyB64,
@@ -2722,7 +2866,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             lanEndpoint: clientInfo.localLanEndpoint,
           });
         }
-        const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, "", playerName);
+        const specRlPass = String(body.rlExpectedPassword || "").replace(/[^a-zA-Z0-9_-]/g, "");
+        const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, specRlPass, playerName);
         await new Promise((r) => setTimeout(r, 400));
 
         const bootstrapToml = buildMatchToml({

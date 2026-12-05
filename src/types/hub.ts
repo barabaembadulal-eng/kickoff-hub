@@ -278,6 +278,7 @@ export interface SquadActiveMatch {
   waitForAllPlayers?: boolean;
   rocketHostAddress?: string;
   matchPassword?: string;
+  rlExpectedPassword?: string;
   hostPublicUdp?: string;
   hostLanUdp?: string;
   sessionKeyB64?: string;

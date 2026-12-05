@@ -223,6 +223,7 @@ export class HostUdpTunnel {
       packetsForwarded: number;
       lastSeenMs: number;
       lastDirectRxMs: number;
+      recentPacketTimes: number[];
     }
   >();
   private externalPort = 0;
@@ -373,6 +374,7 @@ export class HostUdpTunnel {
       packetsForwarded: 0,
       lastSeenMs: Date.now(),
       lastDirectRxMs: 0,
+      recentPacketTimes: [] as number[],
     };
 
     localSock.once("listening", () => {
@@ -403,6 +405,10 @@ export class HostUdpTunnel {
       const now = Date.now();
       record.packetsForwarded += 1;
       record.lastSeenMs = now;
+      record.recentPacketTimes.push(now);
+      if (record.recentPacketTimes.length > 240) {
+        record.recentPacketTimes.splice(0, record.recentPacketTimes.length - 240);
+      }
       // Direct-P2P stall watchdog: if direct UDP stopped receiving for >5s, fail over seamlessly to binary relay!
       if (record.mode === "direct_p2p" && record.lastDirectRxMs > 0 && now - record.lastDirectRxMs > 5000) {
         record.mode = "relayed";
@@ -468,6 +474,10 @@ export class HostUdpTunnel {
 
     if (magic === PACKET_MAGIC_DATA) {
       peer.packetsForwarded += 1;
+      peer.recentPacketTimes.push(now);
+      if (peer.recentPacketTimes.length > 240) {
+        peer.recentPacketTimes.splice(0, peer.recentPacketTimes.length - 240);
+      }
       if (!peer.listening) {
         if (peer.pendingOutbound.length < 32) {
           peer.pendingOutbound.push(Buffer.from(payload));
@@ -491,13 +501,19 @@ export class HostUdpTunnel {
   }
 
   /**
-   * Returns peerIds with sustained active 60Hz UE3 replication traffic (not just a 1-3 packet rejected handshake!).
+   * Returns peerIds with sustained active 60Hz UE3 replication traffic WITHIN the sliding `maxAgeMs` window
+   * (NEVER fooled by 2 rejected 8-packet InvalidPassword handshakes spaced 15 seconds apart!).
    */
   getActivePeerIds(minPackets = 15, maxAgeMs = 5000): string[] {
     const now = Date.now();
+    const cutoff = now - maxAgeMs;
     const out: string[] = [];
     for (const [peerId, p] of this.peers.entries()) {
-      if (p.packetsForwarded >= minPackets && now - p.lastSeenMs <= maxAgeMs) {
+      // Prune stale timestamps outside the sliding window
+      while (p.recentPacketTimes.length > 0 && p.recentPacketTimes[0] < cutoff) {
+        p.recentPacketTimes.shift();
+      }
+      if (p.recentPacketTimes.length >= minPackets && now - p.lastSeenMs <= maxAgeMs) {
         out.push(peerId);
       }
     }

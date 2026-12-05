@@ -1678,7 +1678,7 @@ test("v1.9.5 Host Pre-Match Barrier & Client Verified Join Rollback are wired en
   assert.ok(workerSrc.includes('case "MATCH_ABORT":'));
   assert.ok(workerSrc.includes('type: "MATCH_ABORTED"'));
   assert.ok(daemonSrc.includes("armHostJoinBarrier("));
-  assert.ok(daemonSrc.includes("packetsNow >= 8 && packetsNow > packetsBefore + 3"));
+  assert.ok(daemonSrc.includes("packetsNow >= packetsBefore + 20"));
   assert.ok(daemonSrc.includes("JOIN_FAILED:"));
   assert.ok(daemonSrc.includes('pathname === "/api/match/barrier-release"'));
   assert.ok(daemonSrc.includes('pathname === "/api/match/client-ready-team"'));
@@ -2511,7 +2511,7 @@ test("v2.4.0 Private P2P LAN omits UE3 ?Password= (fixes InvalidPassword), uses 
   const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
   assert.ok(daemonSrc.includes("openLanServerDirectly("), "daemon.ts must use direct warm LAN open when RL is already running");
   assert.ok(daemonSrc.includes("freeplay: true"), "daemon.ts must use Freeplay bootstrap TOML (0 Psyonix bots)");
-  assert.ok(daemonSrc.includes("getActivePeerIds(15, 5000)"), "Host barrier must require sustained replication packets");
+  assert.ok(daemonSrc.includes("getActivePeerIds(45, 3500)"), "Host barrier must require sustained sliding-window 60Hz replication packets");
   assert.ok(daemonSrc.includes("sendJoinCommandAndWait("), "Client join must ignore 2ms cached FieldInfo and wait for live connection");
   assert.ok(daemonSrc.includes("COMMON_KICKOFF_HUB_PASSWORD"), "Kickoff Hub uses a simple common shared key with zero random password errors");
 });
@@ -2853,4 +2853,70 @@ test("v2.7.0 Private Server Pool, 3v3 same-team friend packing, loopback shield,
   assert.ok(workerSrc.includes("reconcilePrivateServerPool("), "worker.js must maintain Private Server Pool per online player");
   assert.ok(workerSrc.includes("markServerPoolMergedMatch("), "worker.js must atomically merge same-queue servers");
   assert.ok(workerSrc.includes('type: "SERVER_POOL_SYNC"'), "worker.js must sync Private Server Pool state to clients");
+});
+
+test("v2.7.1 Launch.log ListenServer_TA password harvester & sliding-window anti-false-release barrier", async () => {
+  const { parseListenServerExpectedPassword } = await import("./daemon.ts");
+
+  // 1. Exact real Launch.log line from Dreccan's host PC
+  const realLog = `
+[0852.03] ListenServer: ListenServer_TA_2 AllowPlayerLogin PlayerID=Epic|4fa9cf7bf6134c92b5bdb7eaa1ce58c0|0 Options=?Lan?Name=Samtares200kph
+[0852.03] ListenServer: ListenServer_TA_2 AllowPlayerLogin password mismatch. Expected=FKII9DDDPEKKPHAV Given=
+[0852.03] DevNet: PreLogin failure: ProjectX.OnlineGameJoinGame_X.InvalidPassword
+`;
+  assert.deepEqual(
+    parseListenServerExpectedPassword(realLog),
+    { expectedPassword: "FKII9DDDPEKKPHAV" },
+    "Must harvest exact Expected=FKII9DDDPEKKPHAV from Launch.log"
+  );
+
+  // 2. Handles transition back to empty Expected= password (returns LAST observed expected password)
+  const changedLog = `${realLog}\n[0900.10] ListenServer: ListenServer_TA_3 AllowPlayerLogin password mismatch. Expected= Given=FKII9DDDPEKKPHAV\n`;
+  assert.deepEqual(
+    parseListenServerExpectedPassword(changedLog),
+    { expectedPassword: "" },
+    "Must detect when ListenServer_TA expects an empty password"
+  );
+  assert.equal(parseListenServerExpectedPassword("[0010.00] Log: Normal boot"), null);
+
+  // 3. Sliding-window HostUdpTunnel.getActivePeerIds(45, 3500) rejects 2x 8-packet failed handshakes (16 total < 45)!
+  const mockRl = dgram.createSocket("udp4");
+  await new Promise<void>((r) => mockRl.bind(0, "127.0.0.1", r));
+  const key = generateSessionKey();
+  const host = new HostUdpTunnel({
+    sessionKey: key,
+    rlTargetPort: mockRl.address().port,
+    allowedPeerIds: ["peer-sam"],
+  });
+  await host.start(0);
+  try {
+    for (let i = 0; i < 16; i++) {
+      const pkt = encryptTunnelFrame(key, 0x4b, "peer-sam", Buffer.from(`REJECTED_${i}`));
+      host.ingestRelayBuffer(pkt);
+    }
+    assert.deepEqual(
+      host.getActivePeerIds(45, 3500),
+      [],
+      "16 rejected handshake packets MUST NEVER falsely release the Host join barrier!"
+    );
+    for (let i = 0; i < 35; i++) {
+      const pkt = encryptTunnelFrame(key, 0x4b, "peer-sam", Buffer.from(`LIVE60HZ_${i}`));
+      host.ingestRelayBuffer(pkt);
+    }
+    assert.deepEqual(
+      host.getActivePeerIds(45, 3500),
+      ["peer-sam"],
+      "Sustained >=45 packets inside 3.5s sliding window must confirm active connected peer"
+    );
+  } finally {
+    host.close();
+    mockRl.close();
+  }
+
+  // 4. Verify live rl_expected_password P2P_SIGNAL wiring across daemon.ts and hubStore.ts
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  const storeSrc = fs.readFileSync(path.join(process.cwd(), "src", "store", "hubStore.ts"), "utf8");
+  assert.ok(daemonSrc.includes('broadcastSse("host-rl-password-detected"'), "Host must broadcast detected ListenServer_TA password");
+  assert.ok(daemonSrc.includes('pathname === "/api/tunnel/rl-password"'), "Client daemon must accept live expected password updates");
+  assert.ok(storeSrc.includes('kind: "rl_expected_password"'), "hubStore must forward detected RL password over P2P_SIGNAL");
 });
