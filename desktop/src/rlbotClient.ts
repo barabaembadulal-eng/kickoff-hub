@@ -410,8 +410,9 @@ export function buildLanJoinCommand(
   playerName = ""
 ): string {
   const safePassword = password.replace(/[^a-zA-Z0-9]/g, "");
+  const pwPart = safePassword ? `?Password=${safePassword}` : "";
   const namePart = playerName.trim() ? `?Name=${sanitizeUe3PlayerName(playerName)}` : "";
-  return `open ${hostIp}:${port}?Lan?Password=${safePassword}${namePart}`;
+  return `open ${hostIp}:${port}?Lan${pwPart}${namePart}`;
 }
 
 /**
@@ -961,6 +962,8 @@ export interface GeneratedMatchTomlInput {
   jump?: "Default" | "Two" | "Three" | "Unlimited" | "NoJumps";
   inputRestriction?: "Default" | "Backwards";
   skipReplays?: boolean;
+  /** When true, launches arena in Freeplay mode (0 Psyonix bots ever spawned — ideal for bootstrap!). */
+  freeplay?: boolean;
   launcher?: RlbotLauncherName;
   launcherArg?: "" | "heroic" | "legendary";
 }
@@ -1006,6 +1009,7 @@ export function buildMatchToml(input: GeneratedMatchTomlInput): string {
     'game_mode = "Soccar"',
     `game_map_upk = "${input.mapUpk}"`,
     `skip_replays = ${input.skipReplays ? "true" : "false"}`,
+    ...(input.freeplay ? ["freeplay = true"] : []),
     `existing_match_behavior = "${input.existingMatchBehavior}"`,
     "enable_state_setting = true",
     'enable_rendering = "AlwaysOff"',
@@ -1379,7 +1383,7 @@ export class RLBotServerController {
 
       sock.once("error", (err) => closeAndFinish(err));
 
-      sock.once("close", () => {
+      sock.once("close", async () => {
         if (!settled && !fieldInfoReceived) {
           const tail = this.recentLogs.slice(-3).join(" | ");
           closeAndFinish(
@@ -1390,7 +1394,14 @@ export class RLBotServerController {
             )
           );
         } else if (!settled && waitingForSecondFieldInfo) {
-          closeAndFinish(undefined, deliveredCommands, false);
+          const boundNow = verifyUdpPort > 0 ? await isLocalUdpPortBound(verifyUdpPort).catch(() => false) : false;
+          if (boundNow) {
+            waitingForSecondFieldInfo = false;
+            opts.onSecondFieldInfo?.();
+            closeAndFinish(undefined, deliveredCommands, true);
+          } else {
+            closeAndFinish(undefined, deliveredCommands, false);
+          }
         }
       });
 
@@ -1426,14 +1437,123 @@ export class RLBotServerController {
             const elapsedSinceStart = Date.now() - startedAtMs;
             if (ignoreStaleMs > 0 && elapsedSinceStart < ignoreStaleMs && !sawStaleFieldInfo) {
               // Stale cached FieldInfo from previous match! Wait for RL to finish reloading bootstrapToml
-              // (with a safe 2.6s fallback if RL is already live in-arena and skips re-emitting FieldInfo).
+              // (with a safe 5s fallback if RL is already live in-arena and skips re-emitting FieldInfo).
               sawStaleFieldInfo = true;
               staleFallbackTimer = setTimeout(() => {
                 dispatchPostFieldInfoCommands();
-              }, 2600);
+              }, 5000);
               continue;
             }
             dispatchPostFieldInfoCommands();
+            return;
+          }
+        }
+      });
+    });
+  }
+
+  /**
+   * Direct fast-path for opening a Private LAN Listen Server when Rocket League is ALREADY running
+   * in `-rlbot` mode (`safety.offlineRlbotRunning === true`).
+   * Avoids loading a competing dummy bootstrap map & stale-FieldInfo race conditions!
+   * Retries at 5s and 11s and verifies BOTH fresh FieldInfo AND OS UDP port 7777 binding.
+   */
+  async openLanServerDirectly(opts: {
+    lanCommand: string;
+    timeoutMs?: number;
+    verifyUdpPort?: number;
+    onReady?: () => void;
+  }): Promise<boolean> {
+    await this.ensureRunning();
+    const cmd = opts.lanCommand.trim();
+    if (!cmd) return false;
+    const timeoutMs = opts.timeoutMs ?? 16_000;
+    const verifyUdpPort = opts.verifyUdpPort ?? 7777;
+
+    return new Promise((resolve) => {
+      const sock = net.createConnection({ host: this.host, port: this.port });
+      let rxBuf = Buffer.alloc(0);
+      let settled = false;
+      const startedAt = Date.now();
+      let retry1: ReturnType<typeof setTimeout> | null = null;
+      let retry2: ReturnType<typeof setTimeout> | null = null;
+      let udpPoll: ReturnType<typeof setInterval> | null = null;
+
+      const finish = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (retry1) clearTimeout(retry1);
+        if (retry2) clearTimeout(retry2);
+        if (udpPoll) clearInterval(udpPoll);
+        try {
+          sock.write(encodeDisconnectSignal());
+          sock.end();
+        } catch {
+          sock.destroy();
+        }
+        if (ok) opts.onReady?.();
+        resolve(ok);
+      };
+
+      const sendOpen = () => {
+        if (settled) return;
+        try {
+          sock.write(encodeDesiredGameStateConsoleCommands([cmd]));
+        } catch {
+          // ignore
+        }
+      };
+
+      const timer = setTimeout(async () => {
+        const bound = verifyUdpPort > 0 ? await isLocalUdpPortBound(verifyUdpPort).catch(() => false) : false;
+        finish(bound);
+      }, timeoutMs);
+
+      sock.once("error", () => finish(false));
+      sock.once("close", async () => {
+        if (settled) return;
+        const bound = verifyUdpPort > 0 ? await isLocalUdpPortBound(verifyUdpPort).catch(() => false) : false;
+        finish(bound);
+      });
+
+      sock.once("connect", () => {
+        sock.write(encodeConnectionSettings("", false, false, false));
+        // Small 200ms beat so any cached FieldInfo from RLBotServer arrives BEFORE we send `open`
+        setTimeout(() => {
+          sendOpen();
+          retry1 = setTimeout(() => sendOpen(), 5000);
+          retry2 = setTimeout(() => sendOpen(), 10500);
+          if (verifyUdpPort > 0) {
+            udpPoll = setInterval(() => {
+              if (settled || Date.now() - startedAt < 2400) return;
+              isLocalUdpPortBound(verifyUdpPort)
+                .then((bound) => {
+                  if (bound && !settled) finish(true);
+                })
+                .catch(() => {});
+            }, 1500);
+          }
+        }, 200);
+      });
+
+      sock.on("data", (chunk) => {
+        if (settled) return;
+        rxBuf = Buffer.concat([rxBuf, chunk]);
+        while (rxBuf.length >= 2) {
+          const msgLen = rxBuf.readUInt16BE(0);
+          if (rxBuf.length < 2 + msgLen) break;
+          const payload = rxBuf.subarray(2, 2 + msgLen);
+          rxBuf = rxBuf.subarray(2 + msgLen);
+          let tag = 0;
+          try {
+            tag = decodeCoreMessageType(payload);
+          } catch {
+            continue;
+          }
+          // Any FieldInfo arriving >= 600ms after we started is the FRESH LAN Listen Server map load!
+          if (tag === CoreMessageTag.FieldInfo && Date.now() - startedAt >= 600) {
+            setTimeout(() => finish(true), 350);
             return;
           }
         }

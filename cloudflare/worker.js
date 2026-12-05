@@ -542,7 +542,7 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
-          version: "2.3.1",
+          version: "2.4.0",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           onlineUsers: online,

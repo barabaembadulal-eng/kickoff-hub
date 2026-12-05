@@ -412,6 +412,20 @@ export class HostUdpTunnel {
     return out;
   }
 
+  /**
+   * Returns peerIds with sustained active 60Hz UE3 replication traffic (not just a 1-3 packet rejected handshake!).
+   */
+  getActivePeerIds(minPackets = 15, maxAgeMs = 5000): string[] {
+    const now = Date.now();
+    const out: string[] = [];
+    for (const [peerId, p] of this.peers.entries()) {
+      if (p.packetsForwarded >= minPackets && now - p.lastSeenMs <= maxAgeMs) {
+        out.push(peerId);
+      }
+    }
+    return out;
+  }
+
   getMetrics(): { externalPort: number; publicEndpoint: string | null; peers: TunnelPeerMetrics[] } {
     return {
       externalPort: this.externalPort,

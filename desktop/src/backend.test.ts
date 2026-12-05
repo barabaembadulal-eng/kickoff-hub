@@ -147,7 +147,7 @@ test("LAN host command enforces PlayerCount8 & NumPublicConnections=10 anti-desp
   assert.ok(cmd.includes("?Lan?Listen"));
 
   const joinCmd = buildLanJoinCommand("127.0.0.1", 7777, "");
-  assert.equal(joinCmd, "open 127.0.0.1:7777?Lan?Password=");
+  assert.equal(joinCmd, "open 127.0.0.1:7777?Lan");
 });
 
 test("RLBot v5 FlatBuffers encoders frame with 16-bit big-endian length", () => {
@@ -1671,7 +1671,7 @@ test("v1.9.5 Host Pre-Match Barrier & Client Verified Join Rollback are wired en
   assert.ok(workerSrc.includes('case "MATCH_ABORT":'));
   assert.ok(workerSrc.includes('type: "MATCH_ABORTED"'));
   assert.ok(daemonSrc.includes("armHostJoinBarrier("));
-  assert.ok(daemonSrc.includes("tStatus.packetsFromHost > 0"));
+  assert.ok(daemonSrc.includes("packetsNow >= 8 && packetsNow > packetsBefore + 3"));
   assert.ok(daemonSrc.includes("JOIN_FAILED:"));
   assert.ok(daemonSrc.includes('pathname === "/api/match/barrier-release"'));
   assert.ok(daemonSrc.includes('pathname === "/api/match/client-ready-team"'));
@@ -2428,5 +2428,81 @@ test("v2.3.1 completed 5-2 Short FT5, 0:00 Long, and Overtime matches ALWAYS awa
     players: [steamBlue, epicOrange],
     matchPhase: 3,
   });
-  assert.equal(okCheck.violated, false, "Must NOT falsely trigger spectate snap-back when Steam kept Steam username on Blue");
+  assert.equal(
+    okCheck.violated,
+    false,
+    "Must NOT falsely trigger spectate snap-back when Steam kept Steam username on Blue"
+  );
+});
+
+test("v2.4.0 Private P2P LAN omits UE3 ?Password= (fixes InvalidPassword), uses Freeplay bootstrap (0 Psyonix bots), & requires sustained replication", async () => {
+  // 1. Empty password omits ?Password= completely on both Host & Client (prevents UE3 ListenServer_TA InvalidPassword)
+  const hostCmd = buildLanHostCommand("EuroStadium_Rainy_P", ["Max5"], "", "Dreccan", "1v1");
+  assert.ok(!hostCmd.includes("?Password="), `Private P2P Host command MUST omit ?Password=: ${hostCmd}`);
+  assert.ok(hostCmd.includes("GameTags=BotsNone,PlayerCount2,Max5"), `1v1 Host command must use BotsNone,PlayerCount2: ${hostCmd}`);
+
+  const joinCmd = buildLanJoinCommand("127.0.0.1", 59631, "", "Samtares");
+  assert.equal(joinCmd, "open 127.0.0.1:59631?Lan?Name=Samtares");
+  assert.ok(!joinCmd.includes("?Password="), "Private P2P Client join MUST omit ?Password=");
+
+  // 2. Freeplay bootstrap TOML emits `freeplay = true` so RLBotServer NEVER spawns Bot_Maverick/Bot_Tex/Bot_Yuri!
+  const fpToml = buildMatchToml({
+    mapUpk: "Park_P",
+    existingMatchBehavior: "Restart",
+    blueBotConfigPaths: [],
+    orangeBotConfigPaths: [],
+    includeLocalHumanBlue: false,
+    freeplay: true,
+    launcher: "NoLaunch",
+  });
+  assert.ok(fpToml.includes("freeplay = true"), "Bootstrap TOML must set freeplay = true to guarantee 0 Psyonix bots");
+
+  // 3. HostUdpTunnel.getActivePeerIds() rejects 2-packet handshake blips and requires sustained >= 15 packets
+  const mockRl = dgram.createSocket("udp4");
+  await new Promise<void>((r) => mockRl.bind(0, "127.0.0.1", r));
+  const rlPort = mockRl.address().port;
+  const sessionKey = generateSessionKey();
+  let client!: ClientUdpTunnel;
+  const host = new HostUdpTunnel({
+    sessionKey,
+    rlTargetPort: rlPort,
+    allowedPeerIds: ["peer-sam"],
+    onRelayOut: (_pid, b64) => client.ingestRelayFrame(b64),
+  });
+  await host.start(0);
+  client = new ClientUdpTunnel({
+    peerId: "peer-sam",
+    sessionKey,
+    hostIp: null,
+    hostPort: null,
+    onRelayOut: (b64) => host.ingestRelayFrame(b64),
+  });
+  const cInfo = await client.start(0);
+  const gameSock = dgram.createSocket("udp4");
+  try {
+    // Only 2 handshake packets -> NOT active! (Prevents barrier releasing on rejected InvalidPassword)
+    for (let i = 0; i < 2; i++) {
+      await new Promise<void>((r) => gameSock.send(Buffer.from(`HS${i}`), cInfo.localPort, "127.0.0.1", () => r()));
+    }
+    await new Promise((r) => setTimeout(r, 80));
+    assert.deepEqual(host.getActivePeerIds(15, 5000), [], "2 handshake packets must NEVER count as sustained active peer");
+
+    // 18 live replication packets -> ACTIVE!
+    for (let i = 0; i < 18; i++) {
+      await new Promise<void>((r) => gameSock.send(Buffer.from(`REP${i}`), cInfo.localPort, "127.0.0.1", () => r()));
+    }
+    await new Promise((r) => setTimeout(r, 100));
+    assert.deepEqual(host.getActivePeerIds(15, 5000), ["peer-sam"], "Sustained replication packets must confirm active peer");
+  } finally {
+    gameSock.close();
+    client.close();
+    host.close();
+    mockRl.close();
+  }
+
+  // 4. Verify daemon.ts uses openLanServerDirectly for warm launches and omits ?Password= on P2P LAN
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  assert.ok(daemonSrc.includes("openLanServerDirectly("), "daemon.ts must use direct warm LAN open when RL is already running");
+  assert.ok(daemonSrc.includes("freeplay: true"), "daemon.ts must use Freeplay bootstrap TOML (0 Psyonix bots)");
+  assert.ok(daemonSrc.includes("getActivePeerIds(15, 5000)"), "Host barrier must require sustained replication packets");
 });

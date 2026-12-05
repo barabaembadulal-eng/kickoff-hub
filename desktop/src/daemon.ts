@@ -271,15 +271,15 @@ function armHostJoinBarrier(opts: {
 
   const pollTimer = setInterval(() => {
     if (released || aborted) return;
-    const connectedSet = new Set(activeHostTunnel?.getConnectedPeerIds() || []);
+    // Require sustained 60Hz UE3 replication traffic (>= 15 packets within last 5s) — NEVER release on a rejected 2-packet handshake!
+    const connectedSet = new Set(activeHostTunnel?.getActivePeerIds(15, 5000) || []);
     const connectedCount = expectedPeers.filter((id) => connectedSet.has(id)).length;
     broadcastSse("launch-stage", {
       stage: "waiting_players",
       percent: 88,
       message: `Waiting for all players to join (${connectedCount + 1}/${expectedPeers.length + 1} connected)...`,
     });
-    // Fallback auto-release if every expected peer has live bidirectional UDP/relay traffic for >=3s
-    // (keeps compatibility with older clients that don't send MATCH_PLAYER_JOINED yet)
+    // Fallback auto-release ONLY if every expected peer has sustained active bidirectional traffic for >=3s
     if (expectedPeers.length > 0 && connectedCount >= expectedPeers.length) {
       consecutiveAllConnectedTicks += 1;
       if (consecutiveAllConnectedTicks >= 3) {
@@ -587,7 +587,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.3.1",
+          appVersion: "2.4.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -1039,15 +1039,26 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const tunnelInfo = await activeHostTunnel.start(0);
         activeHostMatchMeta = { mapUpk, mode, playlist, matchFormat, matchPassword };
 
-        const bootstrapToml = buildMatchToml({
-          mapUpk: getDistinctBootstrapMap(mapUpk),
-          existingMatchBehavior: "Restart",
-          blueBotConfigPaths: [],
-          orangeBotConfigPaths: [],
-          includeLocalHumanBlue: false,
-          launcher: effectiveLauncher,
-          launcherArg: effectiveLauncherArg,
-        });
+        // NOTE: NEVER pass ?Password= to UE3 LAN Listen Server (Rocket League's ListenServer_TA replaces
+        // URL passwords with a random internal hash and rejects clients with InvalidPassword!).
+        // Security is 100% enforced by our 256-bit AES-256-GCM HostUdpTunnel + strict allowedPeerIds allowlist!
+        const lanHostCmd = buildLanHostCommand(
+          mapUpk,
+          matchFormat === "short" ? ["Max5"] : [],
+          "",
+          playerName,
+          mode
+        );
+        const onLanServerReady = () => {
+          broadcastSse("launch-stage", {
+            stage: "waiting_players",
+            percent: 82,
+            message:
+              allowedPeerIds.length > 0
+                ? "Private Server live — waiting for all players to connect before starting..."
+                : "Private Server live — spawning match players...",
+          });
+        };
 
         broadcastSse("launch-stage", {
           stage: "opening_lan",
@@ -1056,36 +1067,50 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             ? "Rocket League active — opening Private Server..."
             : `Launching Rocket League (${mappedLauncher}, No-EAC) & opening Private Match...`,
         });
-        const lanHostRes = await rlbotController.launchViaRlbotAndRunCommands({
-          tomlContent: bootstrapToml,
-          waitForFieldInfoTimeoutMs: 95_000,
-          waitForSecondFieldInfoMs: 32_000,
-          ignoreStaleFieldInfoMs: safety.offlineRlbotRunning ? 500 : 0,
-          settleBeforeCommandsMs: 700,
-          retryCommandsAfterMs: 13_000,
-          verifyUdpPortBound: 7777,
-          onFieldInfo: () => {
-            broadcastSse("launch-stage", {
-              stage: "opening_lan",
-              percent: 64,
-              message: "Rocket League ready — creating Private Server...",
-            });
-          },
-          getCommands: async () => [
-            buildLanHostCommand(mapUpk, matchFormat === "short" ? ["Max5"] : [], matchPassword, playerName, mode),
-          ],
-          onSecondFieldInfo: () => {
-            broadcastSse("launch-stage", {
-              stage: "waiting_players",
-              percent: 82,
-              message:
-                allowedPeerIds.length > 0
-                  ? "Private Server live — waiting for all players to connect before starting..."
-                  : "Private Server live — spawning match players...",
-            });
-          },
-        });
-        if (!lanHostRes.secondFieldInfoReceived) {
+
+        let lanOpened = false;
+        if (safety.offlineRlbotRunning) {
+          // Fast warm path: RL is already connected to RLBotServer — open Private LAN directly (zero dummy-map race!)
+          lanOpened = await rlbotController.openLanServerDirectly({
+            lanCommand: lanHostCmd,
+            timeoutMs: 16_000,
+            verifyUdpPort: 7777,
+            onReady: onLanServerReady,
+          });
+        }
+        if (!lanOpened) {
+          // Cold launch (or warm fallback): load clean Freeplay bootstrap (0 Psyonix bots!) then open Private LAN!
+          const bootstrapToml = buildMatchToml({
+            mapUpk: getDistinctBootstrapMap(mapUpk),
+            existingMatchBehavior: "Restart",
+            blueBotConfigPaths: [],
+            orangeBotConfigPaths: [],
+            includeLocalHumanBlue: false,
+            freeplay: true,
+            launcher: effectiveLauncher,
+            launcherArg: effectiveLauncherArg,
+          });
+          const lanHostRes = await rlbotController.launchViaRlbotAndRunCommands({
+            tomlContent: bootstrapToml,
+            waitForFieldInfoTimeoutMs: 95_000,
+            waitForSecondFieldInfoMs: 32_000,
+            ignoreStaleFieldInfoMs: safety.offlineRlbotRunning ? 600 : 0,
+            settleBeforeCommandsMs: 800,
+            retryCommandsAfterMs: 12_000,
+            verifyUdpPortBound: 7777,
+            onFieldInfo: () => {
+              broadcastSse("launch-stage", {
+                stage: "opening_lan",
+                percent: 64,
+                message: "Rocket League ready — creating Private Server...",
+              });
+            },
+            getCommands: async () => [lanHostCmd],
+            onSecondFieldInfo: onLanServerReady,
+          });
+          lanOpened = lanHostRes.secondFieldInfoReceived;
+        }
+        if (!lanOpened) {
           if (!isSquad) {
             if (activeHostTunnel) {
               activeHostTunnel.close();
@@ -1833,55 +1858,70 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           matchPassword,
         };
 
-        const bootstrapToml = buildMatchToml({
-          mapUpk: getDistinctBootstrapMap(mapUpk),
-          existingMatchBehavior: "Restart",
-          blueBotConfigPaths: [],
-          orangeBotConfigPaths: [],
-          includeLocalHumanBlue: false,
-          launcher,
-          launcherArg,
-        });
-
         const extraMutatorTags = buildRocketHostMutatorTags(mutators).filter(
-          (t) => t !== "BotsNone" && t !== "PlayerCount8"
+          (t) => t !== "BotsNone" && !/^PlayerCount\d+$/i.test(t)
         );
+        const customLanCmd = buildLanHostCommand(mapUpk, extraMutatorTags, "", playerName, mode);
+        const onCustomLanReady = () => {
+          broadcastSse("launch-stage", {
+            stage: "waiting_players",
+            percent: 78,
+            message:
+              allowedPeerIds.length > 0
+                ? "Private LAN ready — waiting for all squadmates to connect..."
+                : bluePaths.length + orangePaths.length > 0
+                  ? "Private LAN ready — spawning your chosen Private Bots..."
+                  : "Private LAN ready — setting up Human vs Human match...",
+          });
+        };
 
         broadcastSse("launch-stage", {
           stage: "opening_lan",
           percent: 38,
           message: `Launching Rocket League via RLBot (${launcher}, No-EAC) & opening Private Encrypted LAN...`,
         });
-        const customLanRes = await rlbotController.launchViaRlbotAndRunCommands({
-          tomlContent: bootstrapToml,
-          waitForFieldInfoTimeoutMs: 95_000,
-          waitForSecondFieldInfoMs: 32_000,
-          ignoreStaleFieldInfoMs: safety.offlineRlbotRunning ? 500 : 0,
-          settleBeforeCommandsMs: 700,
-          retryCommandsAfterMs: 13_000,
-          verifyUdpPortBound: 7777,
-          onFieldInfo: () => {
-            broadcastSse("launch-stage", {
-              stage: "opening_lan",
-              percent: 58,
-              message: "Rocket League ready — opening Private LAN Listen Server...",
-            });
-          },
-          getCommands: async () => [buildLanHostCommand(mapUpk, extraMutatorTags, matchPassword, playerName, mode)],
-          onSecondFieldInfo: () => {
-            broadcastSse("launch-stage", {
-              stage: "waiting_players",
-              percent: 78,
-              message:
-                allowedPeerIds.length > 0
-                  ? "Private LAN ready — waiting for all squadmates to connect..."
-                  : bluePaths.length + orangePaths.length > 0
-                    ? "Private LAN ready — spawning your chosen Private Bots..."
-                    : "Private LAN ready — setting up Human vs Human match...",
-            });
-          },
-        });
-        if (!customLanRes.secondFieldInfoReceived) {
+
+        let customLanOpened = false;
+        if (safety.offlineRlbotRunning) {
+          customLanOpened = await rlbotController.openLanServerDirectly({
+            lanCommand: customLanCmd,
+            timeoutMs: 16_000,
+            verifyUdpPort: 7777,
+            onReady: onCustomLanReady,
+          });
+        }
+        if (!customLanOpened) {
+          const bootstrapToml = buildMatchToml({
+            mapUpk: getDistinctBootstrapMap(mapUpk),
+            existingMatchBehavior: "Restart",
+            blueBotConfigPaths: [],
+            orangeBotConfigPaths: [],
+            includeLocalHumanBlue: false,
+            freeplay: true,
+            launcher,
+            launcherArg,
+          });
+          const customLanRes = await rlbotController.launchViaRlbotAndRunCommands({
+            tomlContent: bootstrapToml,
+            waitForFieldInfoTimeoutMs: 95_000,
+            waitForSecondFieldInfoMs: 32_000,
+            ignoreStaleFieldInfoMs: safety.offlineRlbotRunning ? 600 : 0,
+            settleBeforeCommandsMs: 800,
+            retryCommandsAfterMs: 12_000,
+            verifyUdpPortBound: 7777,
+            onFieldInfo: () => {
+              broadcastSse("launch-stage", {
+                stage: "opening_lan",
+                percent: 58,
+                message: "Rocket League ready — opening Private LAN Listen Server...",
+              });
+            },
+            getCommands: async () => [customLanCmd],
+            onSecondFieldInfo: onCustomLanReady,
+          });
+          customLanOpened = customLanRes.secondFieldInfoReceived;
+        }
+        if (!customLanOpened) {
           await abortMatchCleanly("Failed to open Private LAN server — match cancelled (0 MMR lost).");
           throw new Error("Failed to open Private LAN server — please try again.");
         }
@@ -2040,11 +2080,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         await rlbotController.ensureRunning();
 
         const bootstrapToml = buildMatchToml({
-          mapUpk,
+          mapUpk: getDistinctBootstrapMap(mapUpk),
           existingMatchBehavior: "Restart",
           blueBotConfigPaths: [],
           orangeBotConfigPaths: [],
           includeLocalHumanBlue: false,
+          freeplay: true,
           launcher,
           launcherArg,
         });
@@ -2137,30 +2178,41 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             lanEndpoint: clientInfo.localLanEndpoint,
           });
         }
-        const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, matchPassword, playerName);
+        // NEVER pass ?Password= to Private P2P LAN join — Host omits ?Password= to prevent UE3 InvalidPassword rejections,
+        // and our 256-bit AES-256-GCM tunnel + allowedPeerIds already locks the match cryptographically!
+        const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, "", playerName);
 
         // Give Host 450ms to process P2P_SIGNAL & punch NAT pinhole before Rocket League connects
         await new Promise((r) => setTimeout(r, 450));
 
-        broadcastSse("launch-stage", {
-          stage: "waiting_game",
-          percent: 40,
-          message: `Launching Rocket League via RLBot (${launcher}, No-EAC)...`,
-        });
-        // Step 1: Launch Rocket League into bootstrap & wait for initial FieldInfo
-        await rlbotController.launchViaRlbotAndRunCommands({
-          tomlContent: bootstrapToml,
-          waitForFieldInfoTimeoutMs: 95_000,
-          onFieldInfo: () => {
-            broadcastSse("launch-stage", {
-              stage: "joining_match",
-              percent: 62,
-              message: "Rocket League ready — connecting to Host's Private Server...",
-            });
-          },
-        });
+        // Step 1: Only launch Freeplay bootstrap if Rocket League is NOT already running!
+        if (!safety.offlineRlbotRunning) {
+          broadcastSse("launch-stage", {
+            stage: "waiting_game",
+            percent: 40,
+            message: `Launching Rocket League via RLBot (${launcher}, No-EAC)...`,
+          });
+          await rlbotController.launchViaRlbotAndRunCommands({
+            tomlContent: bootstrapToml,
+            waitForFieldInfoTimeoutMs: 95_000,
+            onFieldInfo: () => {
+              broadcastSse("launch-stage", {
+                stage: "joining_match",
+                percent: 62,
+                message: "Rocket League ready — connecting to Host's Private Server...",
+              });
+            },
+          });
+          await new Promise((r) => setTimeout(r, 700));
+        } else {
+          broadcastSse("launch-stage", {
+            stage: "joining_match",
+            percent: 58,
+            message: "Rocket League active — connecting straight to Host's Private Server...",
+          });
+        }
 
-        // Step 2: Verified 3-Attempt Join Loop — MUST prove BOTH FieldInfo reload AND real packets from Host!
+        // Step 2: Verified 3-Attempt Join Loop — MUST prove BOTH FieldInfo reload AND sustained 60Hz packets from Host!
         let verifiedConnected = false;
         for (let attempt = 1; attempt <= 3; attempt++) {
           broadcastSse("launch-stage", {
@@ -2172,15 +2224,26 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
                 : `Retrying connection to Host's Server (attempt ${attempt}/3)...`,
           });
           activeClientTunnel?.sendPunch();
+          const packetsBefore = activeClientTunnel?.getStatus().packetsFromHost ?? 0;
           const fieldLoaded = await rlbotController.sendConsoleCommandsAndWaitForFieldInfo([joinCmd], 15_000);
-          await new Promise((r) => setTimeout(r, 600));
+          await new Promise((r) => setTimeout(r, 1100));
           const tStatus = activeClientTunnel?.getStatus();
-          if (fieldLoaded && tStatus && tStatus.packetsFromHost > 0) {
+          const packetsNow = tStatus?.packetsFromHost ?? 0;
+          if (fieldLoaded && packetsNow >= 8 && packetsNow > packetsBefore + 3) {
             verifiedConnected = true;
             break;
           }
           if (attempt < 3) {
-            await new Promise((r) => setTimeout(r, 900));
+            // If warm direct join didn't trigger FieldInfo on attempt 1, ensure RLBot bridge is awake via Freeplay bootstrap
+            if (attempt === 1 && safety.offlineRlbotRunning && !fieldLoaded) {
+              await rlbotController.launchViaRlbotAndRunCommands({
+                tomlContent: bootstrapToml,
+                waitForFieldInfoTimeoutMs: 25_000,
+              }).catch(() => {});
+              await new Promise((r) => setTimeout(r, 500));
+            } else {
+              await new Promise((r) => setTimeout(r, 900));
+            }
           }
         }
 
@@ -2514,15 +2577,16 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             lanEndpoint: clientInfo.localLanEndpoint,
           });
         }
-        const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, matchPassword, playerName);
+        const joinCmd = buildLanJoinCommand("127.0.0.1", clientInfo.localPort, "", playerName);
         await new Promise((r) => setTimeout(r, 400));
 
         const bootstrapToml = buildMatchToml({
-          mapUpk,
+          mapUpk: getDistinctBootstrapMap(mapUpk),
           existingMatchBehavior: "Restart",
           blueBotConfigPaths: [],
           orangeBotConfigPaths: [],
           includeLocalHumanBlue: false,
+          freeplay: true,
           launcher,
           launcherArg,
         });
@@ -2532,18 +2596,23 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           percent: 38,
           message: `Connecting to spectate ${friendName}'s live match...`,
         });
-        await rlbotController.launchViaRlbotAndRunCommands({
-          tomlContent: bootstrapToml,
-          waitForFieldInfoTimeoutMs: 95_000,
-        });
+        if (!safety.offlineRlbotRunning) {
+          await rlbotController.launchViaRlbotAndRunCommands({
+            tomlContent: bootstrapToml,
+            waitForFieldInfoTimeoutMs: 95_000,
+          });
+          await new Promise((r) => setTimeout(r, 650));
+        }
 
         let connected = false;
         for (let attempt = 1; attempt <= 3; attempt++) {
           activeClientTunnel?.sendPunch();
+          const pkBefore = activeClientTunnel?.getStatus().packetsFromHost ?? 0;
           const fieldLoaded = await rlbotController.sendConsoleCommandsAndWaitForFieldInfo([joinCmd], 14_000);
-          await new Promise((r) => setTimeout(r, 550));
+          await new Promise((r) => setTimeout(r, 1000));
           const st = activeClientTunnel?.getStatus();
-          if (fieldLoaded && st && st.packetsFromHost > 0) {
+          const pkNow = st?.packetsFromHost ?? 0;
+          if (fieldLoaded && pkNow >= 8 && pkNow > pkBefore + 3) {
             connected = true;
             break;
           }
