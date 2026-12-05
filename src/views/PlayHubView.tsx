@@ -88,7 +88,6 @@ function formatQueueClock(totalSec: number): string {
 
 function describeQueueStage(
   elapsedSec: number,
-  targetMmr: number,
   searchStage: "players" | "bots",
   onlineInQueue: number,
   otherFormatInQueue?: number,
@@ -99,11 +98,11 @@ function describeQueueStage(
       return `${otherFormatInQueue} PLAYER${otherFormatInQueue === 1 ? "" : "S"} IN ${otherFormatLabel} QUEUE`;
     }
     const qNote = onlineInQueue > 1 ? `${onlineInQueue} in queue` : "live players";
-    if (elapsedSec < 3) return `PLAYERS · ~${targetMmr} MMR (${qNote})`;
-    if (elapsedSec < 6) return `EXPANDING ±550 MMR (${qNote})`;
-    return `EXPANDING ALL RANKS (${qNote})`;
+    if (elapsedSec < 3) return `SEARCHING LIVE PLAYERS (${qNote})`;
+    if (elapsedSec < 6) return `EXPANDING SEARCH (${qNote})`;
+    return `BROADENING SEARCH (${qNote})`;
   }
-  return `MATCHING BOTS · ~${targetMmr} MMR`;
+  return "MATCHING OPPONENTS...";
 }
 
 export function PlayHubView() {
@@ -155,6 +154,65 @@ export function PlayHubView() {
     try {
       localStorage.setItem("kickoffhub:playCardMode", next);
     } catch {}
+    // Seamless live queue mode switching: if currently searching in e.g. 2v2, clicking 1v1 or 3v3 immediately switches the active queue!
+    if (
+      queueState.active &&
+      queueState.phase === "searching" &&
+      !queueState.matchedHumanOpponent &&
+      !launching
+    ) {
+      const nextPlaylist: PlaylistId =
+        subMode === "casual" ? (`casual_${next}` as PlaylistId) : (`ranked_${next}` as PlaylistId);
+      if (nextPlaylist !== queueState.playlist || next !== queueState.mode) {
+        const modeMaxParty = next === "1v1" ? 1 : next === "2v2" ? 2 : 3;
+        const playingPartyCount = squad
+          ? squad.members.filter((m) => m.team !== "spectator").length
+          : 1;
+        if (playingPartyCount <= modeMaxParty) {
+          const prevQuick = queueState.quickMode;
+          cancelMatchQueue();
+          startMatchQueue(nextPlaylist, next, prevQuick);
+        }
+      }
+    }
+  };
+
+  const handleSubModeChange = (nextSub: PlaySubMode) => {
+    setSubMode(nextSub);
+    if (
+      nextSub !== "custom" &&
+      queueState.active &&
+      queueState.phase === "searching" &&
+      !queueState.matchedHumanOpponent &&
+      !launching
+    ) {
+      const nextPlaylist: PlaylistId =
+        nextSub === "casual"
+          ? (`casual_${selectedCardMode}` as PlaylistId)
+          : (`ranked_${selectedCardMode}` as PlaylistId);
+      if (nextPlaylist !== queueState.playlist) {
+        const prevQuick = queueState.quickMode;
+        cancelMatchQueue();
+        startMatchQueue(nextPlaylist, selectedCardMode, prevQuick);
+      }
+    }
+  };
+
+  const handleMatchFormatChange = (nextFmt: MatchLengthFormat) => {
+    setMatchFormat(nextFmt);
+    if (
+      queueState.active &&
+      queueState.phase === "searching" &&
+      !queueState.matchedHumanOpponent &&
+      !launching &&
+      nextFmt !== matchFormat
+    ) {
+      const prevPlaylist = queueState.playlist;
+      const prevMode = queueState.mode;
+      const prevQuick = queueState.quickMode;
+      cancelMatchQueue();
+      startMatchQueue(prevPlaylist, prevMode, prevQuick);
+    }
   };
 
   if (subMode === "custom") {
@@ -234,7 +292,7 @@ export function PlayHubView() {
             <button
               key={id}
               type="button"
-              onClick={() => setSubMode(id)}
+              onClick={() => handleSubModeChange(id)}
               className={`h-8 px-4 rounded-md font-fc text-xs tracking-wider transition-colors press-scale ${
                 subMode === id
                   ? "bg-[#D9FF3F] text-[#090A0D]"
@@ -327,7 +385,7 @@ export function PlayHubView() {
                     key={id}
                     type="button"
                     aria-pressed={active}
-                    onClick={() => setMatchFormat(id)}
+                    onClick={() => handleMatchFormatChange(id)}
                     className={`h-9 px-3.5 rounded-md font-fc text-xs tracking-wider flex items-center gap-2 transition-all press-scale ${
                       active
                         ? "bg-[#D9FF3F] text-[#090A0D] shadow-[0_0_18px_rgba(217,255,63,0.22)]"
@@ -502,7 +560,6 @@ export function PlayHubView() {
                             ? "LAUNCHING ARENA..."
                             : describeQueueStage(
                                 queueState.elapsedSec,
-                                queueState.targetMmr,
                                 queueState.searchStage,
                                 queueState.onlineInQueue,
                                 queueState.otherFormatInQueue,

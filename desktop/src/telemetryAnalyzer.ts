@@ -4,6 +4,7 @@ import os from "node:os";
 import net from "node:net";
 import * as flatbuffers from "flatbuffers";
 import {
+  buildMatchIntegrityCommands,
   CoreMessageTag,
   encodeConnectionSettings,
   encodeDesiredGameStateConsoleCommands,
@@ -1055,30 +1056,34 @@ export function checkTeamLockViolation(params: {
   isSpectator?: boolean;
   localPlayerName?: string;
   players: DecodedPlayerFrame[];
-}): { violated: boolean; correctiveCommand?: string } {
+  matchPhase?: number;
+}): { violated: boolean; correctiveCommand?: string; reason?: "wrong_team" | "escaped_to_spectate" | "spectator_joined_team" } {
   const humans = params.players.filter((p) => !p.isBot);
-  if (humans.length === 0) return { violated: false };
   const nameKey = normalizePlayerNameKey(params.localPlayerName);
 
   if (params.isSpectator) {
+    if (humans.length === 0) return { violated: false };
     const localCar = nameKey
       ? humans.find((p) => normalizePlayerNameKey(p.name) === nameKey)
       : humans.length === 1
         ? humans[0]
         : null;
     if (localCar && (localCar.team === 0 || localCar.team === 1)) {
-      return { violated: true, correctiveCommand: "spectate" };
+      return { violated: true, correctiveCommand: "spectate", reason: "spectator_joined_team" };
     }
     return { violated: false };
   }
 
   if (params.expectedHumanTeam === 0 || params.expectedHumanTeam === 1) {
+    // 1. Check if the player is currently on their assigned team (match by displayName when known, or fallback for single-human)
     const onExpected = humans.some(
       (p) =>
         p.team === params.expectedHumanTeam &&
-        (!nameKey || normalizePlayerNameKey(p.name) === nameKey)
+        (!nameKey || normalizePlayerNameKey(p.name) === nameKey || humans.length === 1)
     );
     if (onExpected) return { violated: false };
+
+    // 2. Player switched to the opposite team -> force right back!
     const wrongCar = nameKey
       ? humans.find((p) => normalizePlayerNameKey(p.name) === nameKey && p.team !== params.expectedHumanTeam)
       : humans.length === 1 && humans[0].team !== params.expectedHumanTeam
@@ -1088,6 +1093,17 @@ export function checkTeamLockViolation(params: {
       return {
         violated: true,
         correctiveCommand: `ChangeTeam ${params.expectedHumanTeam}`,
+        reason: "wrong_team",
+      };
+    }
+
+    // 3. Player switched to SPECTATE (car removed from players[]!) while the match is active -> force right back onto assigned team!
+    const activePhase = (params.matchPhase ?? 3) >= 1 && (params.matchPhase ?? 3) <= 6;
+    if (activePhase && (params.players.length > 0 || (params.matchPhase ?? 0) >= 1)) {
+      return {
+        violated: true,
+        correctiveCommand: `ChangeTeam ${params.expectedHumanTeam}`,
+        reason: "escaped_to_spectate",
       };
     }
   }
@@ -1382,6 +1398,7 @@ export class LiveMatchTelemetryObserver {
   private integrityTampered = false;
   private tamperReason = "";
   private lastTeamEnforceWallMs = 0;
+  private lastIntegrityEnforceWallMs = 0;
   private lastNameEnforceWallMs = 0;
   private nameEnforceAttempts = 0;
   private onMercyWarning?: (event: MercyWarningEvent) => void;
@@ -1579,6 +1596,7 @@ export class LiveMatchTelemetryObserver {
     this.integrityTampered = false;
     this.tamperReason = "";
     this.lastTeamEnforceWallMs = 0;
+    this.lastIntegrityEnforceWallMs = 0;
     this.lastNameEnforceWallMs = 0;
     this.nameEnforceAttempts = 0;
     this.boostSum = 0;
@@ -1681,12 +1699,13 @@ export class LiveMatchTelemetryObserver {
       this.lastScoreObserved = { blue: gp.blueScore, orange: gp.orangeScore };
     }
 
-    // Anti-Cheat Layer 2: Active Team-Lock Enforcement (blocks mid-match team-switch exploits & locks spectators)
+    // Anti-Cheat Layer 2: Instant Team & Anti-Spectate Lock Enforcement (350ms snap-back!)
+    // Forces players straight back onto their assigned team if they click Change Team OR Spectate!
     if (
       this.meta &&
       this.sock &&
       (this.meta.isSpectator || this.meta.lockTeam !== false) &&
-      nowWall - this.lastTeamEnforceWallMs >= 1200 &&
+      nowWall - this.lastTeamEnforceWallMs >= 350 &&
       gp.matchPhase >= 1 &&
       gp.matchPhase <= 6
     ) {
@@ -1695,6 +1714,7 @@ export class LiveMatchTelemetryObserver {
         isSpectator: this.meta.isSpectator,
         localPlayerName: this.meta.localPlayerName,
         players: gp.players,
+        matchPhase: gp.matchPhase,
       });
       if (teamCheck.violated && teamCheck.correctiveCommand) {
         this.lastTeamEnforceWallMs = nowWall;
@@ -1702,6 +1722,31 @@ export class LiveMatchTelemetryObserver {
           this.sock.write(encodeDesiredGameStateConsoleCommands([teamCheck.correctiveCommand]));
         } catch {}
       }
+    }
+
+    // Anti-Cheat Layer 3: Continuous Match-Admin Strip & Anti-Psyonix-Bot-Fill Lock (every 1.5s)
+    // Keeps PRI_TA.bMatchAdmin=False, bFillWithAI=False, NumBots=0, and exact MaxTeamSize locked even after goals/kickoffs!
+    if (
+      this.meta &&
+      this.sock &&
+      !this.meta.isSpectator &&
+      nowWall - this.lastIntegrityEnforceWallMs >= 1500 &&
+      gp.matchPhase >= 1 &&
+      gp.matchPhase <= 6
+    ) {
+      this.lastIntegrityEnforceWallMs = nowWall;
+      try {
+        this.sock.write(
+          encodeDesiredGameStateConsoleCommands(
+            buildMatchIntegrityCommands({
+              mode: this.meta.mode,
+              disableMatchAdmin: true,
+              disableAutoFillBots: true,
+              lockTeamSelection: this.meta.lockTeam !== false,
+            })
+          )
+        );
+      } catch {}
     }
 
     // Reactive Epic/Steam Hub Display Name Enforcement:

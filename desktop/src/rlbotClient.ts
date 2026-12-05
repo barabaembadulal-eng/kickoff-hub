@@ -323,22 +323,84 @@ export function sanitizeUe3PlayerName(raw?: string): string {
 }
 
 /**
- * Verified Unreal Engine 3 LAN listen-server command matching RocketPlugin.cpp & RLBot Wiki.
- * ALWAYS sets PlayerCount8 & NumPublicConnections=10 so bots NEVER despawn after demolitions,
- * embeds ?Password=<secret> for private security, and ?Name=<hostName> so player names show in-game!
+ * Maps a Rocket League match mode (e.g. "1v1", "2v2", "3v3", "1v3", "4v4") to its exact
+ * UE3 MaxTeamSize (1..4) and GameTags `PlayerCount{2|4|6|8}` so 1v1/2v2/3v3 NEVER open as 4v4!
+ */
+export function getMaxTeamSizeForMode(mode?: string): number {
+  const m = /^([1-4])v([1-4])$/i.exec(String(mode || "").trim());
+  const maxPerTeam = m ? Math.max(Number(m[1]), Number(m[2])) : 4;
+  return Math.max(1, Math.min(4, maxPerTeam));
+}
+
+export function getPlayerCountTagForMode(mode?: string): string {
+  return `PlayerCount${getMaxTeamSizeForMode(mode) * 2}`;
+}
+
+/**
+ * Verified Unreal Engine 3 `Set <Class> <Property> <Value>` match-integrity commands
+ * (property names verified directly against BakkesModSDK's Rocket League UE3 headers):
+ * - Disables Psyonix AI bot autofill (`bFillWithAI=False`, `NumBots=0`) & pins `MaxTeamSize`
+ * - Strips Match Admin (`PRI_TA.bMatchAdmin=False`) so hosts cannot edit scores/time
+ * - Locks automatic team placement (`bAlwaysAutoSelectTeam=True`) to eliminate team/spectate menu exploits
+ */
+export function buildMatchIntegrityCommands(opts: {
+  mode?: string;
+  disableMatchAdmin?: boolean;
+  disableAutoFillBots?: boolean;
+  lockTeamSelection?: boolean;
+}): string[] {
+  const cmds: string[] = [];
+  const maxTeamSize = getMaxTeamSizeForMode(opts.mode);
+  if (opts.disableAutoFillBots !== false) {
+    cmds.push(
+      "Set GameEvent_Soccar_TA bFillWithAI False",
+      "Set GameEvent_Team_TA bFillWithAI False",
+      "Set GameEvent_TA bFillWithAI False",
+      "Set GameEvent_Soccar_TA NumBots 0",
+      "Set GameEvent_Team_TA NumBots 0",
+      `Set GameEvent_Soccar_TA MaxTeamSize ${maxTeamSize}`,
+      `Set GameEvent_Team_TA MaxTeamSize ${maxTeamSize}`
+    );
+  }
+  if (opts.disableMatchAdmin !== false) {
+    cmds.push(
+      "Set PRI_TA bMatchAdmin False",
+      "Set GameEvent_Soccar_TA bAllowMatchAdmin False",
+      "Set GameEvent_TA bAllowMatchAdmin False"
+    );
+  }
+  if (opts.lockTeamSelection !== false) {
+    cmds.push(
+      "Set GameEvent_Soccar_TA bAlwaysAutoSelectTeam True",
+      "Set GameEvent_Team_TA bAlwaysAutoSelectTeam True"
+    );
+  }
+  return cmds;
+}
+
+/**
+ * Verified Unreal Engine 3 LAN listen-server command matching RocketPlugin.cpp & RLBot v5 FlatToCommand.cs.
+ * Sets exact mode PlayerCount (PlayerCount2=1v1, PlayerCount4=2v2, PlayerCount6=3v3, PlayerCount8=4v4)
+ * + BotsNone so Psyonix AI NEVER backfills empty slots, embeds ?Password=<secret> for private security,
+ * and ?Name=<hostName> so player names show in-game!
  */
 export function buildLanHostCommand(
   mapUpk: string,
   extraMutators: string[] = [],
   password = "",
-  hostPlayerName = ""
+  hostPlayerName = "",
+  mode?: string
 ): string {
   const safeMap = mapUpk.replace(/[^a-zA-Z0-9_]/g, "") || "Stadium_P";
   const safePassword = password.replace(/[^a-zA-Z0-9]/g, "");
-  const tags = ["BotsNone", "PlayerCount8", ...extraMutators.filter(Boolean)].join(",");
+  const playerCountTag = getPlayerCountTagForMode(mode);
+  const filteredExtras = extraMutators.filter(
+    (t) => Boolean(t) && t !== "BotsNone" && !/^PlayerCount\d+$/i.test(t)
+  );
+  const tags = ["BotsNone", playerCountTag, ...filteredExtras].join(",");
   const pwPart = safePassword ? `?Password=${safePassword}` : "";
   const namePart = hostPlayerName.trim() ? `?Name=${sanitizeUe3PlayerName(hostPlayerName)}` : "";
-  return `open ${safeMap}?Playtest?game=TAGame.GameInfo_Soccar_TA?GameTags=${tags}?NumPublicConnections=10?NumOpenPublicConnections=10?Port=7777?Lan?Listen${pwPart}${namePart}`;
+  return `open ${safeMap}?game=TAGame.GameInfo_Soccar_TA?Playtest?GameTags=${tags}?NumPublicConnections=10?NumOpenPublicConnections=10?Port=7777?Lan?Listen${pwPart}${namePart}`;
 }
 
 export function buildLanJoinCommand(

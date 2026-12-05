@@ -20,6 +20,7 @@ import {
 import {
   buildLanHostCommand,
   buildLanJoinCommand,
+  buildMatchIntegrityCommands,
   buildMatchToml,
   getDistinctBootstrapMap,
   mapPlatformToRlbotLauncher,
@@ -586,7 +587,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.2.0",
+          appVersion: "2.3.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -1071,7 +1072,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             });
           },
           getCommands: async () => [
-            buildLanHostCommand(mapUpk, matchFormat === "short" ? ["Max5"] : [], matchPassword, playerName),
+            buildLanHostCommand(mapUpk, matchFormat === "short" ? ["Max5"] : [], matchPassword, playerName, mode),
           ],
           onSecondFieldInfo: () => {
             broadcastSse("launch-stage", {
@@ -1107,9 +1108,19 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               launcher: "NoLaunch",
             });
             await rlbotController.startMatchFromToml(soloToml);
-            if (playerName) {
-              await rlbotController.sendConsoleCommands([`SetName ${playerName}`]).catch(() => {});
-            }
+            const soloIntegrityCmds = [
+              ...buildMatchIntegrityCommands({
+                mode,
+                disableMatchAdmin: true,
+                disableAutoFillBots: true,
+                lockTeamSelection: true,
+              }),
+              ...(playerName ? [`SetName ${playerName}`] : []),
+            ];
+            await rlbotController.sendConsoleCommands(soloIntegrityCmds).catch(() => {});
+            setTimeout(() => {
+              rlbotController.sendConsoleCommands(soloIntegrityCmds).catch(() => {});
+            }, 1500);
             rlbotController.deprioritizeBotProcesses().catch(() => {});
             startObserver();
             minimizeHubAndFocusRocketLeague().catch(() => {});
@@ -1157,11 +1168,23 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
         const p2pHostCmd =
           hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
-        const p2pHostCmds = [...(playerName ? [`SetName ${playerName}`] : []), p2pHostCmd];
+        const matchIntegrityCmds = buildMatchIntegrityCommands({
+          mode,
+          disableMatchAdmin: true,
+          disableAutoFillBots: true,
+          lockTeamSelection: hostTeam !== "spectator",
+        });
+        const p2pHostCmds = [...matchIntegrityCmds, ...(playerName ? [`SetName ${playerName}`] : []), p2pHostCmd];
 
         if (allowedPeerIds.length > 0) {
-          // PRE-MATCH BARRIER: Hold Host in spectate with 0 bots spawned until EVERY expected player joins!
-          const holdCmds = [...(playerName ? [`SetName ${playerName}`] : []), "spectate"];
+          // PRE-MATCH BARRIER: Lock out Psyonix autofill & Match Admin immediately, hold Host in spectate until all players join!
+          const barrierIntegrity = buildMatchIntegrityCommands({
+            mode,
+            disableMatchAdmin: true,
+            disableAutoFillBots: true,
+            lockTeamSelection: false,
+          });
+          const holdCmds = [...barrierIntegrity, ...(playerName ? [`SetName ${playerName}`] : []), "spectate"];
           await rlbotController.sendConsoleCommands(holdCmds).catch(() => {});
           armHostJoinBarrier({
             allowedPeerIds,
@@ -1176,10 +1199,13 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             message: `Private Server live — waiting for all players to join (1/${allowedPeerIds.length + 1})...`,
           });
         } else {
+          // Lock out Psyonix autofill + Match Admin + place Host on assigned team BEFORE spawning exact RLBot cars!
+          await rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
+          await new Promise((r) => setTimeout(r, 350));
           if (pendingQueueToml) {
             await rlbotController.startMatchFromToml(pendingQueueToml);
           }
-          await new Promise((r) => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 450));
           await rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
           setTimeout(() => {
             rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
@@ -1707,11 +1733,20 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             },
           });
           const soloPostCmds = [
+            ...buildMatchIntegrityCommands({
+              mode,
+              disableMatchAdmin: true,
+              disableAutoFillBots: true,
+              lockTeamSelection: hostTeam !== "spectator",
+            }),
             ...(playerName ? [`SetName ${playerName}`] : []),
-            ...(hostTeam === "orange" ? ["ChangeTeam 1"] : []),
+            ...(hostTeam === "orange" ? ["ChangeTeam 1"] : hostTeam === "spectator" ? ["spectate"] : ["ChangeTeam 0"]),
           ];
           if (soloPostCmds.length > 0) {
             await rlbotController.sendConsoleCommands(soloPostCmds).catch(() => {});
+            setTimeout(() => {
+              rlbotController.sendConsoleCommands(soloPostCmds).catch(() => {});
+            }, 1500);
           }
           rlbotController.deprioritizeBotProcesses().catch(() => {});
           startCustomObserver();
@@ -1832,7 +1867,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               message: "Rocket League ready — opening Private LAN Listen Server...",
             });
           },
-          getCommands: async () => [buildLanHostCommand(mapUpk, extraMutatorTags, matchPassword, playerName)],
+          getCommands: async () => [buildLanHostCommand(mapUpk, extraMutatorTags, matchPassword, playerName, mode)],
           onSecondFieldInfo: () => {
             broadcastSse("launch-stage", {
               stage: "waiting_players",
@@ -1887,10 +1922,22 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
         const p2pHostCmd =
           hostTeam === "spectator" ? "spectate" : hostTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
-        const p2pHostCmds = [...(playerName ? [`SetName ${playerName}`] : []), p2pHostCmd];
+        const customIntegrityCmds = buildMatchIntegrityCommands({
+          mode,
+          disableMatchAdmin: true,
+          disableAutoFillBots: true,
+          lockTeamSelection: hostTeam !== "spectator",
+        });
+        const p2pHostCmds = [...customIntegrityCmds, ...(playerName ? [`SetName ${playerName}`] : []), p2pHostCmd];
 
         if (allowedPeerIds.length > 0) {
-          const holdCmds = [...(playerName ? [`SetName ${playerName}`] : []), "spectate"];
+          const barrierIntegrity = buildMatchIntegrityCommands({
+            mode,
+            disableMatchAdmin: true,
+            disableAutoFillBots: true,
+            lockTeamSelection: false,
+          });
+          const holdCmds = [...barrierIntegrity, ...(playerName ? [`SetName ${playerName}`] : []), "spectate"];
           await rlbotController.sendConsoleCommands(holdCmds).catch(() => {});
           armHostJoinBarrier({
             allowedPeerIds,
@@ -1905,6 +1952,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             message: `Private Server live — waiting for squadmates (1/${allowedPeerIds.length + 1})...`,
           });
         } else {
+          await rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
+          await new Promise((r) => setTimeout(r, 350));
           if (pendingCustomToml) {
             broadcastSse("launch-stage", {
               stage: "spawning_bots",
@@ -1913,7 +1962,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             });
             await rlbotController.startMatchFromToml(pendingCustomToml);
           }
-          await new Promise((r) => setTimeout(r, 500));
+          await new Promise((r) => setTimeout(r, 450));
           await rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
           setTimeout(() => {
             rlbotController.sendConsoleCommands(p2pHostCmds).catch(() => {});
@@ -2148,12 +2197,76 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         rlbotController.deprioritizeBotProcesses().catch(() => {});
         const p2pJoinCmd =
           joinTeam === "spectator" ? "spectate" : joinTeam === "orange" ? "ChangeTeam 1" : "ChangeTeam 0";
-        const p2pJoinCmds = [...(playerName ? [`SetName ${playerName}`] : []), p2pJoinCmd];
+        const p2pJoinCmds = [
+          "Set PRI_TA bMatchAdmin False",
+          ...(playerName ? [`SetName ${playerName}`] : []),
+          p2pJoinCmd,
+        ];
         const waitForAll = Boolean(body.waitForAllPlayers);
+
+        // Also observe match end / mercy rule & enforce anti-spectate team-lock on squadmate & PvP clients!
+        const joinPlaylist = normalizePlaylistId(String(body.playlist || "ranked_2v2"));
+        const joinCareer = loadCareerProfile();
+        const joinPlayerMmr = joinCareer.playlists[joinPlaylist]?.mmr ?? 600;
+        const expectedJoinTeam: 0 | 1 | undefined =
+          joinTeam === "spectator" ? undefined : joinTeam === "orange" ? 1 : 0;
+        const startJoinObserver = () => {
+          telemetryObserver.start(
+            {
+              playlist: joinPlaylist,
+              mode: String(body.mode || "2v2"),
+              matchFormat: body.matchFormat === "short" ? "short" : "long",
+              arena: String(body.mapUpk || "Stadium_P"),
+              playerMmr: joinPlayerMmr,
+              opponentAvgMmr: Number(body.opponentAvgMmr) || joinPlayerMmr,
+              opponents: Array.isArray(body.opponents) ? (body.opponents as string[]) : [],
+              teammates: Array.isArray(body.teammates) ? (body.teammates as string[]) : [],
+              expectedHumanTeam: expectedJoinTeam,
+              isSpectator: joinTeam === "spectator",
+              lockTeam: true,
+              localPlayerName: playerName || undefined,
+            },
+            (summary, updatedCareer) => {
+              hideInGameHud();
+              hideMercyWarningPopup();
+              broadcastSse("mercy-cleared", { ok: true });
+              broadcastSse("match-completed", { summary, career: updatedCareer });
+              broadcastSse("launch-stage", {
+                stage: "idle",
+                percent: 0,
+                message: "Match finished — returning to Hub (Rocket League stays open)",
+              });
+              const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1000;
+              setTimeout(() => {
+                rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
+                rlbotController.stopMatch(false).catch(() => {});
+                if (activeClientTunnel) {
+                  activeClientTunnel.close();
+                  activeClientTunnel = null;
+                }
+                restoreHubWindow().catch(() => {});
+              }, closeDelayMs);
+            },
+            {
+              onMercyWarning: (ev) => {
+                showMercyWarningPopup(ev);
+                broadcastSse("mercy-warning", ev);
+              },
+              onMercyCleared: () => {
+                hideMercyWarningPopup();
+                broadcastSse("mercy-cleared", { ok: true });
+              },
+              onLiveHudTick: (hud) => {
+                updateInGameHud(hud);
+                emitLivePresenceTick(hud);
+              },
+            }
+          );
+        };
 
         if (waitForAll) {
           // Hold in spectate inside Host's server until MATCH_ALL_PLAYERS_READY arrives (with 5s compat fallback)
-          const holdClientCmds = [...(playerName ? [`SetName ${playerName}`] : []), "spectate"];
+          const holdClientCmds = ["Set PRI_TA bMatchAdmin False", ...(playerName ? [`SetName ${playerName}`] : []), "spectate"];
           await rlbotController.sendConsoleCommands(holdClientCmds).catch(() => {});
           let applied = false;
           const applyClientTeam = async () => {
@@ -2165,6 +2278,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             setTimeout(() => {
               rlbotController.sendConsoleCommands(p2pJoinCmds).catch(() => {});
             }, 1200);
+            startJoinObserver();
             minimizeHubAndFocusRocketLeague().catch(() => {});
             broadcastSse("launch-stage", {
               stage: "in_match",
@@ -2197,63 +2311,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           setTimeout(() => {
             rlbotController.sendConsoleCommands(p2pJoinCmds).catch(() => {});
           }, 1600);
+          startJoinObserver();
         }
-
-        // Also observe match end / mercy rule on squadmate & PvP clients with their EXACT assigned team!
-        const joinPlaylist = normalizePlaylistId(String(body.playlist || "ranked_2v2"));
-        const joinCareer = loadCareerProfile();
-        const joinPlayerMmr = joinCareer.playlists[joinPlaylist]?.mmr ?? 600;
-        const expectedJoinTeam: 0 | 1 | undefined =
-          joinTeam === "spectator" ? undefined : joinTeam === "orange" ? 1 : 0;
-        telemetryObserver.start(
-          {
-            playlist: joinPlaylist,
-            mode: String(body.mode || "2v2"),
-            matchFormat: body.matchFormat === "short" ? "short" : "long",
-            arena: String(body.mapUpk || "Stadium_P"),
-            playerMmr: joinPlayerMmr,
-            opponentAvgMmr: Number(body.opponentAvgMmr) || joinPlayerMmr,
-            opponents: Array.isArray(body.opponents) ? (body.opponents as string[]) : [],
-            teammates: Array.isArray(body.teammates) ? (body.teammates as string[]) : [],
-            expectedHumanTeam: expectedJoinTeam,
-            localPlayerName: playerName || undefined,
-          },
-          (summary, updatedCareer) => {
-            hideInGameHud();
-            hideMercyWarningPopup();
-            broadcastSse("mercy-cleared", { ok: true });
-            broadcastSse("match-completed", { summary, career: updatedCareer });
-            broadcastSse("launch-stage", {
-              stage: "idle",
-              percent: 0,
-              message: "Match finished — returning to Hub (Rocket League stays open)",
-            });
-            const closeDelayMs = summary.endReason === "mercy_rule" ? 450 : 1000;
-            setTimeout(() => {
-              rlbotController.sendConsoleCommands(["ReturnToMainMenu"]).catch(() => {});
-              rlbotController.stopMatch(false).catch(() => {});
-              if (activeClientTunnel) {
-                activeClientTunnel.close();
-                activeClientTunnel = null;
-              }
-              restoreHubWindow().catch(() => {});
-            }, closeDelayMs);
-          },
-          {
-            onMercyWarning: (ev) => {
-              showMercyWarningPopup(ev);
-              broadcastSse("mercy-warning", ev);
-            },
-            onMercyCleared: () => {
-              hideMercyWarningPopup();
-              broadcastSse("mercy-cleared", { ok: true });
-            },
-            onLiveHudTick: (hud) => {
-              updateInGameHud(hud);
-              emitLivePresenceTick(hud);
-            },
-          }
-        );
 
         if (!waitForAll) {
           minimizeHubAndFocusRocketLeague().catch(() => {});

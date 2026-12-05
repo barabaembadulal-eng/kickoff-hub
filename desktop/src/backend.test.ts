@@ -14,6 +14,7 @@ import {
 import {
   buildLanHostCommand,
   buildLanJoinCommand,
+  buildMatchIntegrityCommands,
   buildMatchToml,
   encodeConnectionSettings,
   encodeConsoleCommand,
@@ -22,6 +23,8 @@ import {
   encodeInitComplete,
   encodeStartCommand,
   getDistinctBootstrapMap,
+  getMaxTeamSizeForMode,
+  getPlayerCountTagForMode,
   InterfaceMessageTag,
   isLocalUdpPortBound,
   mapPlatformToRlbotLauncher,
@@ -2216,5 +2219,99 @@ test("v2.2.0 hubStore preserves server-authoritative Blue/Orange teamAssignments
   assert.ok(
     hubSrc.includes("if (completedLiveMatchId || isSquadHost)"),
     "Host must broadcast SQUAD_MATCH_COMPLETED to all PvP quick_matches participants (not only Squad members)"
+  );
+});
+
+test("v2.3.0 buildLanHostCommand sets exact mode PlayerCount (1v1/2v2/3v3 NEVER 4v4) + BotsNone & Match-Integrity locks", () => {
+  assert.equal(getMaxTeamSizeForMode("1v1"), 1);
+  assert.equal(getMaxTeamSizeForMode("2v2"), 2);
+  assert.equal(getMaxTeamSizeForMode("3v3"), 3);
+  assert.equal(getMaxTeamSizeForMode("1v3"), 3);
+  assert.equal(getMaxTeamSizeForMode("1v4"), 4);
+
+  assert.equal(getPlayerCountTagForMode("1v1"), "PlayerCount2");
+  assert.equal(getPlayerCountTagForMode("2v2"), "PlayerCount4");
+  assert.equal(getPlayerCountTagForMode("3v3"), "PlayerCount6");
+  assert.equal(getPlayerCountTagForMode("4v4"), "PlayerCount8");
+
+  const cmd1s = buildLanHostCommand("Stadium_P", ["Max5"], "Secret123", "Dreccan", "1v1");
+  assert.ok(cmd1s.includes("GameTags=BotsNone,PlayerCount2,Max5"), `1v1 MUST use PlayerCount2 + BotsNone: ${cmd1s}`);
+  assert.ok(!cmd1s.includes("PlayerCount8"), "1v1 MUST NEVER use PlayerCount8 (4v4)");
+
+  const cmd2s = buildLanHostCommand("Stadium_P", [], "Secret123", "Dreccan", "2v2");
+  assert.ok(cmd2s.includes("GameTags=BotsNone,PlayerCount4"), `2v2 MUST use PlayerCount4 + BotsNone: ${cmd2s}`);
+  assert.ok(!cmd2s.includes("PlayerCount8"), "2v2 MUST NEVER use PlayerCount8 (4v4)");
+
+  const cmd3s = buildLanHostCommand("Stadium_P", [], "Secret123", "Dreccan", "3v3");
+  assert.ok(cmd3s.includes("GameTags=BotsNone,PlayerCount6"), `3v3 MUST use PlayerCount6 + BotsNone: ${cmd3s}`);
+
+  const integrity = buildMatchIntegrityCommands({
+    mode: "2v2",
+    disableMatchAdmin: true,
+    disableAutoFillBots: true,
+    lockTeamSelection: true,
+  });
+  assert.ok(integrity.includes("Set GameEvent_Soccar_TA bFillWithAI False"), "Must disable UE3 bFillWithAI");
+  assert.ok(integrity.includes("Set GameEvent_Soccar_TA NumBots 0"), "Must zero UE3 NumBots");
+  assert.ok(integrity.includes("Set GameEvent_Soccar_TA MaxTeamSize 2"), "Must pin MaxTeamSize to 2 for 2v2");
+  assert.ok(integrity.includes("Set PRI_TA bMatchAdmin False"), "Must strip Match Admin from PRI_TA");
+  assert.ok(integrity.includes("Set GameEvent_Soccar_TA bAlwaysAutoSelectTeam True"), "Must lock team auto-select");
+});
+
+test("v2.3.0 checkTeamLockViolation catches mid-match Spectate escape and forces player back onto assigned team", () => {
+  const botCar: DecodedPlayerFrame = {
+    name: "RotateBackpost",
+    team: 1,
+    isBot: true,
+    boost: 33,
+    isSupersonic: false,
+    airState: 0,
+    locX: 0,
+    locY: 0,
+    locZ: 17,
+    speed: 0,
+    score: 0,
+    goals: 0,
+    ownGoals: 0,
+    assists: 0,
+    saves: 0,
+    shots: 0,
+    demolitions: 0,
+  };
+
+  // Player assigned to Blue (0) clicked Spectate -> their car disappeared from players[] -> MUST force ChangeTeam 0!
+  const escapedBlue = checkTeamLockViolation({
+    expectedHumanTeam: 0,
+    isSpectator: false,
+    localPlayerName: "Dreccan",
+    players: [botCar],
+    matchPhase: 3,
+  });
+  assert.equal(escapedBlue.violated, true);
+  assert.equal(escapedBlue.correctiveCommand, "ChangeTeam 0");
+  assert.equal(escapedBlue.reason, "escaped_to_spectate");
+
+  // Player assigned to Orange (1) clicked Spectate in PvP -> MUST force ChangeTeam 1!
+  const escapedOrange = checkTeamLockViolation({
+    expectedHumanTeam: 1,
+    isSpectator: false,
+    localPlayerName: "Samtares",
+    players: [{ ...botCar, name: "Dreccan", team: 0, isBot: false }],
+    matchPhase: 3,
+  });
+  assert.equal(escapedOrange.violated, true);
+  assert.equal(escapedOrange.correctiveCommand, "ChangeTeam 1");
+  assert.equal(escapedOrange.reason, "escaped_to_spectate");
+});
+
+test("v2.3.0 PlayHubView supports live queue mode switching and hides jumping placement targetMmr search text", () => {
+  const playSrc = fs.readFileSync(path.join(process.cwd(), "src", "views", "PlayHubView.tsx"), "utf8");
+  assert.ok(
+    playSrc.includes("cancelMatchQueue();") && playSrc.includes("startMatchQueue(nextPlaylist, next, prevQuick);"),
+    "PlayHubView must seamlessly re-queue when clicking 1v1/2v2/3v3 while actively queuing"
+  );
+  assert.ok(
+    !playSrc.includes("~${targetMmr} MMR"),
+    "PlayHubView search stage text must NOT display jumping internal placement targetMmr (~700 MMR)"
   );
 });
