@@ -237,6 +237,13 @@ interface HubStore {
   signalingUrl: string;
   setSignalingUrl: (url: string) => void;
   signalingConnected: boolean;
+  serverPool: {
+    totalPrivateServers: number;
+    standbyPrivateServers: number;
+    livePrivateMatches: number;
+    myServerId: string | null;
+    myServerStatus: "standby" | "live_host" | "merged_client" | "offline";
+  };
   displayName: string;
   setDisplayName: (name: string) => void;
   profile: UserProfile | null;
@@ -578,6 +585,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
     get().connectSignaling(url);
   },
   signalingConnected: false,
+  serverPool: {
+    totalPrivateServers: 0,
+    standbyPrivateServers: 0,
+    livePrivateMatches: 0,
+    myServerId: null,
+    myServerStatus: "offline",
+  },
   displayName: loadLocalPref("displayName", "Pilot"),
   setDisplayName: (name) => {
     const clean = name.trim().slice(0, 24) || "Pilot";
@@ -1721,6 +1735,17 @@ export const useHubStore = create<HubStore>((set, get) => ({
               squad: msg.squad || null,
               leaderboard: Array.isArray(msg.leaderboard) ? msg.leaderboard : get().leaderboard,
               tournaments: Array.isArray(msg.tournaments) ? msg.tournaments : get().tournaments,
+              ...(msg.serverPool
+                ? {
+                    serverPool: {
+                      totalPrivateServers: Number(msg.serverPool.totalPrivateServers || 1),
+                      standbyPrivateServers: Number(msg.serverPool.standbyPrivateServers || 1),
+                      livePrivateMatches: Number(msg.serverPool.livePrivateMatches || 0),
+                      myServerId: msg.serverPool.myServer?.serverId || null,
+                      myServerStatus: msg.serverPool.myServer?.status || "standby",
+                    },
+                  }
+                : {}),
             });
             // If cloudCareer exists from verified cross-device account, restore it cleanly
             if (msg.cloudCareer && typeof msg.cloudCareer === "object" && Number(msg.cloudCareer.seasonEpoch ?? 0) >= 2) {
@@ -1796,6 +1821,18 @@ export const useHubStore = create<HubStore>((set, get) => ({
             const errMsg = String(msg.message || "Verification failed");
             set({ accountAuthPending: false, accountAuthError: errMsg });
             toast.error(errMsg);
+            break;
+          }
+          case "SERVER_POOL_SYNC": {
+            set({
+              serverPool: {
+                totalPrivateServers: Number(msg.totalPrivateServers || 0),
+                standbyPrivateServers: Number(msg.standbyPrivateServers || 0),
+                livePrivateMatches: Number(msg.livePrivateMatches || 0),
+                myServerId: msg.myServer?.serverId || null,
+                myServerStatus: msg.myServer?.status || "standby",
+              },
+            });
             break;
           }
           case "QUICK_QUEUE_STATUS": {
@@ -2050,6 +2087,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             const qPlaylist = (
               rawPlaylist.startsWith("quick_") ? rawPlaylist.replace("quick_", "ranked_") : rawPlaylist
             ) as PlaylistId;
+            const isCoopMatch = Boolean(msg.isCoopSameTeam || opp.isTeammateMatch);
             set((s) => ({
               queueState: {
                 ...s.queueState,
@@ -2070,12 +2108,19 @@ export const useHubStore = create<HubStore>((set, get) => ({
               launching: true,
               launchPercent: 12,
               launchStage: "verifying_no_eac",
-              launchMessage:
-                role === "host"
-                  ? `LIVE PLAYER FOUND: ${opp.displayName} (${opp.mmr} MMR) — hosting private match...`
-                  : `LIVE PLAYER FOUND: ${opp.displayName} (${opp.mmr} MMR) — joining private match...`,
+              launchMessage: isCoopMatch
+                ? role === "host"
+                  ? `LIVE TEAMMATE FOUND: ${opp.displayName} — hosting Co-op Private Server...`
+                  : `LIVE TEAMMATE FOUND: ${opp.displayName} — merging into Private Server...`
+                : role === "host"
+                  ? `LIVE PLAYER FOUND: ${opp.displayName} — hosting Private Server...`
+                  : `LIVE PLAYER FOUND: ${opp.displayName} — merging into Private Server...`,
             }));
-            toast.success(`Live Opponent Found: ${opp.displayName} (${opp.mmr} MMR)!`);
+            toast.success(
+              isCoopMatch
+                ? `Teammate Matched: ${opp.displayName} — playing on the SAME team!`
+                : `Live Match Found: ${opp.displayName}!`
+            );
             playMatchFoundPing();
 
             if (role === "host") {

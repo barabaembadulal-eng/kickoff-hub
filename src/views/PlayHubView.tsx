@@ -127,6 +127,8 @@ export function PlayHubView() {
     joinLeaderActiveMatch,
     stopOfflineMatch,
     setFriendsDrawerOpen,
+    signalingConnected,
+    serverPool,
   } = useHubStore();
 
   const [subMode, setSubModeState] = useState<PlaySubMode>(() => {
@@ -305,6 +307,17 @@ export function PlayHubView() {
         </div>
 
         <div className="flex items-center gap-2.5 flex-wrap">
+          {signalingConnected && serverPool.totalPrivateServers > 0 && (
+            <div
+              title="Dedicated Encrypted Private Server Pool — 100% hidden outside Kickoff Hub, merges players queuing the same mode and isolates different modes"
+              className="h-8 px-3 rounded-md bg-[#111722] border border-[#223047] flex items-center gap-2 text-[11px] font-semibold text-[#C8D4E8]"
+            >
+              <span className="w-2 h-2 rounded-full bg-[#22C55E] shrink-0" />
+              <span>
+                PRIVATE SERVERS: {serverPool.totalPrivateServers} READY · HIDDEN
+              </span>
+            </div>
+          )}
           <select
             value={selectedArena}
             disabled={!isLeader}

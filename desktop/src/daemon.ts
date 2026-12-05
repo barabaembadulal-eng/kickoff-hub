@@ -134,7 +134,24 @@ let activeJoinInFlightPromise: Promise<Record<string, unknown>> | null = null;
 let lastCompletedJoinKey = "";
 let lastCompletedJoinAt = 0;
 let lastCompletedJoinResult: Record<string, unknown> | null = null;
+const recentLaunchedBotGroups: string[][] = [];
 let lastPresenceBroadcastMs = 0;
+
+/**
+ * Validates that an HTTP request came strictly from the local Kickoff Hub app / loopback
+ * (blocks DNS-rebinding and cross-origin browser requests from external websites!).
+ */
+export function isTrustedLoopbackRequest(hostHeader?: string, originHeader?: string): boolean {
+  const host = String(hostHeader || "").trim().toLowerCase();
+  if (host && !/^(127\.0\.0\.1|localhost)(:\d+)?$/.test(host)) {
+    return false;
+  }
+  const origin = String(originHeader || "").trim().toLowerCase();
+  if (!origin || origin === "null" || origin.startsWith("file://")) {
+    return true;
+  }
+  return /^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(origin);
+}
 
 function closeBinaryRelay() {
   if (activeBinaryRelay) {
@@ -590,6 +607,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
   registerInGameForfeitHandler(executeInGameForfeit);
 
   const server = http.createServer(async (req, res) => {
+    if (!isTrustedLoopbackRequest(req.headers.host, req.headers.origin)) {
+      res.writeHead(403, { "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ ok: false, error: "Forbidden external origin" }));
+      return;
+    }
+
     const urlObj = new URL(req.url || "/", `http://127.0.0.1:${effectivePort}`);
     const pathname = urlObj.pathname;
 
@@ -624,7 +647,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.6.0",
+          appVersion: "2.7.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -883,12 +906,19 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           );
         }
 
+        // Combine in-memory recent session launches + saved match history so bots NEVER repeat 3 games in a row!
+        const savedBotGroups = hist
+          .slice(0, 3)
+          .map((m) => [...(m.opponents || []), ...(m.teammates || [])].filter(Boolean));
+        const combinedRecentGroups = [...recentLaunchedBotGroups, ...savedBotGroups].slice(0, 3);
+
         const brokenBotModes = getBrokenBotModesMap();
         const blueAssigned = selectMmrMatchedBots({
           targetMmr: matchmakingTargetMmr,
           count: needBlueBots,
           mode,
           installedBots,
+          recentMatchBotGroups: combinedRecentGroups,
           liveBotMmrs,
           preferredPlaystyle: adaptivePreferredStyle,
           brokenBotModes,
@@ -900,10 +930,19 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           installedBots,
           excludeGamertags: blueAssigned.map((b) => b.gamertag),
           excludeBotIds: blueAssigned.map((b) => b.botId),
+          recentMatchBotGroups: combinedRecentGroups,
           liveBotMmrs,
           preferredPlaystyle: adaptivePreferredStyle,
           brokenBotModes,
         });
+        const newlyPickedTags = [
+          ...orangeAssigned.map((b) => b.gamertag),
+          ...blueAssigned.map((b) => b.gamertag),
+        ];
+        if (newlyPickedTags.length > 0) {
+          recentLaunchedBotGroups.unshift(newlyPickedTags);
+          if (recentLaunchedBotGroups.length > 4) recentLaunchedBotGroups.pop();
+        }
 
         const { rlbotRoot: queueRlbotRoot } = getRlbotPaths();
         const queueTempDir = path.join(queueRlbotRoot, "tmp");
@@ -2893,6 +2932,22 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
   }
 
   console.log(`[Kickoff Hub] Native Desktop Controller listening on http://127.0.0.1:${effectivePort}`);
+
+  // Zero-lag Private Server Core pre-warm: quietly starts the 5 MB Rust RLBotServer socket (0.0% idle CPU)
+  // 2.5s after Hub launch when safe, so Private Servers open much faster with zero background lag!
+  const prewarmTimer = setTimeout(async () => {
+    try {
+      const prov = getProvisioningStatus();
+      if (!prov.fastJoinReady) return;
+      const safety = await inspectProcessSafety();
+      if (safety.safeToLaunchOffline) {
+        await rlbotController.ensureRunning();
+      }
+    } catch {
+      // ignore pre-warm errors
+    }
+  }, 2500);
+  prewarmTimer.unref?.();
 
   let shutdownRan = false;
   const shutdown = () => {

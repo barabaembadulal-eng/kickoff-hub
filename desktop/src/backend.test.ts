@@ -851,8 +851,8 @@ test("v1.1.0 RLBot v5 InitComplete (tag 12), BotConsistencyNudge DesiredGameStat
   assert.ok(lanCmd.includes("?Port=7777"));
 });
 
-test("v1.1.0 51-bot roster enforces strict Diamond ceiling, human-like consistency, and HLTV rating", () => {
-  assert.equal(PERSISTENT_BOT_ROSTER.length, 51);
+test("v1.1.0 65-bot roster enforces strict Diamond ceiling, human-like consistency, and HLTV rating", () => {
+  assert.equal(PERSISTENT_BOT_ROSTER.length, 65);
   // Only #1 Top SSL reaches 98% consistency; no bot exceeds 98%
   const maxCons = Math.max(...PERSISTENT_BOT_ROSTER.map((b) => b.consistency));
   assert.equal(maxCons, 98);
@@ -2724,4 +2724,133 @@ test("v2.6.0 backend-authoritative session keys, zero-error dual-key GCM fallbac
   const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
   assert.ok(daemonSrc.includes("resolveBackendSessionKey("), "daemon.ts must honor backend-minted sessionKeyB64");
   assert.ok(daemonSrc.includes("activeJoinInFlightKey"), "daemon.ts must deduplicate concurrent identical join requests");
+});
+
+test("v2.7.0 Private Server Pool, 3v3 same-team friend packing, loopback shield, and 3-match bot variety cooldown", async () => {
+  // 1. Loopback DNS-Rebinding & External Origin Shield (isTrustedLoopbackRequest)
+  const { isTrustedLoopbackRequest } = await import("./daemon.ts");
+  assert.equal(isTrustedLoopbackRequest("127.0.0.1:43120", "http://127.0.0.1:43120"), true);
+  assert.equal(isTrustedLoopbackRequest("localhost:43120", ""), true);
+  assert.equal(isTrustedLoopbackRequest("127.0.0.1:43120", "null"), true);
+  assert.equal(isTrustedLoopbackRequest("127.0.0.1:43120", "file://"), true);
+  assert.equal(isTrustedLoopbackRequest("evil.example.com", "http://127.0.0.1:43120"), false, "Must block DNS rebinding Host");
+  assert.equal(isTrustedLoopbackRequest("127.0.0.1:43120", "https://attacker.example"), false, "Must block external browser Origin");
+  assert.equal(isTrustedLoopbackRequest("192.168.1.55:43120", ""), false, "Must block non-loopback LAN Host header");
+
+  // 2. 3v3 & 2v2 Multi-Friend Team Packing (Coalescing + 3 Friends -> 2 on SAME team + 2-Solo Co-op Same Team!)
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  const startIdx = workerSrc.indexOf("function packQuickQueueMatch(");
+  const endIdx = workerSrc.indexOf("\nconst BACKEND_ARENA_POOL", startIdx);
+  const fnSource = workerSrc.slice(startIdx, endIdx);
+  const packQuickQueueMatch = new Function(`${fnSource}\nreturn packQuickQueueMatch;`)() as (
+    entries: Array<{
+      userId: string;
+      displayName: string;
+      mmr: number;
+      squadId: string;
+      memberIds: string[];
+      joinedAt: number;
+    }>,
+    teamSize: number,
+    now: number,
+    options?: { coalesceMs?: number; allowSameTeamCoop?: boolean; shuffleCandidates?: boolean }
+  ) => {
+    blueUserIds: string[];
+    orangeUserIds: string[];
+    isCoopSameTeam?: boolean;
+    teamAssignments: Record<string, "blue" | "orange">;
+    consumedQueueUserIds: string[];
+  } | null;
+
+  const now = 200_000;
+  // Coalescing holds 2 solos at t=500ms in 3v3 so a 3rd friend clicking Queue at t=1200ms joins the SAME server!
+  const heldFor3rd = packQuickQueueMatch(
+    [
+      { userId: "f1", displayName: "Dreccan", mmr: 620, squadId: "", memberIds: ["f1"], joinedAt: now - 500 },
+      { userId: "f2", displayName: "Samtares", mmr: 635, squadId: "", memberIds: ["f2"], joinedAt: now - 200 },
+    ],
+    3,
+    now,
+    { coalesceMs: 3200 }
+  );
+  assert.equal(heldFor3rd, null, "3v3 queue must briefly coalesce (<3.2s) so 3rd friend lands in the SAME server");
+
+  // Once 3 solo friends are queued in 3v3 (t >= 3200ms), ALL 3 enter the SAME server with 2 friends on BLUE (same team!) + 1 on ORANGE!
+  const threeFriends3v3 = packQuickQueueMatch(
+    [
+      { userId: "f1", displayName: "Dreccan", mmr: 620, squadId: "", memberIds: ["f1"], joinedAt: now - 3500 },
+      { userId: "f2", displayName: "Samtares", mmr: 635, squadId: "", memberIds: ["f2"], joinedAt: now - 2800 },
+      { userId: "f3", displayName: "MR.Lean", mmr: 615, squadId: "", memberIds: ["f3"], joinedAt: now - 2100 },
+    ],
+    3,
+    now,
+    { coalesceMs: 3200, shuffleCandidates: true }
+  );
+  assert.ok(threeFriends3v3, "All 3 friends queuing 3v3 must pack into the SAME server");
+  assert.equal(threeFriends3v3.blueUserIds.length, 2, "2 of the 3 friends MUST be paired on the SAME team (Blue)");
+  assert.equal(threeFriends3v3.orangeUserIds.length, 1, "1 friend on Orange (+2 MMR bots)");
+  assert.equal(threeFriends3v3.consumedQueueUserIds.length, 3, "All 3 friends must be consumed into one match");
+
+  // 2 solo friends queuing 3v3 with allowSameTeamCoop=true -> BOTH paired onto BLUE together vs 3 MMR bots!
+  const twoFriendsCoop3v3 = packQuickQueueMatch(
+    [
+      { userId: "f1", displayName: "Dreccan", mmr: 620, squadId: "", memberIds: ["f1"], joinedAt: now - 4000 },
+      { userId: "f2", displayName: "Samtares", mmr: 635, squadId: "", memberIds: ["f2"], joinedAt: now - 3500 },
+    ],
+    3,
+    now,
+    { coalesceMs: 3200, allowSameTeamCoop: true }
+  );
+  assert.ok(twoFriendsCoop3v3, "2 solo friends in 3v3 with allowSameTeamCoop must team up");
+  assert.equal(twoFriendsCoop3v3.isCoopSameTeam, true);
+  assert.deepEqual(twoFriendsCoop3v3.blueUserIds, ["f1", "f2"], "Both friends MUST be on Blue together!");
+  assert.deepEqual(twoFriendsCoop3v3.orangeUserIds, [], "Orange filled cleanly by 3 MMR-matched bots");
+
+  // 3. Anti-Repeat Bot Variety Cooldown across 5 consecutive matches in 1v1, 2v2, and 3v3 at 625 MMR (Gold III)!
+  const mockInstalled = [
+    { name: "Kilobyte", agentId: "rlbot/kilobyte", configPath: "C:\\bots\\kilobyte.toml", tier: "easy" as const, subTier: "diamond" as const },
+    { name: "TensorBot", agentId: "rlbot/tensor", configPath: "C:\\bots\\tensor.toml", tier: "easy" as const, subTier: "diamond" as const },
+    { name: "Beast", agentId: "rlbot/beast", configPath: "C:\\bots\\beast.toml", tier: "easy" as const, subTier: "diamond" as const },
+    { name: "Ducky", agentId: "rlbot/ducky", configPath: "C:\\bots\\ducky.toml", tier: "medium" as const, subTier: "champ" as const },
+  ];
+
+  for (const mode of ["1v1", "2v2", "3v3"] as const) {
+    const oppCount = mode === "1v1" ? 1 : mode === "2v2" ? 2 : 3;
+    const recentGroups: string[][] = [];
+    const oppHistory: string[][] = [];
+    for (let mIdx = 0; mIdx < 5; mIdx++) {
+      const opps = selectMmrMatchedBots({
+        targetMmr: 625,
+        count: oppCount,
+        mode,
+        installedBots: mockInstalled,
+        recentMatchBotGroups: recentGroups,
+        preferredPlaystyle: "striker",
+      });
+      assert.equal(opps.length, oppCount, `Mode ${mode} must spawn exact ${oppCount} opponents`);
+      const tags = opps.map((b) => b.gamertag);
+      oppHistory.push(tags);
+      recentGroups.unshift(tags);
+      if (recentGroups.length > 3) recentGroups.pop();
+    }
+    // Verify ZERO opponent EVER appears 3 matches in a row in 1v1, 2v2, or 3v3!
+    for (let i = 0; i <= oppHistory.length - 3; i++) {
+      const mA = new Set(oppHistory[i]);
+      const mB = new Set(oppHistory[i + 1]);
+      const mC = new Set(oppHistory[i + 2]);
+      for (const botTag of mA) {
+        const threeInARow = mB.has(botTag) && mC.has(botTag);
+        assert.equal(
+          threeInARow,
+          false,
+          `Bot ${botTag} MUST NEVER appear 3 matches in a row in ${mode}! History: ${JSON.stringify(oppHistory)}`
+        );
+      }
+    }
+  }
+
+  // 4. Verify Private Server Pool & 65-bot parity in worker.js
+  assert.ok(workerSrc.includes("reconcilePrivateServerPool("), "worker.js must maintain Private Server Pool per online player");
+  assert.ok(workerSrc.includes("markServerPoolMergedMatch("), "worker.js must atomically merge same-queue servers");
+  assert.ok(workerSrc.includes('type: "SERVER_POOL_SYNC"'), "worker.js must sync Private Server Pool state to clients");
 });

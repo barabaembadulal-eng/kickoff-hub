@@ -158,35 +158,49 @@ const PERSISTENT_BOT_SEED = [
   { botId: "bot:noob_4", gamertag: "PostMagnet", botEngine: "NoobBlack Pass", baseMmr: 255, consistency: 43, role: "Playmaker", color: "#B45309" },
   { botId: "bot:noobblack", gamertag: "boost_starved", botEngine: "TensorBot Lite", baseMmr: 280, consistency: 44, role: "Disruptor", color: "#B45309" },
 
-  { botId: "bot:silver_1", gamertag: "NoBoostNoProb", botEngine: "TensorBot Rookie", baseMmr: 310, consistency: 46, role: "All-Rounder", color: "#94A3B8" },
-  { botId: "bot:silver_2", gamertag: "BallChaserPro", botEngine: "Beast Rookie", baseMmr: 340, consistency: 48, role: "Striker", color: "#94A3B8" },
-  { botId: "bot:silver_3", gamertag: "CrossbarHero", botEngine: "Kira Rookie", baseMmr: 375, consistency: 50, role: "Playmaker", color: "#94A3B8" },
-  { botId: "bot:silver_4", gamertag: "RuleOneAlways", botEngine: "ReliefBot Lite", baseMmr: 405, consistency: 52, role: "Disruptor", color: "#94A3B8" },
-  { botId: "bot:silver_5", gamertag: "WhatASave_xD", botEngine: "Element Lite", baseMmr: 440, consistency: 53, role: "3rd Man Anchor", color: "#94A3B8" },
-  { botId: "bot:silver_6", gamertag: "CloseOne99", botEngine: "Phoenix Lite", baseMmr: 465, consistency: 54, role: "All-Rounder", color: "#94A3B8" },
+  { botId: "bot:silver_1", gamertag: "NoBoostNoProb", botEngine: "Kilobyte Silver I", baseMmr: 310, consistency: 46, role: "All-Rounder", color: "#94A3B8" },
+  { botId: "bot:silver_2", gamertag: "BallChaserPro", botEngine: "Kilobyte Silver I", baseMmr: 340, consistency: 48, role: "Striker", color: "#94A3B8" },
+  { botId: "bot:silver_3", gamertag: "CrossbarHero", botEngine: "Kilobyte Silver II", baseMmr: 375, consistency: 50, role: "Playmaker", color: "#94A3B8" },
+  { botId: "bot:silver_7", gamertag: "WallReadRookie", botEngine: "Kilobyte Silver II", baseMmr: 390, consistency: 51, role: "All-Rounder", color: "#94A3B8" },
+  { botId: "bot:silver_4", gamertag: "RuleOneAlways", botEngine: "Kilobyte Silver II", baseMmr: 405, consistency: 52, role: "Disruptor", color: "#94A3B8" },
+  { botId: "bot:silver_5", gamertag: "WhatASave_xD", botEngine: "Kilobyte Silver III", baseMmr: 440, consistency: 53, role: "3rd Man Anchor", color: "#94A3B8" },
+  { botId: "bot:silver_8", gamertag: "CornerClear_EU", botEngine: "Kilobyte Silver III", baseMmr: 452, consistency: 54, role: "3rd Man Anchor", color: "#94A3B8" },
+  { botId: "bot:silver_6", gamertag: "CloseOne99", botEngine: "Kilobyte Silver III", baseMmr: 465, consistency: 54, role: "All-Rounder", color: "#94A3B8" },
 
   { botId: "bot:gold_1", gamertag: "MustyFlick99", botEngine: "TensorBot Gold", baseMmr: 490, consistency: 56, role: "Striker", color: "#EAB308" },
-  { botId: "bot:gold_2", gamertag: "BackpostOnly", botEngine: "Element Gold", baseMmr: 515, consistency: 58, role: "3rd Man Anchor", color: "#EAB308" },
-  { botId: "bot:gold_3", gamertag: "HalfFlipHero", botEngine: "Phoenix Gold", baseMmr: 540, consistency: 59, role: "Playmaker", color: "#EAB308" },
+  { botId: "bot:gold_9", gamertag: "BoostPadBandit", botEngine: "Kilobyte Gold I", baseMmr: 505, consistency: 57, role: "Disruptor", color: "#EAB308" },
+  { botId: "bot:gold_2", gamertag: "BackpostOnly", botEngine: "Kilobyte Gold I", baseMmr: 515, consistency: 58, role: "3rd Man Anchor", color: "#EAB308" },
+  { botId: "bot:gold_10", gamertag: "AerialAttempt7", botEngine: "Kilobyte Gold I", baseMmr: 532, consistency: 58, role: "Striker", color: "#EAB308" },
+  { botId: "bot:gold_3", gamertag: "HalfFlipHero", botEngine: "Kilobyte Gold II", baseMmr: 545, consistency: 59, role: "Playmaker", color: "#EAB308" },
+  { botId: "bot:gold_11", gamertag: "MidfieldWall", botEngine: "Kilobyte Gold II", baseMmr: 560, consistency: 60, role: "All-Rounder", color: "#EAB308" },
   { botId: "bot:gold_4", gamertag: "DemoChaser42", botEngine: "Beast Gold", baseMmr: 565, consistency: 60, role: "Disruptor", color: "#EAB308" },
-  { botId: "bot:gold_5", gamertag: "NordicOctane", botEngine: "ReliefBot Gold", baseMmr: 590, consistency: 61, role: "All-Rounder", color: "#EAB308" },
-  { botId: "bot:gold_6", gamertag: "RotateBackpost", botEngine: "Kira Gold", baseMmr: 615, consistency: 62, role: "3rd Man Anchor", color: "#EAB308" },
+  { botId: "bot:gold_12", gamertag: "FarPostAnchor", botEngine: "Kilobyte Gold II", baseMmr: 580, consistency: 61, role: "3rd Man Anchor", color: "#EAB308" },
+  { botId: "bot:gold_5", gamertag: "NordicOctane", botEngine: "Kilobyte Gold II", baseMmr: 590, consistency: 61, role: "All-Rounder", color: "#EAB308" },
+  { botId: "bot:gold_13", gamertag: "FlickAndPray", botEngine: "Kilobyte Gold III", baseMmr: 605, consistency: 62, role: "Striker", color: "#EAB308" },
+  { botId: "bot:gold_6", gamertag: "RotateBackpost", botEngine: "Kilobyte Gold III", baseMmr: 615, consistency: 62, role: "3rd Man Anchor", color: "#EAB308" },
+  { botId: "bot:gold_14", gamertag: "FakeChallenge8", botEngine: "Kilobyte Gold III", baseMmr: 628, consistency: 63, role: "Playmaker", color: "#EAB308" },
   { botId: "bot:gold_7", gamertag: "ShadowDefend", botEngine: "TensorBot Press", baseMmr: 635, consistency: 63, role: "Playmaker", color: "#EAB308" },
+  { botId: "bot:gold_15", gamertag: "SweeperKeeper", botEngine: "Kilobyte Gold III", baseMmr: 646, consistency: 64, role: "All-Rounder", color: "#EAB308" },
   { botId: "bot:gold_8", gamertag: "Calculated07", botEngine: "Beast Striker", baseMmr: 650, consistency: 64, role: "Striker", color: "#EAB308" },
 
-  { botId: "bot:plat_1", gamertag: "OctaneMain_EU", botEngine: "Element Plat", baseMmr: 675, consistency: 66, role: "All-Rounder", color: "#06B6D4" },
-  { botId: "bot:plat_2", gamertag: "PassPlayPlease", botEngine: "Phoenix Plat", baseMmr: 700, consistency: 68, role: "Playmaker", color: "#06B6D4" },
-  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "TensorBot", baseMmr: 725, consistency: 69, role: "Striker", color: "#06B6D4" },
+  { botId: "bot:plat_1", gamertag: "OctaneMain_EU", botEngine: "Kilobyte Plat I", baseMmr: 675, consistency: 66, role: "All-Rounder", color: "#06B6D4" },
+  { botId: "bot:plat_4", gamertag: "FastAerial_SE", botEngine: "Kilobyte Plat I", baseMmr: 690, consistency: 67, role: "Striker", color: "#06B6D4" },
+  { botId: "bot:plat_2", gamertag: "PassPlayPlease", botEngine: "Kilobyte Plat I", baseMmr: 700, consistency: 68, role: "Playmaker", color: "#06B6D4" },
+  { botId: "bot:tensorbot", gamertag: "plat_mechanics", botEngine: "Kilobyte Plat II", baseMmr: 725, consistency: 69, role: "Striker", color: "#06B6D4" },
+  { botId: "bot:plat_5", gamertag: "BackboardRead", botEngine: "Kilobyte Plat II", baseMmr: 745, consistency: 70, role: "3rd Man Anchor", color: "#06B6D4" },
   { botId: "bot:beast", gamertag: "faking_u", botEngine: "Beast", baseMmr: 760, consistency: 71, role: "Disruptor", color: "#06B6D4" },
+  { botId: "bot:plat_6", gamertag: "ShadowMaster77", botEngine: "Kilobyte Plat II", baseMmr: 785, consistency: 71, role: "All-Rounder", color: "#06B6D4" },
   { botId: "bot:kira", gamertag: "SpeedflipPro", botEngine: "Kira", baseMmr: 795, consistency: 72, role: "Striker", color: "#06B6D4" },
-  { botId: "bot:plat_3", gamertag: "3rdManLife", botEngine: "ReliefBot Plat", baseMmr: 820, consistency: 73, role: "3rd Man Anchor", color: "#06B6D4" },
+  { botId: "bot:plat_7", gamertag: "WaveDashKing", botEngine: "Kilobyte Plat III", baseMmr: 810, consistency: 72, role: "Playmaker", color: "#06B6D4" },
+  { botId: "bot:plat_3", gamertag: "3rdManLife", botEngine: "Kilobyte Plat III", baseMmr: 820, consistency: 73, role: "3rd Man Anchor", color: "#06B6D4" },
 
   { botId: "bot:element", gamertag: "diamond_brain", botEngine: "Element", baseMmr: 865, consistency: 74, role: "All-Rounder", color: "#3B82F6" },
-  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Phoenix CS", baseMmr: 910, consistency: 76, role: "Playmaker", color: "#3B82F6" },
-  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "ReliefBot", baseMmr: 950, consistency: 77, role: "Striker", color: "#3B82F6" },
+  { botId: "bot:phoenix", gamertag: "DoubleTapDan", botEngine: "Kilobyte Diamond I", baseMmr: 910, consistency: 76, role: "Playmaker", color: "#3B82F6" },
+  { botId: "bot:diamond_7", gamertag: "CeilingPinch9", botEngine: "Kilobyte Diamond II", baseMmr: 932, consistency: 76, role: "Disruptor", color: "#3B82F6" },
+  { botId: "bot:reliefbot", gamertag: "ColdFlicks", botEngine: "Kilobyte Diamond II", baseMmr: 950, consistency: 77, role: "Striker", color: "#3B82F6" },
   { botId: "bot:diamond_anchor", gamertag: "SquishySave", botEngine: "Element Anchor", baseMmr: 985, consistency: 78, role: "3rd Man Anchor", color: "#3B82F6" },
-  { botId: "bot:diamond_striker", gamertag: "PinchMaster_SE", botEngine: "Kira Striker", baseMmr: 1020, consistency: 79, role: "Striker", color: "#3B82F6" },
-  { botId: "bot:diamond_playmaker", gamertag: "ScandinaviaRL", botEngine: "Phoenix Play", baseMmr: 1055, consistency: 80, role: "Playmaker", color: "#3B82F6" },
+  { botId: "bot:diamond_striker", gamertag: "PinchMaster_SE", botEngine: "Kilobyte Diamond III", baseMmr: 1020, consistency: 79, role: "Striker", color: "#3B82F6" },
+  { botId: "bot:diamond_playmaker", gamertag: "ScandinaviaRL", botEngine: "Ducky Diamond III", baseMmr: 1055, consistency: 80, role: "Playmaker", color: "#3B82F6" },
 
   { botId: "bot:kilobyte", gamertag: "champtears", botEngine: "Kilobyte", baseMmr: 1120, consistency: 82, role: "3rd Man Anchor", color: "#A855F7" },
   { botId: "bot:necto", gamertag: "KuxirPinch", botEngine: "Necto", baseMmr: 1190, consistency: 84, role: "All-Rounder", color: "#A855F7" },
@@ -227,6 +241,9 @@ const BOT_SUPPORTED_MODES = {
 
 function getWorkerBotSupportedModes(botId, botEngine) {
   if (botId && BOT_SUPPORTED_MODES[botId]) return BOT_SUPPORTED_MODES[botId];
+  if (botId && PERSISTENT_BOT_SEED.some((b) => b.botId === botId)) {
+    return ["1v1", "2v2", "3v3"];
+  }
   const eng = String(botEngine || "").toLowerCase();
   if (eng.includes("chadgpt")) return ["3v3"];
   if (eng.includes("dice")) return ["1v1", "2v2"];
@@ -255,8 +272,20 @@ function formatLiveMatchClock(sec, isOvertime) {
  *   queuing the same mode always match cleanly before bot fallback.
  * - Packs solo players together into real human teammates & opponents up to full 2v2 (4 humans) / 3v3 (6 humans)!
  */
-function packQuickQueueMatch(entries, teamSize, now) {
+function packQuickQueueMatch(entries, teamSize, now, options = {}) {
   if (!Array.isArray(entries) || entries.length < 2) return null;
+
+  // Optional 2v2/3v3 coalescing window: gives 3+ friends clicking Queue within ~3.5s time to land
+  // in the SAME server together (with 2 friends on the same team!) instead of popping 1v1 at 0.2s!
+  const coalesceMs = Number(options?.coalesceMs || 0);
+  if (teamSize >= 2 && coalesceMs > 0) {
+    const totalHumans = entries.reduce((sum, e) => sum + (e.memberIds?.length || 1), 0);
+    if (totalHumans < teamSize * 2) {
+      const oldestWait = Math.max(...entries.map((e) => Math.max(0, now - Number(e.joinedAt || now))));
+      if (oldestWait < coalesceMs) return null;
+    }
+  }
+
   const sorted = [...entries].sort((a, b) => Number(a.joinedAt || 0) - Number(b.joinedAt || 0));
 
   for (let i = 0; i < sorted.length; i++) {
@@ -264,6 +293,34 @@ function packQuickQueueMatch(entries, teamSize, now) {
     if (!anchor.memberIds || anchor.memberIds.length === 0 || anchor.memberIds.length > teamSize) continue;
 
     const anchorWait = Math.max(0, now - Number(anchor.joinedAt || now));
+    const compatible = [];
+    for (let j = 0; j < sorted.length; j++) {
+      if (j === i) continue;
+      const cand = sorted[j];
+      if (!cand.memberIds || cand.memberIds.length === 0 || cand.memberIds.length > teamSize) continue;
+      if (cand.squadId && anchor.squadId && cand.squadId === anchor.squadId) continue;
+      if (cand.memberIds.some((id) => anchor.memberIds.includes(id))) continue;
+
+      const candWait = Math.max(0, now - Number(cand.joinedAt || now));
+      const longestWait = Math.max(anchorWait, candWait);
+      const maxDiff = longestWait >= 7500 ? 2500 : longestWait >= 5000 ? 1200 : longestWait >= 2500 ? 550 : 250;
+      if (Math.abs(Number(cand.mmr || 600) - Number(anchor.mmr || 600)) > maxDiff) continue;
+      compatible.push(cand);
+    }
+
+    if (compatible.length === 0) continue;
+
+    // Shuffle compatible candidates when requested so 3+ friends queuing 3s rotate teammates fairly!
+    if (options?.shuffleCandidates && compatible.length >= 2) {
+      for (let k = compatible.length - 1; k > 0; k--) {
+        const swapIdx =
+          typeof randomInt === "function" ? randomInt(0, k + 1) : Math.floor(Math.random() * (k + 1));
+        const tmp = compatible[k];
+        compatible[k] = compatible[swapIdx];
+        compatible[swapIdx] = tmp;
+      }
+    }
+
     const blueEntries = [anchor];
     const orangeEntries = [];
     const blueIds = [...anchor.memberIds];
@@ -271,20 +328,38 @@ function packQuickQueueMatch(entries, teamSize, now) {
     const usedIds = new Set(anchor.memberIds);
     const usedSquads = new Set(anchor.squadId ? [anchor.squadId] : []);
 
-    for (let j = 0; j < sorted.length; j++) {
-      if (j === i) continue;
-      const cand = sorted[j];
-      if (!cand.memberIds || cand.memberIds.length === 0 || cand.memberIds.length > teamSize) continue;
+    // Special 2v2 / 3v3 Co-op Same-Team Pairing: when exactly 2 compatible entries queue 2s/3s and
+    // allowSameTeamCoop is enabled, team them up TOGETHER on Blue vs MMR-matched Orange bots!
+    if (
+      teamSize >= 2 &&
+      options?.allowSameTeamCoop &&
+      compatible.length === 1 &&
+      blueIds.length + compatible[0].memberIds.length <= teamSize
+    ) {
+      const mate = compatible[0];
+      blueEntries.push(mate);
+      blueIds.push(...mate.memberIds);
+      const teamAssignments = {};
+      for (const uid of blueIds) teamAssignments[uid] = "blue";
+      return {
+        hostEntry: anchor,
+        primaryOrangeEntry: null,
+        primaryTeammateEntry: mate,
+        isCoopSameTeam: true,
+        consumedQueueUserIds: [anchor.userId, mate.userId],
+        blueUserIds: blueIds,
+        orangeUserIds: [],
+        teamAssignments,
+      };
+    }
+
+    for (const cand of compatible) {
       if (cand.squadId && usedSquads.has(cand.squadId)) continue;
       if (cand.memberIds.some((id) => usedIds.has(id))) continue;
 
-      const candWait = Math.max(0, now - Number(cand.joinedAt || now));
-      const longestWait = Math.max(anchorWait, candWait);
-      const maxDiff = longestWait >= 7500 ? 2500 : longestWait >= 5000 ? 1200 : longestWait >= 2500 ? 550 : 250;
-      if (Math.abs(Number(cand.mmr || 600) - Number(anchor.mmr || 600)) > maxDiff) continue;
-
       // Priority 1: Fill at least one real opponent on Orange first
       if (orangeEntries.length === 0) {
+        if (cand.memberIds.length > teamSize) continue;
         orangeEntries.push(cand);
         orangeIds.push(...cand.memberIds);
         cand.memberIds.forEach((id) => usedIds.add(id));
@@ -292,17 +367,18 @@ function packQuickQueueMatch(entries, teamSize, now) {
         continue;
       }
 
-      // Priority 2 (2v2 & 3v3): Fill additional waiting players/parties as real teammates & opponents!
+      // Priority 2 (2v2 & 3v3): Pair additional friends onto Blue first when tied (so 3 friends in 3s
+      // become 2 friends together on Blue + 1 friend on Orange!), then balance up to full 2v2 / 3v3!
       const canFitBlue = blueIds.length + cand.memberIds.length <= teamSize;
       const canFitOrange = orangeIds.length + cand.memberIds.length <= teamSize;
       if (!canFitBlue && !canFitOrange) continue;
 
-      if (canFitOrange && (!canFitBlue || orangeIds.length <= blueIds.length)) {
-        orangeEntries.push(cand);
-        orangeIds.push(...cand.memberIds);
-      } else {
+      if (canFitBlue && (!canFitOrange || blueIds.length <= orangeIds.length)) {
         blueEntries.push(cand);
         blueIds.push(...cand.memberIds);
+      } else {
+        orangeEntries.push(cand);
+        orangeIds.push(...cand.memberIds);
       }
       cand.memberIds.forEach((id) => usedIds.add(id));
       if (cand.squadId) usedSquads.add(cand.squadId);
@@ -315,6 +391,8 @@ function packQuickQueueMatch(entries, teamSize, now) {
       return {
         hostEntry: anchor,
         primaryOrangeEntry: orangeEntries[0],
+        primaryTeammateEntry: blueEntries[1] || null,
+        isCoopSameTeam: false,
         consumedQueueUserIds: [...blueEntries, ...orangeEntries].map((e) => e.userId),
         blueUserIds: blueIds,
         orangeUserIds: orangeIds,
@@ -353,6 +431,8 @@ export class KickoffHubDO extends DurableObject {
     this.activeSpectators = new Map();
     this.relayAuthCache = new Map();
     this.processedBotMatchIds = new Set();
+    this.privateServerPool = new Map();
+    this.pairCoopToggle = new Map();
     this.serverKeySecret = "";
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
@@ -564,6 +644,43 @@ export class KickoffHubDO extends DurableObject {
           String(now)
         );
       }
+
+      // Non-destructive v2.7.0 bot variety expansion: insert the 14 new ALL_MODES bots without touching existing player or bot stats!
+      const seedV27 = this.ctx.storage.sql
+        .exec("SELECT value FROM meta WHERE key = 'leaderboard_bots_v2_7'")
+        .toArray();
+      if (seedV27.length === 0) {
+        const now = Date.now();
+        for (const bot of PERSISTENT_BOT_SEED) {
+          this.ctx.storage.sql.exec(
+            `INSERT OR IGNORE INTO leaderboard
+             (user_id, display_name, friend_code, avatar_color, mmr_1v1, mmr_2v2, mmr_3v3, peak_mmr, wins, losses, tournament_wins, is_bot, bot_engine, role, consistency, goals, assists, saves, shots, recent_matches_json, mmr_history_json, platform, platform_id, platform_handle, verified, updated_at)
+             VALUES (?, ?, 'AI#BOT', ?, ?, ?, ?, ?, 0, 0, 0, 1, ?, ?, ?, 0, 0, 0, 0, '[]', ?, '', '', '', 0, ?)`,
+            bot.botId,
+            bot.gamertag,
+            bot.color,
+            bot.baseMmr,
+            bot.baseMmr,
+            bot.baseMmr,
+            bot.baseMmr,
+            bot.botEngine,
+            bot.role,
+            bot.consistency,
+            JSON.stringify([bot.baseMmr]),
+            now
+          );
+          // Also sync updated Kilobyte engine labels on existing ALL_MODES bots so 2v2/3v3 leaderboards stay 100% accurate
+          this.ctx.storage.sql.exec(
+            "UPDATE leaderboard SET bot_engine = ? WHERE user_id = ? AND is_bot = 1",
+            bot.botEngine,
+            bot.botId
+          );
+        }
+        this.ctx.storage.sql.exec(
+          "INSERT OR REPLACE INTO meta (key, value) VALUES ('leaderboard_bots_v2_7', ?)",
+          String(now)
+        );
+      }
     });
   }
 
@@ -580,16 +697,20 @@ export class KickoffHubDO extends DurableObject {
     }
 
     if (url.pathname === "/health" || url.pathname === "/") {
+      const poolStats = this.reconcilePrivateServerPool();
       const online = this.getOnlineSocketMap().size;
       const squads = this.loadAllSquads().length;
       return Response.json(
         {
           ok: true,
-          version: "2.6.0",
+          version: "2.7.0",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           relayPath: "/relay",
           onlineUsers: online,
+          privateServersProvisioned: poolStats.totalPrivateServers,
+          privateServersStandby: poolStats.standbyPrivateServers,
+          privateMatchesLive: poolStats.livePrivateMatches,
           activeSquads: squads,
           ts: Date.now(),
         },
@@ -1254,6 +1375,114 @@ export class KickoffHubDO extends DurableObject {
     return btoa(bin);
   }
 
+  /**
+   * 1-Private-Server-Per-Online-Player Pool Manager (100% hidden outside Kickoff Hub, $0 cost, 0% idle lag):
+   * - Provisions a dedicated `srv-<userId>` slot for every online real player.
+   * - Merges players onto `srv-<hostId>` when queuing the same playlist+mode+format (`merged_client` puts the 2nd server in 0-CPU standby).
+   * - Keeps servers strictly isolated when players queue different playlists/modes/formats.
+   */
+  reconcilePrivateServerPool() {
+    const onlineMap = this.getOnlineSocketMap();
+    const now = Date.now();
+    for (const uid of onlineMap.keys()) {
+      if (isSmokeTestUserId(uid)) continue;
+      if (!this.privateServerPool.has(uid)) {
+        const u = this.getUser(uid);
+        this.privateServerPool.set(uid, {
+          serverId: `srv-${uid.slice(0, 12)}`,
+          ownerUserId: uid,
+          ownerName: u?.displayName || "Player",
+          status: "standby",
+          activeMatchId: null,
+          mergedIntoServerId: null,
+          playlist: null,
+          mode: null,
+          occupantIds: [uid],
+          visibility: "kickoff_private_only",
+          updatedAt: now,
+        });
+      }
+    }
+    for (const [uid] of this.privateServerPool.entries()) {
+      if (!onlineMap.has(uid)) {
+        this.privateServerPool.delete(uid);
+      }
+    }
+    let standby = 0;
+    let live = 0;
+    for (const slot of this.privateServerPool.values()) {
+      if (slot.status === "standby") standby += 1;
+      else if (slot.status === "live_host") live += 1;
+    }
+    return {
+      totalPrivateServers: this.privateServerPool.size,
+      standbyPrivateServers: standby,
+      livePrivateMatches: live,
+    };
+  }
+
+  broadcastServerPoolSync() {
+    const stats = this.reconcilePrivateServerPool();
+    const onlineMap = this.getOnlineSocketMap();
+    for (const [uid, ws] of onlineMap.entries()) {
+      if (isSmokeTestUserId(uid)) continue;
+      const myServer = this.privateServerPool.get(uid) || null;
+      this.sendJson(ws, {
+        type: "SERVER_POOL_SYNC",
+        ...stats,
+        myServer,
+      });
+    }
+  }
+
+  markServerPoolMergedMatch({ hostUserId, participantIds, matchId, playlist, mode }) {
+    this.reconcilePrivateServerPool();
+    const now = Date.now();
+    const hostServerId = `srv-${String(hostUserId).slice(0, 12)}`;
+    const hostSlot = this.privateServerPool.get(hostUserId);
+    if (hostSlot) {
+      hostSlot.status = "live_host";
+      hostSlot.activeMatchId = matchId;
+      hostSlot.mergedIntoServerId = null;
+      hostSlot.playlist = playlist;
+      hostSlot.mode = mode;
+      hostSlot.occupantIds = participantIds;
+      hostSlot.updatedAt = now;
+    }
+    for (const uid of participantIds) {
+      if (uid === hostUserId) continue;
+      const slot = this.privateServerPool.get(uid);
+      if (slot) {
+        slot.status = "merged_client";
+        slot.activeMatchId = matchId;
+        slot.mergedIntoServerId = hostServerId;
+        slot.playlist = playlist;
+        slot.mode = mode;
+        slot.occupantIds = participantIds;
+        slot.updatedAt = now;
+      }
+    }
+    this.broadcastServerPoolSync();
+    return hostServerId;
+  }
+
+  releaseServerPoolForUsers(userIds) {
+    const now = Date.now();
+    for (const uid of userIds) {
+      const slot = this.privateServerPool.get(uid);
+      if (slot) {
+        slot.status = "standby";
+        slot.activeMatchId = null;
+        slot.mergedIntoServerId = null;
+        slot.playlist = null;
+        slot.mode = null;
+        slot.occupantIds = [uid];
+        slot.updatedAt = now;
+      }
+    }
+    this.broadcastServerPoolSync();
+  }
+
   getBackendBotMmrs(mode) {
     const col = mode === "1v1" ? "mmr_1v1" : mode === "3v3" ? "mmr_3v3" : "mmr_2v2";
     const rows = this.ctx.storage.sql
@@ -1343,32 +1572,56 @@ export class KickoffHubDO extends DurableObject {
     }
 
     const now = Date.now();
-    const packed = packQuickQueueMatch(entries, teamSize, now);
+    // Alternate Same-Team Co-op vs Head-to-Head when 2 solo friends queue 2v2/3v3!
+    let allowSameTeamCoop = false;
+    if (teamSize >= 2 && entries.length === 2) {
+      const pairKey = [entries[0].userId, entries[1].userId].sort().join("|");
+      const prevCoop = Boolean(this.pairCoopToggle.get(pairKey));
+      allowSameTeamCoop = !prevCoop;
+      this.pairCoopToggle.set(pairKey, allowSameTeamCoop);
+    }
+
+    const packed = packQuickQueueMatch(entries, teamSize, now, {
+      coalesceMs: teamSize >= 2 ? 3200 : 0,
+      allowSameTeamCoop,
+      shuffleCandidates: true,
+    });
     if (!packed) return false;
 
     for (const qUid of packed.consumedQueueUserIds) {
       this.ctx.storage.sql.exec("DELETE FROM quick_queue WHERE user_id = ?", qUid);
     }
 
-    const { hostEntry, primaryOrangeEntry, blueUserIds, orangeUserIds, teamAssignments } = packed;
+    const { hostEntry, primaryOrangeEntry, primaryTeammateEntry, isCoopSameTeam, blueUserIds, orangeUserIds, teamAssignments } = packed;
+    const partnerOrOpp = primaryOrangeEntry || primaryTeammateEntry || hostEntry;
     const matchId = `qm-${crypto.randomUUID().slice(0, 8)}`;
     const sessionKeyB64 = await this.deriveMatchSessionKeyB64(matchId);
     const chosenArenaRaw =
       hostEntry.arena && hostEntry.arena !== "RANDOM_ALL"
         ? hostEntry.arena
-        : primaryOrangeEntry.arena || "RANDOM_ALL";
+        : partnerOrOpp.arena || "RANDOM_ALL";
     const resolvedArena = resolveBackendArena(chosenArenaRaw);
     const liveBotMmrs = this.getBackendBotMmrs(mode);
+    const allParticipants = [...blueUserIds, ...orangeUserIds];
+    const serverId = this.markServerPoolMergedMatch({
+      hostUserId: hostEntry.userId,
+      participantIds: allParticipants,
+      matchId,
+      playlist,
+      mode,
+    });
 
     const qmRecord = {
       matchId,
+      serverId,
       sessionKeyB64,
       playlist,
       mode,
       matchFormat,
       arena: resolvedArena,
       hostUserId: hostEntry.userId,
-      clientUserId: primaryOrangeEntry.userId,
+      clientUserId: partnerOrOpp.userId,
+      isCoopSameTeam: Boolean(isCoopSameTeam),
       blueUserIds,
       orangeUserIds,
       teamAssignments,
@@ -1381,7 +1634,6 @@ export class KickoffHubDO extends DurableObject {
       now
     );
 
-    const allParticipants = [...blueUserIds, ...orangeUserIds];
     // Pre-authorize relay cache for all matched peers immediately!
     for (let a = 0; a < allParticipants.length; a++) {
       for (let b = a + 1; b < allParticipants.length; b++) {
@@ -1400,13 +1652,32 @@ export class KickoffHubDO extends DurableObject {
       }
     }
 
-    const oppForBlue = {
-      userId: primaryOrangeEntry.userId,
-      displayName: primaryOrangeEntry.displayName,
-      platform: primaryOrangeEntry.platform,
-      platformHandle: primaryOrangeEntry.platformHandle,
-      verified: primaryOrangeEntry.verified,
-      mmr: primaryOrangeEntry.mmr,
+    const oppForBlue = isCoopSameTeam
+      ? {
+          userId: partnerOrOpp.userId,
+          displayName: `${partnerOrOpp.displayName} (Teammate)`,
+          platform: partnerOrOpp.platform,
+          platformHandle: partnerOrOpp.platformHandle,
+          verified: partnerOrOpp.verified,
+          mmr: Math.round((hostEntry.mmr + partnerOrOpp.mmr) / 2),
+          isTeammateMatch: true,
+        }
+      : {
+          userId: partnerOrOpp.userId,
+          displayName: partnerOrOpp.displayName,
+          platform: partnerOrOpp.platform,
+          platformHandle: partnerOrOpp.platformHandle,
+          verified: partnerOrOpp.verified,
+          mmr: partnerOrOpp.mmr,
+        };
+    const oppForJoiningMate = {
+      userId: hostEntry.userId,
+      displayName: `${hostEntry.displayName} (Teammate)`,
+      platform: hostEntry.platform,
+      platformHandle: hostEntry.platformHandle,
+      verified: hostEntry.verified,
+      mmr: Math.round((hostEntry.mmr + partnerOrOpp.mmr) / 2),
+      isTeammateMatch: true,
     };
     const oppForOrange = {
       userId: hostEntry.userId,
@@ -1421,11 +1692,19 @@ export class KickoffHubDO extends DurableObject {
       const tws = onlineMap.get(uid);
       if (!tws) continue;
       const myTeam = teamAssignments[uid] || "orange";
+      const oppPayload =
+        myTeam === "orange"
+          ? oppForOrange
+          : isCoopSameTeam && uid !== hostEntry.userId
+            ? oppForJoiningMate
+            : oppForBlue;
       this.sendJson(tws, {
         type: "QUICK_MATCH_FOUND",
         matchId,
+        serverId,
         sessionKeyB64,
         hostUserId: hostEntry.userId,
+        isCoopSameTeam: Boolean(isCoopSameTeam),
         role: uid === hostEntry.userId ? "host" : "client",
         myTeam,
         playlist,
@@ -1439,7 +1718,7 @@ export class KickoffHubDO extends DurableObject {
         orangeHumanCount: orangeUserIds.length,
         peerUserIds: allParticipants.filter((id) => id !== uid),
         liveBotMmrs,
-        opponent: myTeam === "blue" ? oppForBlue : oppForOrange,
+        opponent: oppPayload,
       });
     }
     this.broadcastQuickQueueCounts();
@@ -1524,11 +1803,20 @@ export class KickoffHubDO extends DurableObject {
         teamAssignments[userId] = "blue";
       }
 
+      const serverId = this.markServerPoolMergedMatch({
+        hostUserId: userId,
+        participantIds: [userId, ...allowedPeerIds],
+        matchId,
+        playlist: myRow.playlist,
+        mode,
+      });
+
       const ws = onlineMap.get(userId);
       if (ws) {
         this.sendJson(ws, {
           type: "QUICK_QUEUE_BOT_MATCH",
           matchId,
+          serverId,
           sessionKeyB64,
           playlist: myRow.playlist,
           mode,
@@ -1992,11 +2280,13 @@ export class KickoffHubDO extends DurableObject {
         profile = this.getUser(canonicalUserId) || profile;
       }
 
-      ws.serializeAttachment({ userId: profile.userId });
+      ws.serializeAttachment({ kind: "ui", userId: profile.userId, displayName: profile.displayName });
       // Only upsert careerStats if the client is already on CURRENT_SEASON_EPOCH (never re-pollute post-reset!)
       const clientEpoch = Number(msg.seasonEpoch ?? 0);
       this.upsertLeaderboard(profile, clientEpoch >= CURRENT_SEASON_EPOCH ? msg.careerStats || {} : {});
       const room = this.findSquadByUser(profile.userId);
+      const poolStats = this.reconcilePrivateServerPool();
+      const myServer = this.privateServerPool.get(profile.userId) || null;
 
       this.sendJson(ws, {
         type: "AUTH_OK",
@@ -2008,7 +2298,9 @@ export class KickoffHubDO extends DurableObject {
         squad: room ? this.serializeSquad(room) : null,
         leaderboard: this.getLeaderboard(),
         tournaments: this.loadAllTournaments(),
+        serverPool: { ...poolStats, myServer },
       });
+      this.broadcastServerPoolSync();
       this.notifyFriendsOf(profile.userId);
       return;
     }
@@ -2391,6 +2683,7 @@ export class KickoffHubDO extends DurableObject {
             const participants = Array.from(new Set([...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])]));
             if (!participants.includes(me.userId)) continue;
             this.ctx.storage.sql.exec("DELETE FROM quick_matches WHERE match_id = ?", row.match_id);
+            this.releaseServerPoolForUsers(participants);
             for (const uid of participants) {
               if (uid === me.userId) continue;
               const tws = onlineMap.get(uid);
@@ -3181,12 +3474,14 @@ export class KickoffHubDO extends DurableObject {
               });
             }
             this.ctx.storage.sql.exec("DELETE FROM quick_matches WHERE match_id = ?", row.match_id);
+            this.releaseServerPoolForUsers(participants);
           } catch {}
         }
 
         // 2. Also deliver to any Squad members & reset Squad back to lobby
         const room = this.findSquadByUser(me.userId);
         if (room && room.hostUserId === me.userId) {
+          this.releaseServerPoolForUsers(room.members.map((m) => m.userId));
           room.activeMatch = null;
           room.memberLoadState = null;
           room.queueState = null;
@@ -3700,6 +3995,7 @@ export class KickoffHubDO extends DurableObject {
       case "LIVE_MATCH_PRESENCE": {
         if (!msg.active) {
           this.liveMatchPresence.delete(me.userId);
+          this.releaseServerPoolForUsers([me.userId]);
           this.notifyFriendsOf(me.userId);
           break;
         }
@@ -3859,6 +4155,7 @@ export class KickoffHubDO extends DurableObject {
             const participants = Array.from(new Set([...(qm.blueUserIds || []), ...(qm.orangeUserIds || [])]));
             if (!participants.includes(att.userId)) continue;
             this.ctx.storage.sql.exec("DELETE FROM quick_matches WHERE match_id = ?", row.match_id);
+            this.releaseServerPoolForUsers(participants);
             for (const uid of participants) {
               if (uid === att.userId) continue;
               const tws = onlineMap.get(uid);
@@ -3873,6 +4170,8 @@ export class KickoffHubDO extends DurableObject {
           }
         } catch {}
         this.removeUserFromSquad(att.userId);
+        this.reconcilePrivateServerPool();
+        this.broadcastServerPoolSync();
         this.notifyFriendsOf(att.userId);
         this.broadcastQuickQueueCounts();
       }
