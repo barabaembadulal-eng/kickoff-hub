@@ -2505,4 +2505,6 @@ test("v2.4.0 Private P2P LAN omits UE3 ?Password= (fixes InvalidPassword), uses 
   assert.ok(daemonSrc.includes("openLanServerDirectly("), "daemon.ts must use direct warm LAN open when RL is already running");
   assert.ok(daemonSrc.includes("freeplay: true"), "daemon.ts must use Freeplay bootstrap TOML (0 Psyonix bots)");
   assert.ok(daemonSrc.includes("getActivePeerIds(15, 5000)"), "Host barrier must require sustained replication packets");
+  assert.ok(daemonSrc.includes("sendJoinCommandAndWait("), "Client join must ignore 2ms cached FieldInfo and wait for live connection");
+  assert.ok(daemonSrc.includes("COMMON_KICKOFF_HUB_PASSWORD"), "Kickoff Hub uses a simple common shared key with zero random password errors");
 });

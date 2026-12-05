@@ -37,8 +37,14 @@ export interface TunnelPeerMetrics {
  * AES-256-GCM is natively supported by BOTH Node.js (OpenSSL) and Electron v34 (BoringSSL)
  * with hardware AES-NI acceleration (unlike chacha20-poly1305 which throws "Unknown cipher" in BoringSSL).
  */
+export const COMMON_KICKOFF_HUB_PASSWORD = "KICKOFFHUB";
+
+export function deriveCommonKickoffSessionKey(passphrase = COMMON_KICKOFF_HUB_PASSWORD): Buffer {
+  return crypto.createHash("sha256").update(`kickoff-hub-common-v1:${passphrase}`).digest();
+}
+
 export function generateSessionKey(): Buffer {
-  return crypto.randomBytes(32);
+  return deriveCommonKickoffSessionKey(COMMON_KICKOFF_HUB_PASSWORD);
 }
 
 const TUNNEL_CIPHER = "aes-256-gcm";

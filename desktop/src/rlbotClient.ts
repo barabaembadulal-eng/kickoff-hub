@@ -1572,6 +1572,118 @@ export class RLBotServerController {
   }
 
   /**
+   * Sends a LAN join command (`open 127.0.0.1:<port>?Lan...`) to Rocket League via RLBotServer
+   * while IGNORING the stale cached FieldInfo that RLBotServer immediately echoes on ConnectionSettings (~2ms!).
+   * Waits up to `timeoutMs` (default 14s) for BOTH/EITHER:
+   * - A genuinely FRESH FieldInfo arriving >= 450ms after `joinCommand` was sent, AND/OR
+   * - `isTunnelFlowing()` returning true (live 60Hz UE3 packets arriving from Host!).
+   * Never aborts an in-flight UE3 LAN connection prematurely on a 2ms cached FieldInfo!
+   */
+  async sendJoinCommandAndWait(opts: {
+    joinCommand: string;
+    timeoutMs?: number;
+    isTunnelFlowing?: () => boolean;
+  }): Promise<{ fieldLoaded: boolean; tunnelFlowing: boolean }> {
+    const cmd = opts.joinCommand.trim();
+    if (!cmd) return { fieldLoaded: false, tunnelFlowing: false };
+    const timeoutMs = opts.timeoutMs ?? 14_000;
+
+    return new Promise((resolve) => {
+      const sock = net.createConnection({ host: this.host, port: this.port });
+      let rxBuf = Buffer.alloc(0);
+      let settled = false;
+      let sentAt = 0;
+      let fieldLoaded = false;
+      let flowSuccessTicks = 0;
+      let pollTimer: ReturnType<typeof setInterval> | null = null;
+
+      const finish = (fl: boolean, tf: boolean) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (pollTimer) clearInterval(pollTimer);
+        try {
+          sock.write(encodeDisconnectSignal());
+          sock.end();
+        } catch {
+          sock.destroy();
+        }
+        resolve({ fieldLoaded: fl, tunnelFlowing: tf });
+      };
+
+      const timer = setTimeout(() => {
+        const tf = Boolean(opts.isTunnelFlowing?.());
+        finish(fieldLoaded, tf);
+      }, timeoutMs);
+
+      sock.once("error", () => finish(false, Boolean(opts.isTunnelFlowing?.())));
+      sock.once("close", () => {
+        if (!settled) {
+          finish(fieldLoaded, Boolean(opts.isTunnelFlowing?.()));
+        }
+      });
+
+      sock.once("connect", () => {
+        // Step 1: Connect and let RLBotServer flush any cached stale FieldInfo (~2ms) BEFORE we send `open`!
+        sock.write(encodeConnectionSettings("", false, false, false));
+        setTimeout(() => {
+          if (settled) return;
+          sentAt = Date.now();
+          try {
+            sock.write(encodeDesiredGameStateConsoleCommands([cmd]));
+          } catch {
+            finish(false, false);
+            return;
+          }
+          // Poll live tunnel replication stream every 350ms so we finish immediately once connected!
+          pollTimer = setInterval(() => {
+            if (settled) return;
+            const flowing = Boolean(opts.isTunnelFlowing?.());
+            if (flowing) {
+              flowSuccessTicks += 1;
+              // Either fresh FieldInfo + live tunnel flow, OR sustained flow for 1.05s (3 ticks) confirms connection!
+              if (fieldLoaded || flowSuccessTicks >= 3) {
+                finish(true, true);
+              }
+            } else {
+              flowSuccessTicks = 0;
+            }
+          }, 350);
+        }, 250);
+      });
+
+      sock.on("data", (chunk) => {
+        if (settled) return;
+        rxBuf = Buffer.concat([rxBuf, chunk]);
+        while (rxBuf.length >= 2) {
+          const msgLen = rxBuf.readUInt16BE(0);
+          if (rxBuf.length < 2 + msgLen) break;
+          const payload = rxBuf.subarray(2, 2 + msgLen);
+          rxBuf = rxBuf.subarray(2 + msgLen);
+          let tag = 0;
+          try {
+            tag = decodeCoreMessageType(payload);
+          } catch {
+            continue;
+          }
+          // ONLY accept FieldInfo arriving >= 450ms AFTER `joinCommand` was actually sent (never the 2ms cached one!)
+          if (tag === CoreMessageTag.FieldInfo && sentAt > 0 && Date.now() - sentAt >= 450) {
+            fieldLoaded = true;
+            if (!opts.isTunnelFlowing) {
+              finish(true, false);
+              return;
+            }
+            if (opts.isTunnelFlowing()) {
+              finish(true, true);
+              return;
+            }
+          }
+        }
+      });
+    });
+  }
+
+  /**
    * Sends console command(s) (e.g. a retry of `open 127.0.0.1:<port>?Lan...`) and waits for
    * Rocket League to emit a fresh `FieldInfo` packet proving a real server/arena transition occurred!
    */
@@ -1581,19 +1693,11 @@ export class RLBotServerController {
   ): Promise<boolean> {
     const clean = commands.map((c) => c.trim()).filter(Boolean);
     if (clean.length === 0) return false;
-    try {
-      await this.sendPackets(
-        [
-          encodeConnectionSettings("", false, false, false),
-          encodeDesiredGameStateConsoleCommands(clean),
-        ],
-        CoreMessageTag.FieldInfo,
-        timeoutMs
-      );
-      return true;
-    } catch {
-      return false;
-    }
+    const res = await this.sendJoinCommandAndWait({
+      joinCommand: clean[0],
+      timeoutMs,
+    });
+    return res.fieldLoaded;
   }
 
   async startMatchFromToml(tomlContent: string, waitForFieldInfo = false): Promise<string> {

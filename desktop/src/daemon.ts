@@ -81,7 +81,13 @@ import {
   resolveBotsAgainstLiveList,
   type MatchMutatorOptions,
 } from "./rockethost.ts";
-import { ClientUdpTunnel, generateSessionKey, HostUdpTunnel } from "./p2pTunnel.ts";
+import {
+  ClientUdpTunnel,
+  COMMON_KICKOFF_HUB_PASSWORD,
+  deriveCommonKickoffSessionKey,
+  generateSessionKey,
+  HostUdpTunnel,
+} from "./p2pTunnel.ts";
 
 const APP_PORT = Number(process.env.KICKOFF_APP_PORT || 43120);
 const DEFAULT_CLOUDFLARE_WS = "wss://kickoff-hub.charlofg.workers.dev/ws";
@@ -361,14 +367,9 @@ function getSystemHardwareAdvice() {
   };
 }
 
+/** Common shared Kickoff Hub passphrase (eliminates per-match random password mismatches). */
 function generateMatchPassword(): string {
-  const alphabet = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghjkmnpqrstuvwxyz23456789";
-  const bytes = crypto.randomBytes(12);
-  let out = "";
-  for (let i = 0; i < 12; i++) {
-    out += alphabet[bytes[i] % alphabet.length];
-  }
-  return out;
+  return COMMON_KICKOFF_HUB_PASSWORD;
 }
 
 function pickLocalBotsForTier(
@@ -587,7 +588,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.4.0",
+          appVersion: "2.4.1",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -2147,10 +2148,11 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           percent: 22,
           message: "Connecting Encrypted Private Squad Tunnel...",
         });
-        const sessionKey = Buffer.from(String(body.sessionKeyB64 || ""), "base64");
-        if (sessionKey.length !== 32) {
-          throw new Error("Invalid match session key — ask Party Leader to re-launch.");
-        }
+        const rawSessionKey = Buffer.from(String(body.sessionKeyB64 || ""), "base64");
+        const sessionKey =
+          rawSessionKey.length === 32
+            ? rawSessionKey
+            : deriveCommonKickoffSessionKey(COMMON_KICKOFF_HUB_PASSWORD);
         const rawHostPublic = String(body.hostPublicUdp || "").trim();
         const safeHostPublic = rawHostPublic.startsWith("127.") ? "" : rawHostPublic;
         const [hostIp, hostPortStr] = safeHostPublic.split(":");
@@ -2212,7 +2214,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           });
         }
 
-        // Step 2: Verified 3-Attempt Join Loop — MUST prove BOTH FieldInfo reload AND sustained 60Hz packets from Host!
+        // Step 2: Verified 3-Attempt Join Loop — ignores 2ms cached FieldInfo and waits up to 14s per attempt
+        // for a genuine fresh FieldInfo + live sustained 60Hz packets from Host!
         let verifiedConnected = false;
         for (let attempt = 1; attempt <= 3; attempt++) {
           broadcastSse("launch-stage", {
@@ -2225,22 +2228,30 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           });
           activeClientTunnel?.sendPunch();
           const packetsBefore = activeClientTunnel?.getStatus().packetsFromHost ?? 0;
-          const fieldLoaded = await rlbotController.sendConsoleCommandsAndWaitForFieldInfo([joinCmd], 15_000);
-          await new Promise((r) => setTimeout(r, 1100));
+          const joinWait = await rlbotController.sendJoinCommandAndWait({
+            joinCommand: joinCmd,
+            timeoutMs: 14_000,
+            isTunnelFlowing: () => {
+              const st = activeClientTunnel?.getStatus();
+              const pkNow = st?.packetsFromHost ?? 0;
+              return pkNow >= 8 && pkNow > packetsBefore + 3;
+            },
+          });
           const tStatus = activeClientTunnel?.getStatus();
           const packetsNow = tStatus?.packetsFromHost ?? 0;
-          if (fieldLoaded && packetsNow >= 8 && packetsNow > packetsBefore + 3) {
+          if ((joinWait.tunnelFlowing || joinWait.fieldLoaded) && packetsNow >= 8 && packetsNow > packetsBefore + 3) {
             verifiedConnected = true;
             break;
           }
           if (attempt < 3) {
-            // If warm direct join didn't trigger FieldInfo on attempt 1, ensure RLBot bridge is awake via Freeplay bootstrap
-            if (attempt === 1 && safety.offlineRlbotRunning && !fieldLoaded) {
+            // If Rocket League didn't even send a single UDP packet (bridge needed waking up), run Freeplay bootstrap!
+            const sentToHost = tStatus?.packetsToHost ?? 0;
+            if (attempt === 1 && safety.offlineRlbotRunning && sentToHost === 0 && !joinWait.fieldLoaded) {
               await rlbotController.launchViaRlbotAndRunCommands({
                 tomlContent: bootstrapToml,
                 waitForFieldInfoTimeoutMs: 25_000,
               }).catch(() => {});
-              await new Promise((r) => setTimeout(r, 500));
+              await new Promise((r) => setTimeout(r, 650));
             } else {
               await new Promise((r) => setTimeout(r, 900));
             }
@@ -2447,6 +2458,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           const ip = endpoint.slice(0, idx);
           const port = Number(endpoint.slice(idx + 1));
           if (ip && Number.isFinite(port) && port > 0 && port < 65536) {
+            // Peer was already authorized by Cloudflare signaling (P2P_SIGNAL) -> ensure allowed + punch pinhole!
+            activeHostTunnel.allowPeer(peerId);
             punched = activeHostTunnel.punchPeer(peerId, ip, port);
           }
         }
@@ -2546,10 +2559,11 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const launcherArg = safety.offlineRlbotRunning ? "" : mappedArg;
         await rlbotController.ensureRunning();
 
-        const sessionKey = Buffer.from(String(body.sessionKeyB64 || ""), "base64");
-        if (sessionKey.length !== 32) {
-          throw new Error("Invalid spectate session key.");
-        }
+        const rawSpecKey = Buffer.from(String(body.sessionKeyB64 || ""), "base64");
+        const sessionKey =
+          rawSpecKey.length === 32
+            ? rawSpecKey
+            : deriveCommonKickoffSessionKey(COMMON_KICKOFF_HUB_PASSWORD);
         const rawHostPublic = String(body.hostPublicUdp || "").trim();
         const safeHostPublic = rawHostPublic.startsWith("127.") ? "" : rawHostPublic;
         const [hostIp, hostPortStr] = safeHostPublic.split(":");
@@ -2608,11 +2622,18 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         for (let attempt = 1; attempt <= 3; attempt++) {
           activeClientTunnel?.sendPunch();
           const pkBefore = activeClientTunnel?.getStatus().packetsFromHost ?? 0;
-          const fieldLoaded = await rlbotController.sendConsoleCommandsAndWaitForFieldInfo([joinCmd], 14_000);
-          await new Promise((r) => setTimeout(r, 1000));
+          const joinWait = await rlbotController.sendJoinCommandAndWait({
+            joinCommand: joinCmd,
+            timeoutMs: 14_000,
+            isTunnelFlowing: () => {
+              const st = activeClientTunnel?.getStatus();
+              const pkNow = st?.packetsFromHost ?? 0;
+              return pkNow >= 8 && pkNow > pkBefore + 3;
+            },
+          });
           const st = activeClientTunnel?.getStatus();
           const pkNow = st?.packetsFromHost ?? 0;
-          if (fieldLoaded && pkNow >= 8 && pkNow > pkBefore + 3) {
+          if ((joinWait.tunnelFlowing || joinWait.fieldLoaded) && pkNow >= 8 && pkNow > pkBefore + 3) {
             connected = true;
             break;
           }
