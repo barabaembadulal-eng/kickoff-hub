@@ -84,6 +84,7 @@ import {
 import {
   ClientUdpTunnel,
   COMMON_KICKOFF_HUB_PASSWORD,
+  DaemonBinaryRelayClient,
   deriveCommonKickoffSessionKey,
   generateSessionKey,
   HostUdpTunnel,
@@ -125,7 +126,30 @@ let activeHostMatchMeta: {
   matchPassword: string;
 } | null = null;
 let activeClientTunnel: ClientUdpTunnel | null = null;
+let activeBinaryRelay: DaemonBinaryRelayClient | null = null;
 let lastPresenceBroadcastMs = 0;
+
+function closeBinaryRelay() {
+  if (activeBinaryRelay) {
+    activeBinaryRelay.close();
+    activeBinaryRelay = null;
+  }
+}
+
+function openBinaryRelay(userId: string, signalingUrl?: string) {
+  closeBinaryRelay();
+  const cleanUid = String(userId || "").trim();
+  if (!cleanUid) return null;
+  activeBinaryRelay = new DaemonBinaryRelayClient({
+    signalingWsUrl: String(signalingUrl || DEFAULT_CLOUDFLARE_WS),
+    userId: cleanUid,
+    onInboundFrame: (rawEncrypted) => {
+      if (activeHostTunnel) activeHostTunnel.ingestRelayBuffer(rawEncrypted);
+      if (activeClientTunnel) activeClientTunnel.ingestRelayBuffer(rawEncrypted);
+    },
+  });
+  return activeBinaryRelay;
+}
 let lastPresenceScoreKey = "";
 const telemetryObserver = new LiveMatchTelemetryObserver();
 const sseClients = new Set<http.ServerResponse>();
@@ -212,6 +236,7 @@ async function abortMatchCleanly(reason: string) {
     activeClientTunnel.close();
     activeClientTunnel = null;
   }
+  closeBinaryRelay();
   restoreHubWindow().catch(() => {});
   broadcastSse("match-aborted", { reason });
   broadcastSse("launch-stage", { stage: "idle", percent: 0, message: reason });
@@ -506,6 +531,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       activeClientTunnel.close();
       activeClientTunnel = null;
     }
+    closeBinaryRelay();
     restoreHubWindow().catch(() => {});
     broadcastSse("launch-stage", {
       stage: "idle",
@@ -543,6 +569,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       activeClientTunnel.close();
       activeClientTunnel = null;
     }
+    closeBinaryRelay();
     restoreHubWindow().catch(() => {});
     broadcastSse("launch-stage", {
       stage: "idle",
@@ -588,7 +615,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.4.1",
+          appVersion: "2.5.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -600,6 +627,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           tunnel: {
             host: activeHostTunnel?.getMetrics() ?? null,
             client: activeClientTunnel?.getStatus() ?? null,
+            binaryRelayConnected: Boolean(activeBinaryRelay?.isOpen()),
           },
         });
         return;
@@ -1029,10 +1057,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             : "Opening Spectatable Private Ranked Arena...",
         });
         const sessionKey = generateSessionKey();
+        openBinaryRelay(String(body.localUserId || ""), String(body.signalingUrl || defaultSignalingUrl));
         activeHostTunnel = new HostUdpTunnel({
           sessionKey,
           rlTargetPort: 7777,
           allowedPeerIds,
+          onRelayOutRaw: (peerId, frameBuf) => activeBinaryRelay?.send(peerId, frameBuf) ?? false,
           onRelayOut: (peerId, frameB64) => {
             broadcastSse("tunnel-relay-out", { targetUserId: peerId, payloadB64: frameB64 });
           },
@@ -1842,10 +1872,12 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           message: "Opening 256-bit Encrypted Private Squad Tunnel...",
         });
         const sessionKey = generateSessionKey();
+        openBinaryRelay(String(body.localUserId || ""), String(body.signalingUrl || defaultSignalingUrl));
         activeHostTunnel = new HostUdpTunnel({
           sessionKey,
           rlTargetPort: 7777,
           allowedPeerIds,
+          onRelayOutRaw: (peerId, frameBuf) => activeBinaryRelay?.send(peerId, frameBuf) ?? false,
           onRelayOut: (peerId, frameB64) => {
             broadcastSse("tunnel-relay-out", { targetUserId: peerId, payloadB64: frameB64 });
           },
@@ -2157,16 +2189,20 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const safeHostPublic = rawHostPublic.startsWith("127.") ? "" : rawHostPublic;
         const [hostIp, hostPortStr] = safeHostPublic.split(":");
         const [hostLanIp, hostLanPortStr] = String(body.hostLanUdp || "").split(":");
+        const joinPeerId = String(body.peerId || "friend");
+        const joinHostUserId = String(body.hostUserId || "");
+        openBinaryRelay(joinPeerId, String(body.signalingUrl || defaultSignalingUrl));
         activeClientTunnel = new ClientUdpTunnel({
-          peerId: String(body.peerId || "friend"),
+          peerId: joinPeerId,
           sessionKey,
           hostIp: hostIp || null,
           hostPort: Number(hostPortStr) || null,
           hostLanIp: hostLanIp || null,
           hostLanPort: Number(hostLanPortStr) || null,
+          onRelayOutRaw: (frameBuf) => activeBinaryRelay?.send(joinHostUserId, frameBuf) ?? false,
           onRelayOut: (frameB64) => {
             broadcastSse("tunnel-relay-out", {
-              targetUserId: String(body.hostUserId || ""),
+              targetUserId: joinHostUserId,
               payloadB64: frameB64,
             });
           },
@@ -2569,16 +2605,20 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const [hostIp, hostPortStr] = safeHostPublic.split(":");
         const [hostLanIp, hostLanPortStr] = String(body.hostLanUdp || "").split(":");
 
+        const specPeerId = String(body.peerId || "spectator");
+        const specHostUserId = String(body.hostUserId || "");
+        openBinaryRelay(specPeerId, String(body.signalingUrl || defaultSignalingUrl));
         activeClientTunnel = new ClientUdpTunnel({
-          peerId: String(body.peerId || "spectator"),
+          peerId: specPeerId,
           sessionKey,
           hostIp: hostIp || null,
           hostPort: Number(hostPortStr) || null,
           hostLanIp: hostLanIp || null,
           hostLanPort: Number(hostLanPortStr) || null,
+          onRelayOutRaw: (frameBuf) => activeBinaryRelay?.send(specHostUserId, frameBuf) ?? false,
           onRelayOut: (frameB64) => {
             broadcastSse("tunnel-relay-out", {
-              targetUserId: String(body.hostUserId || ""),
+              targetUserId: specHostUserId,
               payloadB64: frameB64,
             });
           },
@@ -2721,6 +2761,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           activeClientTunnel.close();
           activeClientTunnel = null;
         }
+        closeBinaryRelay();
         restoreHubWindow().catch(() => {});
         broadcastSse("launch-stage", { stage: "idle", percent: 0, message: "Match server closed — Returned to Hub" });
         sendJson(res, 200, { ok: true, finalized: Boolean(forced), summary: forced?.summary ?? null, career: forced?.career ?? null });
@@ -2810,6 +2851,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
     rlbotController.shutdown();
     activeHostTunnel?.close();
     activeClientTunnel?.close();
+    closeBinaryRelay();
     server.close();
     if (exitOnShutdown) {
       process.exit(0);

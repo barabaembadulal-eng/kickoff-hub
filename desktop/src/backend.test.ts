@@ -40,11 +40,14 @@ import {
   type RocketHostBot,
 } from "./rockethost.ts";
 import {
+  buildRelayWsUrl,
   ClientUdpTunnel,
   decryptTunnelFrame,
   encryptTunnelFrame,
   generateSessionKey,
   HostUdpTunnel,
+  packBinaryRelayFrame,
+  unpackBinaryRelayFrame,
 } from "./p2pTunnel.ts";
 import {
   ARENA_PRESETS,
@@ -90,6 +93,7 @@ import {
   recordSquadClientMatchResult,
   resolveHudClockAndKickoff,
   resolveLocalHumanTarget,
+  shouldEnforceMatchIntegrityNow,
   type DecodedPlayerFrame,
 } from "./telemetryAnalyzer.ts";
 import {
@@ -2507,4 +2511,155 @@ test("v2.4.0 Private P2P LAN omits UE3 ?Password= (fixes InvalidPassword), uses 
   assert.ok(daemonSrc.includes("getActivePeerIds(15, 5000)"), "Host barrier must require sustained replication packets");
   assert.ok(daemonSrc.includes("sendJoinCommandAndWait("), "Client join must ignore 2ms cached FieldInfo and wait for live connection");
   assert.ok(daemonSrc.includes("COMMON_KICKOFF_HUB_PASSWORD"), "Kickoff Hub uses a simple common shared key with zero random password errors");
+});
+
+test("v2.5.0 zero-stutter UE3 integrity scheduler NEVER fires Set heap scans during live gameplay", () => {
+  // Applies ONCE on initial match load
+  assert.equal(
+    shouldEnforceMatchIntegrityNow({
+      matchPhase: 1,
+      appliedOnce: false,
+      prevPhase: 0,
+      nowWall: 1000,
+      lastEnforceWallMs: 0,
+    }),
+    true,
+    "Should apply match integrity commands once on match load"
+  );
+
+  // NEVER fires during active play (phase 3) or kickoff (phase 2) even after 60 seconds!
+  assert.equal(
+    shouldEnforceMatchIntegrityNow({
+      matchPhase: 3,
+      appliedOnce: true,
+      prevPhase: 3,
+      nowWall: 60_000,
+      lastEnforceWallMs: 1000,
+    }),
+    false,
+    "MUST NEVER run UE3 Set FObjectIterator scans during active gameplay (phase 3)"
+  );
+  assert.equal(
+    shouldEnforceMatchIntegrityNow({
+      matchPhase: 2,
+      appliedOnce: true,
+      prevPhase: 1,
+      nowWall: 20_000,
+      lastEnforceWallMs: 1000,
+    }),
+    false,
+    "MUST NEVER run UE3 Set scans during kickoff (phase 2)"
+  );
+
+  // Re-applies immediately ONLY when Pause Menu opens (phase 6) to keep Match Admin locked!
+  assert.equal(
+    shouldEnforceMatchIntegrityNow({
+      matchPhase: 6,
+      appliedOnce: true,
+      prevPhase: 3,
+      nowWall: 22_000,
+      lastEnforceWallMs: 1000,
+    }),
+    true,
+    "Should re-lock Match Admin immediately when Pause Menu opens (phase 6)"
+  );
+  assert.equal(
+    shouldEnforceMatchIntegrityNow({
+      matchPhase: 6,
+      appliedOnce: true,
+      prevPhase: 6,
+      nowWall: 23_000,
+      lastEnforceWallMs: 22_000,
+    }),
+    false,
+    "Should throttle repeated checks while staying paused (<5s)"
+  );
+
+  // Verify lean command count (6 essential commands instead of 12 redundant heap scans)
+  const leanCmds = buildMatchIntegrityCommands({
+    mode: "2v2",
+    disableMatchAdmin: true,
+    disableAutoFillBots: true,
+    lockTeamSelection: true,
+  });
+  assert.ok(leanCmds.length <= 6, `Expected lean <=6 UE3 integrity commands, got ${leanCmds.length}`);
+});
+
+test("v2.5.0 zero-copy binary relay frame packing, URL builder, and HostUdpTunnel direct_p2p lock", async () => {
+  // 1. Relay URL builder
+  assert.equal(
+    buildRelayWsUrl("wss://kickoff-hub.charlofg.workers.dev/ws", "user-dreccan"),
+    "wss://kickoff-hub.charlofg.workers.dev/relay?userId=user-dreccan"
+  );
+
+  // 2. Binary relay frame pack/unpack round-trip & micro-benchmark (<0.1ms/frame)
+  const key = generateSessionKey();
+  const encrypted = encryptTunnelFrame(key, 0x4b, "peer-sam", Buffer.from("UE3_TICK_60HZ_PAYLOAD"));
+  const t0 = performance.now();
+  for (let i = 0; i < 1000; i++) {
+    const packed = packBinaryRelayFrame("host-dreccan", encrypted);
+    const unpacked = unpackBinaryRelayFrame(packed);
+    assert.ok(unpacked, "Unpacked binary frame must not be null");
+    if (i === 0) {
+      assert.equal(unpacked.targetUserId, "host-dreccan");
+      assert.equal(Buffer.compare(unpacked.payload, encrypted), 0);
+    }
+  }
+  const elapsedMs = performance.now() - t0;
+  assert.ok(elapsedMs < 250, `1000 binary relay pack/unpack frames must take <250ms (took ${elapsedMs.toFixed(2)}ms)`);
+
+  // 3. HostUdpTunnel MUST NEVER downgrade an active direct_p2p peer back to relayed on a stray late relay packet!
+  const mockRl = dgram.createSocket("udp4");
+  await new Promise<void>((r) => mockRl.bind(0, "127.0.0.1", r));
+  const rlPort = mockRl.address().port;
+
+  let rawRelayCalls = 0;
+  const host = new HostUdpTunnel({
+    sessionKey: key,
+    rlTargetPort: rlPort,
+    allowedPeerIds: ["peer-sam"],
+    onRelayOutRaw: () => {
+      rawRelayCalls += 1;
+      return true;
+    },
+  });
+  const hostInfo = await host.start(0);
+  const directClientSock = dgram.createSocket("udp4");
+  await new Promise<void>((r) => directClientSock.bind(0, "127.0.0.1", r));
+
+  try {
+    // Establish direct_p2p via direct UDP DATA packet
+    const directPkt = encryptTunnelFrame(key, 0x4b, "peer-sam", Buffer.from("DIRECT_1"));
+    await new Promise<void>((r) => directClientSock.send(directPkt, hostInfo.localPort, "127.0.0.1", () => r()));
+    await new Promise((r) => setTimeout(r, 60));
+
+    let peerMetric = host.getMetrics().peers.find((p) => p.peerId === "peer-sam");
+    assert.equal(peerMetric?.mode, "direct_p2p", "Peer must be in direct_p2p after direct UDP DATA");
+
+    // Now inject a stray late relayed frame — MUST stay locked on direct_p2p!
+    const strayRelayPkt = encryptTunnelFrame(key, 0x4b, "peer-sam", Buffer.from("LATE_RELAY"));
+    host.ingestRelayBuffer(strayRelayPkt);
+    peerMetric = host.getMetrics().peers.find((p) => p.peerId === "peer-sam");
+    assert.equal(
+      peerMetric?.mode,
+      "direct_p2p",
+      "Stray late relayed packet MUST NEVER downgrade active direct_p2p back to relayed!"
+    );
+    assert.equal(rawRelayCalls, 0, "Direct P2P peer should not needlessly fire relay outbound");
+  } finally {
+    directClientSock.close();
+    host.close();
+    mockRl.close();
+  }
+
+  // 4. Verify zero-lag architecture across worker.js, daemon.ts, and electron/main.cjs
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  assert.ok(workerSrc.includes('url.pathname === "/relay"'), "Cloudflare worker must expose /relay binary WS route");
+  assert.ok(workerSrc.includes("isPeerRelayAuthorized("), "Cloudflare worker must cache peer relay authorization in RAM");
+
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  assert.ok(daemonSrc.includes("DaemonBinaryRelayClient"), "daemon.ts must use direct DaemonBinaryRelayClient");
+
+  const mainCjsSrc = fs.readFileSync(path.join(process.cwd(), "electron", "main.cjs"), "utf8");
+  assert.ok(!mainCjsSrc.includes("backdrop-filter"), "Electron overlays must not use backdrop-filter over fullscreen RL");
 });

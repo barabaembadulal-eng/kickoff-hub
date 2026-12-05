@@ -537,6 +537,7 @@ function updateInGameHud(payload) {
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
+        backgroundThrottling: true,
       },
     });
 
@@ -566,7 +567,6 @@ function updateInGameHud(payload) {
     border-bottom: 2px solid #D9FF3F;
     border-bottom-left-radius: 14px;
     border-bottom-right-radius: 14px;
-    box-shadow: 0 10px 26px rgba(0, 0, 0, 0.72), inset 0 1px 0 rgba(255,255,255,0.06);
     overflow: hidden;
   }
   .bug.spec {
@@ -604,7 +604,6 @@ function updateInGameHud(payload) {
     line-height: 1;
     color: #FFFFFF;
     font-variant-numeric: tabular-nums;
-    text-shadow: 0 2px 10px rgba(0,0,0,0.48);
   }
   .center {
     display: flex;
@@ -649,14 +648,12 @@ function updateInGameHud(payload) {
     color: #080A10;
     font-weight: 900;
     padding: 2px 9px;
-    box-shadow: 0 0 14px rgba(217,255,63,0.45);
   }
   .fmt.kickoff-go {
     background: #22C55E;
     color: #080A10;
     font-weight: 900;
     padding: 2px 10px;
-    box-shadow: 0 0 14px rgba(34,197,94,0.5);
   }
 </style></head>
 <body>
@@ -776,6 +773,7 @@ function showMercyOverlay(payload) {
       webPreferences: {
         contextIsolation: true,
         nodeIntegration: false,
+        backgroundThrottling: true,
       },
     });
 

@@ -1354,6 +1354,29 @@ export function evaluateMatchEndCondition(params: {
 }
 
 /**
+ * Zero-stutter UE3 integrity scheduler:
+ * - Applies match-integrity `Set <Class>` commands ONCE on match load (`!appliedOnce`).
+ * - NEVER runs UE3 `FObjectIterator` heap scans during live gameplay (`matchPhase === 2 || 3`).
+ * - Re-applies ONLY when the Pause Menu opens (`matchPhase === 6`, on transition or every 5s while paused)
+ *   so Match Admin stays locked without causing periodic 1.5s frame drops during play.
+ */
+export function shouldEnforceMatchIntegrityNow(params: {
+  matchPhase: number;
+  appliedOnce: boolean;
+  prevPhase: number;
+  nowWall: number;
+  lastEnforceWallMs: number;
+}): boolean {
+  if (params.matchPhase < 1 || params.matchPhase > 6) return false;
+  if (!params.appliedOnce) return true;
+  if (params.matchPhase === 6) {
+    if (params.prevPhase !== 6) return true;
+    return params.nowWall - params.lastEnforceWallMs >= 5000;
+  }
+  return false;
+}
+
+/**
  * Computes fair bounded MMR gains & losses for EVERY bot participant in a completed match.
  * When you lose to a bot, the bot gains MMR; when you or your friend beats a bot, the bot loses MMR.
  */
@@ -1485,6 +1508,7 @@ export class LiveMatchTelemetryObserver {
   private lastHudEmitWallMs = 0;
   private lastHudPaused = false;
   private lastHudPhase = 0;
+  private lastHudSignature = "";
   private lastValidClockSec = 300;
   private countdownStartedWallMs: number | null = null;
   private overtimeStartedWallMs: number | null = null;
@@ -1493,6 +1517,8 @@ export class LiveMatchTelemetryObserver {
   private tamperReason = "";
   private lastTeamEnforceWallMs = 0;
   private lastIntegrityEnforceWallMs = 0;
+  private integrityAppliedOnce = false;
+  private lastIntegrityPhase = 0;
   private lastNameEnforceWallMs = 0;
   private nameEnforceAttempts = 0;
   private observedLocalInGameName = "";
@@ -1630,7 +1656,8 @@ export class LiveMatchTelemetryObserver {
 
     sock.on("data", (chunk) => {
       if (this.sock !== sock || !this.active || this.finished) return;
-      this.rxBuf = Buffer.concat([this.rxBuf, chunk]);
+      // Zero-copy fast path: avoids 240Hz Buffer.concat GC churn when frames arrive cleanly
+      this.rxBuf = this.rxBuf.length === 0 ? chunk : Buffer.concat([this.rxBuf, chunk]);
       while (this.rxBuf.length >= 2) {
         const len = this.rxBuf.readUInt16BE(0);
         if (this.rxBuf.length < 2 + len) break;
@@ -1685,6 +1712,7 @@ export class LiveMatchTelemetryObserver {
     this.lastHudEmitWallMs = 0;
     this.lastHudPaused = false;
     this.lastHudPhase = 0;
+    this.lastHudSignature = "";
     this.lastValidClockSec = 300;
     this.countdownStartedWallMs = null;
     this.overtimeStartedWallMs = null;
@@ -1693,6 +1721,8 @@ export class LiveMatchTelemetryObserver {
     this.tamperReason = "";
     this.lastTeamEnforceWallMs = 0;
     this.lastIntegrityEnforceWallMs = 0;
+    this.integrityAppliedOnce = false;
+    this.lastIntegrityPhase = 0;
     this.lastNameEnforceWallMs = 0;
     this.nameEnforceAttempts = 0;
     this.observedLocalInGameName = "";
@@ -1833,16 +1863,22 @@ export class LiveMatchTelemetryObserver {
       }
     }
 
-    // Anti-Cheat Layer 3: Continuous Match-Admin Strip & Anti-Psyonix-Bot-Fill Lock (every 1.5s)
-    // Keeps PRI_TA.bMatchAdmin=False, bFillWithAI=False, NumBots=0, and exact MaxTeamSize locked even after goals/kickoffs!
+    // Anti-Cheat Layer 3: Zero-Stutter Match-Admin Strip & Anti-Psyonix-Bot-Fill Lock
+    // NEVER fires UE3 `Set <Class>` FObjectIterator heap scans during live gameplay (matchPhase 2/3) —
+    // applies ONCE on match load and again ONLY when the Pause Menu opens (matchPhase 6)!
     if (
       this.meta &&
       this.sock &&
       !this.meta.isSpectator &&
-      nowWall - this.lastIntegrityEnforceWallMs >= 1500 &&
-      gp.matchPhase >= 1 &&
-      gp.matchPhase <= 6
+      shouldEnforceMatchIntegrityNow({
+        matchPhase: gp.matchPhase,
+        appliedOnce: this.integrityAppliedOnce,
+        prevPhase: this.lastIntegrityPhase,
+        nowWall,
+        lastEnforceWallMs: this.lastIntegrityEnforceWallMs,
+      })
     ) {
+      this.integrityAppliedOnce = true;
       this.lastIntegrityEnforceWallMs = nowWall;
       try {
         this.sock.write(
@@ -1857,6 +1893,7 @@ export class LiveMatchTelemetryObserver {
         );
       } catch {}
     }
+    this.lastIntegrityPhase = gp.matchPhase;
 
     // Reactive Epic/Steam Hub Display Name Enforcement:
     // Guarantees Epic No-EAC players NEVER stay stuck as "Player" on Match #1!
@@ -1908,21 +1945,12 @@ export class LiveMatchTelemetryObserver {
     });
     this.lastValidClockSec = hudClock.nextValidClockSec;
 
-    // Emit live Broadcast Scoreboard + Kickoff Countdown (100ms during Countdown/Kickoff, 350ms normal)
+    // Emit live Broadcast Scoreboard + Kickoff Countdown ONLY when visible HUD values change
+    // (or on a quiet 2s heartbeat) so Electron never wastes GPU/IPC cycles during 240Hz gameplay!
     const isPausedNow = gp.matchPhase === 6;
     const pauseChanged = isPausedNow !== this.lastHudPaused;
     const phaseChanged = gp.matchPhase !== this.lastHudPhase;
-    const hudIntervalMs = gp.matchPhase === 1 || gp.matchPhase === 2 ? 100 : 350;
-    if (
-      this.meta &&
-      this.onLiveHudTick &&
-      (pauseChanged || phaseChanged || nowWall - this.lastHudEmitWallMs >= hudIntervalMs) &&
-      gp.matchPhase >= 1 &&
-      gp.matchPhase <= 6
-    ) {
-      this.lastHudEmitWallMs = nowWall;
-      this.lastHudPaused = isPausedNow;
-      this.lastHudPhase = gp.matchPhase;
+    if (this.meta && this.onLiveHudTick && gp.matchPhase >= 1 && gp.matchPhase <= 6) {
       const oppScoreNow = humanTeam === 0 ? gp.orangeScore : gp.blueScore;
       const matchFmt = this.meta.matchFormat === "short" ? "short" : "long";
       const ff = evaluateForfeitEligibility({
@@ -1932,24 +1960,33 @@ export class LiveMatchTelemetryObserver {
         oppScore: oppScoreNow,
         isOvertime: gp.isOvertime,
       });
-      this.onLiveHudTick({
-        playlist: this.meta.playlist,
-        mode: this.meta.mode,
-        matchFormat: matchFmt,
-        arena: this.meta.arena,
-        blueScore: gp.blueScore,
-        orangeScore: gp.orangeScore,
-        gameTimeRemaining: hudClock.displayClockSec,
-        activePlaySeconds: Math.round(this.activePlaySeconds),
-        isOvertime: gp.isOvertime,
-        isPaused: isPausedNow,
-        matchPhase: gp.matchPhase,
-        kickoffLabel: hudClock.kickoffLabel,
-        forfeitUnlocked: ff.unlocked,
-        forfeitUnlockInSec: ff.unlockInSec,
-        isSpectator: Boolean(this.meta.isSpectator),
-        spectatingFriendName: this.meta.spectatingFriendName,
-      });
+      const clockSecInt = Math.max(0, Math.floor(hudClock.displayClockSec));
+      const hudSig = `${gp.blueScore}|${gp.orangeScore}|${clockSecInt}|${gp.isOvertime ? 1 : 0}|${hudClock.kickoffLabel}|${isPausedNow ? 1 : 0}|${ff.unlocked ? 1 : 0}|${ff.unlockInSec}`;
+      const hudChanged = hudSig !== this.lastHudSignature;
+      if (pauseChanged || phaseChanged || hudChanged || nowWall - this.lastHudEmitWallMs >= 2000) {
+        this.lastHudEmitWallMs = nowWall;
+        this.lastHudPaused = isPausedNow;
+        this.lastHudPhase = gp.matchPhase;
+        this.lastHudSignature = hudSig;
+        this.onLiveHudTick({
+          playlist: this.meta.playlist,
+          mode: this.meta.mode,
+          matchFormat: matchFmt,
+          arena: this.meta.arena,
+          blueScore: gp.blueScore,
+          orangeScore: gp.orangeScore,
+          gameTimeRemaining: hudClock.displayClockSec,
+          activePlaySeconds: Math.round(this.activePlaySeconds),
+          isOvertime: gp.isOvertime,
+          isPaused: isPausedNow,
+          matchPhase: gp.matchPhase,
+          kickoffLabel: hudClock.kickoffLabel,
+          forfeitUnlocked: ff.unlocked,
+          forfeitUnlockInSec: ff.unlockInSec,
+          isSpectator: Boolean(this.meta.isSpectator),
+          spectatingFriendName: this.meta.spectatingFriendName,
+        });
+      }
     }
 
     // In Spectator mode, never trigger match-end MMR recording or mercy-rule actions!

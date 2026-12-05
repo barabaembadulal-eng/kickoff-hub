@@ -203,6 +203,7 @@ export const desktopApi = {
     hostPublicUdp: string;
     hostLanUdp: string;
     sessionKeyB64: string;
+    signalingUrl?: string;
   }) =>
     apiFetch<{ ok: boolean; spectating?: string }>("/api/match/spectate", {
       method: "POST",

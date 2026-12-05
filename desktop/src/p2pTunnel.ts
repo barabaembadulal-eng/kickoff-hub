@@ -169,6 +169,7 @@ export class HostUdpTunnel {
   private readonly rlTargetPort: number;
   private readonly allowedPeerIds: Set<string> | null;
   private readonly onRelayOut?: (peerId: string, frameB64: string) => void;
+  private readonly onRelayOutRaw?: (peerId: string, frameBuf: Buffer) => boolean | void;
   private readonly peers = new Map<
     string,
     {
@@ -181,6 +182,7 @@ export class HostUdpTunnel {
       mode: "direct_p2p" | "relayed";
       packetsForwarded: number;
       lastSeenMs: number;
+      lastDirectRxMs: number;
     }
   >();
   private externalPort = 0;
@@ -192,13 +194,22 @@ export class HostUdpTunnel {
     rlTargetPort?: number;
     allowedPeerIds?: string[];
     onRelayOut?: (peerId: string, frameB64: string) => void;
+    onRelayOutRaw?: (peerId: string, frameBuf: Buffer) => boolean | void;
   }) {
     this.sessionKey = options.sessionKey;
     this.rlTargetPort = options.rlTargetPort ?? 7777;
     this.allowedPeerIds =
       options.allowedPeerIds !== undefined ? new Set(options.allowedPeerIds) : null;
     this.onRelayOut = options.onRelayOut;
+    this.onRelayOutRaw = options.onRelayOutRaw;
     this.externalSock = dgram.createSocket("udp4");
+  }
+
+  private emitRelayOut(peerId: string, outFrame: Buffer) {
+    if (this.onRelayOutRaw && this.onRelayOutRaw(peerId, outFrame) === true) {
+      return;
+    }
+    this.onRelayOut?.(peerId, outFrame.toString("base64"));
   }
 
   async start(
@@ -209,8 +220,8 @@ export class HostUdpTunnel {
       this.externalSock.bind(bindPort, "0.0.0.0", () => {
         this.externalSock.off("error", reject);
         try {
-          this.externalSock.setRecvBufferSize(1024 * 1024);
-          this.externalSock.setSendBufferSize(1024 * 1024);
+          this.externalSock.setRecvBufferSize(2 * 1024 * 1024);
+          this.externalSock.setSendBufferSize(2 * 1024 * 1024);
         } catch {
           // OS may cap UDP buffer sizes
         }
@@ -240,14 +251,21 @@ export class HostUdpTunnel {
   }
 
   /**
-   * Injects an encrypted frame arriving over the signaling WebSocket relay fallback.
+   * Injects an encrypted frame arriving over the direct zero-copy binary relay WebSocket.
    */
-  ingestRelayFrame(frameB64: string): void {
-    const raw = Buffer.from(frameB64, "base64");
+  ingestRelayBuffer(raw: Buffer): void {
+    if (this.closed || !raw || raw.length === 0) return;
     const decoded = decryptTunnelFrame(this.sessionKey, raw);
     if (!decoded) return;
     if (this.allowedPeerIds && !this.allowedPeerIds.has(decoded.peerId)) return;
     this.handleInboundFrame(decoded.peerId, decoded.magic, decoded.payload, null, null);
+  }
+
+  /**
+   * Injects an encrypted frame arriving over the legacy Base64 signaling relay fallback.
+   */
+  ingestRelayFrame(frameB64: string): void {
+    this.ingestRelayBuffer(Buffer.from(frameB64, "base64"));
   }
 
   /**
@@ -314,12 +332,15 @@ export class HostUdpTunnel {
       mode: "relayed" as "direct_p2p" | "relayed",
       packetsForwarded: 0,
       lastSeenMs: Date.now(),
+      lastDirectRxMs: 0,
     };
 
     localSock.once("listening", () => {
       record.listening = true;
       try {
         record.localPort = localSock.address().port;
+        localSock.setRecvBufferSize(2 * 1024 * 1024);
+        localSock.setSendBufferSize(2 * 1024 * 1024);
       } catch {
         // ignore
       }
@@ -339,18 +360,24 @@ export class HostUdpTunnel {
     // Replies from local RocketLeague.exe (UDP 7777) -> back to THIS specific friend only
     localSock.on("message", (rlPayload) => {
       if (this.closed) return;
+      const now = Date.now();
       record.packetsForwarded += 1;
-      record.lastSeenMs = Date.now();
+      record.lastSeenMs = now;
+      // Direct-P2P stall watchdog: if direct UDP stopped receiving for >5s, fail over seamlessly to binary relay!
+      if (record.mode === "direct_p2p" && record.lastDirectRxMs > 0 && now - record.lastDirectRxMs > 5000) {
+        record.mode = "relayed";
+      }
       const outFrame = encryptTunnelFrame(this.sessionKey, PACKET_MAGIC_DATA, peerId, rlPayload);
       if (record.mode === "direct_p2p" && record.remoteIp && record.remotePort) {
         try {
           this.externalSock.send(outFrame, record.remotePort, record.remoteIp);
         } catch {
           // fall back to relay on send error
-          this.onRelayOut?.(peerId, outFrame.toString("base64"));
+          record.mode = "relayed";
+          this.emitRelayOut(peerId, outFrame);
         }
-      } else if (this.onRelayOut) {
-        this.onRelayOut(peerId, outFrame.toString("base64"));
+      } else {
+        this.emitRelayOut(peerId, outFrame);
       }
     });
 
@@ -366,18 +393,23 @@ export class HostUdpTunnel {
     srcPort: number | null
   ) {
     const peer = this.getOrCreatePeerSocket(peerId);
-    peer.lastSeenMs = Date.now();
+    const now = Date.now();
+    peer.lastSeenMs = now;
 
     if (srcIp && srcPort) {
       peer.remoteIp = srcIp;
       peer.remotePort = srcPort;
-      // Only switch outbound replies to direct UDP once bidirectional UDP is confirmed (PONG or direct DATA)
+      peer.lastDirectRxMs = now;
+      // Switch outbound replies to 0-hop direct UDP once bidirectional UDP is confirmed (PONG or direct DATA)
       if (magic === PACKET_MAGIC_PONG || magic === PACKET_MAGIC_DATA) {
         peer.mode = "direct_p2p";
       }
     } else if (magic === PACKET_MAGIC_DATA) {
-      // Data arrived via WebSocket relay (e.g. client behind symmetric NAT) — keep replies on relay!
-      peer.mode = "relayed";
+      // CRITICAL ZERO-LAG FIX: A late in-flight relayed packet MUST NEVER knock an active direct_p2p peer
+      // back onto relayed mode while direct UDP is alive (<5s since last direct packet)!
+      if (peer.mode !== "direct_p2p" || peer.lastDirectRxMs === 0 || now - peer.lastDirectRxMs > 5000) {
+        peer.mode = "relayed";
+      }
     }
 
     if (magic === PACKET_MAGIC_PUNCH && srcIp && srcPort) {
@@ -476,6 +508,7 @@ export class ClientUdpTunnel {
   private readonly sessionKey: Buffer;
   private readonly peerId: string;
   private readonly onRelayOut?: (frameB64: string) => void;
+  private readonly onRelayOutRaw?: (frameBuf: Buffer) => boolean | void;
   private hostIp: string | null;
   private hostPort: number | null;
   private hostLanIp: string | null;
@@ -500,6 +533,7 @@ export class ClientUdpTunnel {
     hostLanIp?: string | null;
     hostLanPort?: number | null;
     onRelayOut?: (frameB64: string) => void;
+    onRelayOutRaw?: (frameBuf: Buffer) => boolean | void;
   }) {
     this.peerId = options.peerId;
     this.sessionKey = options.sessionKey;
@@ -508,8 +542,16 @@ export class ClientUdpTunnel {
     this.hostLanIp = options.hostLanIp ?? null;
     this.hostLanPort = options.hostLanPort ?? null;
     this.onRelayOut = options.onRelayOut;
+    this.onRelayOutRaw = options.onRelayOutRaw;
     this.localProxySock = dgram.createSocket("udp4");
     this.externalSock = dgram.createSocket("udp4");
+  }
+
+  private emitRelayOut(frame: Buffer) {
+    if (this.onRelayOutRaw && this.onRelayOutRaw(frame) === true) {
+      return;
+    }
+    this.onRelayOut?.(frame.toString("base64"));
   }
 
   async start(
@@ -531,6 +573,10 @@ export class ClientUdpTunnel {
     });
     this.localProxySock.on("error", () => {});
     this.localPort = this.localProxySock.address().port;
+    try {
+      this.localProxySock.setRecvBufferSize(2 * 1024 * 1024);
+      this.localProxySock.setSendBufferSize(2 * 1024 * 1024);
+    } catch {}
 
     // Bind external UDP socket for direct hole-punching
     await new Promise<void>((resolve, reject) => {
@@ -541,6 +587,10 @@ export class ClientUdpTunnel {
       });
     });
     this.externalSock.on("error", () => {});
+    try {
+      this.externalSock.setRecvBufferSize(2 * 1024 * 1024);
+      this.externalSock.setSendBufferSize(2 * 1024 * 1024);
+    } catch {}
 
     const extPort = this.externalSock.address().port;
     const stun =
@@ -568,10 +618,10 @@ export class ClientUdpTunnel {
           this.externalSock.send(frame, targetPort, targetIp);
         } catch {
           this.mode = "relayed";
-          this.onRelayOut?.(frame.toString("base64"));
+          this.emitRelayOut(frame);
         }
-      } else if (this.onRelayOut) {
-        this.onRelayOut(frame.toString("base64"));
+      } else {
+        this.emitRelayOut(frame);
       }
     });
 
@@ -619,14 +669,15 @@ export class ClientUdpTunnel {
 
     if ((this.hostIp && this.hostPort) || (this.hostLanIp && this.hostLanPort)) {
       this.sendPunch();
-      // Keep NAT pinhole alive while Rocket League launches and throughout the match
+      // Keep NAT pinhole probing brisk (1.2s) while relayed so cone-NAT pairs upgrade straight to 0-hop direct_p2p,
+      // then throttle down to 3.6s keepalive once direct UDP is locked!
       let tickCount = 0;
       this.keepaliveTimer = setInterval(() => {
         if (this.closed) return;
         tickCount += 1;
-        if (this.mode === "direct_p2p" && tickCount % 2 !== 0) return; // every 4s once direct
+        if (this.mode === "direct_p2p" && tickCount % 3 !== 0) return;
         this.sendSingleKeepalive();
-      }, 2000);
+      }, 1200);
       this.keepaliveTimer.unref?.();
     }
 
@@ -683,9 +734,8 @@ export class ClientUdpTunnel {
     }
   }
 
-  ingestRelayFrame(frameB64: string) {
-    if (this.closed) return;
-    const raw = Buffer.from(frameB64, "base64");
+  ingestRelayBuffer(raw: Buffer) {
+    if (this.closed || !raw || raw.length === 0) return;
     const decoded = decryptTunnelFrame(this.sessionKey, raw);
     if (!decoded || decoded.magic !== PACKET_MAGIC_DATA) return;
     if (this.rlClientPort !== null) {
@@ -696,6 +746,10 @@ export class ClientUdpTunnel {
         // ignore
       }
     }
+  }
+
+  ingestRelayFrame(frameB64: string) {
+    this.ingestRelayBuffer(Buffer.from(frameB64, "base64"));
   }
 
   getStatus() {
@@ -724,6 +778,171 @@ export class ClientUdpTunnel {
       this.externalSock.close();
     } catch {
       // ignore
+    }
+  }
+}
+
+/**
+ * Packs a direct zero-copy binary relay frame for Cloudflare `/relay`:
+ * Wire format: [1-byte targetIdLen][targetUserId UTF-8][raw AES-256-GCM encrypted tunnel frame]
+ */
+export function packBinaryRelayFrame(targetUserId: string, encryptedFrame: Buffer): Buffer {
+  const idBuf = Buffer.from(String(targetUserId || "").trim().slice(0, 64), "utf8");
+  if (idBuf.length === 0 || idBuf.length > 64) {
+    throw new Error("Invalid binary relay targetUserId");
+  }
+  const out = Buffer.allocUnsafe(1 + idBuf.length + encryptedFrame.length);
+  out[0] = idBuf.length;
+  idBuf.copy(out, 1);
+  encryptedFrame.copy(out, 1 + idBuf.length);
+  return out;
+}
+
+/**
+ * Unpacks a direct binary relay frame back into targetUserId + encrypted tunnel bytes.
+ */
+export function unpackBinaryRelayFrame(
+  raw: Buffer | Uint8Array
+): { targetUserId: string; payload: Buffer } | null {
+  const buf = Buffer.isBuffer(raw) ? raw : Buffer.from(raw.buffer, raw.byteOffset, raw.byteLength);
+  if (buf.length < 4) return null;
+  const idLen = buf[0];
+  if (idLen < 1 || idLen > 64 || buf.length <= 1 + idLen) return null;
+  return {
+    targetUserId: buf.subarray(1, 1 + idLen).toString("utf8"),
+    payload: buf.subarray(1 + idLen),
+  };
+}
+
+/**
+ * Converts a Kickoff Hub signaling WebSocket URL (e.g. `wss://kickoff-hub.charlofg.workers.dev/ws`)
+ * into the dedicated zero-copy binary relay URL (`wss://kickoff-hub.charlofg.workers.dev/relay?userId=...`).
+ */
+export function buildRelayWsUrl(signalingWsUrl: string, userId: string): string {
+  const cleanUser = String(userId || "").trim().slice(0, 64);
+  const raw = String(signalingWsUrl || "wss://kickoff-hub.charlofg.workers.dev/ws").trim();
+  const parsed = new URL(raw);
+  parsed.pathname = "/relay";
+  parsed.search = "";
+  parsed.searchParams.set("userId", cleanUser);
+  return parsed.toString();
+}
+
+/**
+ * DIRECT DAEMON-TO-CLOUDFLARE ZERO-COPY BINARY RELAY CLIENT:
+ * Runs natively inside the Node.js daemon (bypassing Electron Chromium, EventSource SSE,
+ * Base64 encoding, JSON serialization, 8ms batch timers, and localhost HTTP POSTs!).
+ */
+export class DaemonBinaryRelayClient {
+  private readonly relayUrl: string;
+  private readonly onInboundFrame: (rawEncrypted: Buffer) => void;
+  private ws: WebSocket | null = null;
+  private pingTimer: ReturnType<typeof setInterval> | null = null;
+  private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
+  private reconnectAttempt = 0;
+  private closed = false;
+
+  constructor(options: {
+    signalingWsUrl: string;
+    userId: string;
+    onInboundFrame: (rawEncrypted: Buffer) => void;
+  }) {
+    this.relayUrl = buildRelayWsUrl(options.signalingWsUrl, options.userId);
+    this.onInboundFrame = options.onInboundFrame;
+    this.connect();
+  }
+
+  private connect() {
+    if (this.closed || typeof globalThis.WebSocket !== "function") return;
+    try {
+      const ws = new globalThis.WebSocket(this.relayUrl);
+      ws.binaryType = "arraybuffer";
+      this.ws = ws;
+
+      ws.addEventListener("open", () => {
+        if (this.closed || this.ws !== ws) {
+          try {
+            ws.close();
+          } catch {}
+          return;
+        }
+        this.reconnectAttempt = 0;
+        if (this.pingTimer) clearInterval(this.pingTimer);
+        this.pingTimer = setInterval(() => {
+          if (this.ws === ws && ws.readyState === globalThis.WebSocket.OPEN) {
+            try {
+              ws.send("PING");
+            } catch {}
+          }
+        }, 18_000);
+        this.pingTimer.unref?.();
+      });
+
+      ws.addEventListener("message", (ev: MessageEvent) => {
+        if (this.closed || this.ws !== ws) return;
+        const data = ev.data;
+        if (data instanceof ArrayBuffer) {
+          this.onInboundFrame(Buffer.from(data));
+        } else if (ArrayBuffer.isView(data)) {
+          this.onInboundFrame(Buffer.from(data.buffer, data.byteOffset, data.byteLength));
+        }
+      });
+
+      const scheduleReconnect = () => {
+        if (this.ws !== ws) return;
+        this.ws = null;
+        if (this.pingTimer) {
+          clearInterval(this.pingTimer);
+          this.pingTimer = null;
+        }
+        if (this.closed) return;
+        this.reconnectAttempt = Math.min(this.reconnectAttempt + 1, 5);
+        const delayMs = Math.min(4000, 400 * this.reconnectAttempt);
+        if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+        this.reconnectTimer = setTimeout(() => {
+          this.reconnectTimer = null;
+          this.connect();
+        }, delayMs);
+        this.reconnectTimer.unref?.();
+      };
+
+      ws.addEventListener("close", scheduleReconnect);
+      ws.addEventListener("error", scheduleReconnect);
+    } catch {
+      // Fall back transparently to SSE relay if native WebSocket fails
+    }
+  }
+
+  isOpen(): boolean {
+    return Boolean(!this.closed && this.ws && this.ws.readyState === globalThis.WebSocket.OPEN);
+  }
+
+  send(targetUserId: string, encryptedFrame: Buffer): boolean {
+    if (!this.isOpen() || !this.ws || !targetUserId) return false;
+    try {
+      const packed = packBinaryRelayFrame(targetUserId, encryptedFrame);
+      this.ws.send(packed);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  close() {
+    this.closed = true;
+    if (this.pingTimer) {
+      clearInterval(this.pingTimer);
+      this.pingTimer = null;
+    }
+    if (this.reconnectTimer) {
+      clearTimeout(this.reconnectTimer);
+      this.reconnectTimer = null;
+    }
+    if (this.ws) {
+      try {
+        this.ws.close();
+      } catch {}
+      this.ws = null;
     }
   }
 }

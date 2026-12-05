@@ -352,28 +352,22 @@ export function buildMatchIntegrityCommands(opts: {
   const cmds: string[] = [];
   const maxTeamSize = getMaxTeamSizeForMode(opts.mode);
   if (opts.disableAutoFillBots !== false) {
+    // Lean UE3 class targets (GameEvent_Soccar_TA inherits GameEvent_Team_TA/GameEvent_TA)
+    // Avoids redundant FObjectIterator heap scans on the Rocket League Game Thread!
     cmds.push(
       "Set GameEvent_Soccar_TA bFillWithAI False",
-      "Set GameEvent_Team_TA bFillWithAI False",
-      "Set GameEvent_TA bFillWithAI False",
       "Set GameEvent_Soccar_TA NumBots 0",
-      "Set GameEvent_Team_TA NumBots 0",
-      `Set GameEvent_Soccar_TA MaxTeamSize ${maxTeamSize}`,
-      `Set GameEvent_Team_TA MaxTeamSize ${maxTeamSize}`
+      `Set GameEvent_Soccar_TA MaxTeamSize ${maxTeamSize}`
     );
   }
   if (opts.disableMatchAdmin !== false) {
     cmds.push(
       "Set PRI_TA bMatchAdmin False",
-      "Set GameEvent_Soccar_TA bAllowMatchAdmin False",
-      "Set GameEvent_TA bAllowMatchAdmin False"
+      "Set GameEvent_Soccar_TA bAllowMatchAdmin False"
     );
   }
   if (opts.lockTeamSelection !== false) {
-    cmds.push(
-      "Set GameEvent_Soccar_TA bAlwaysAutoSelectTeam True",
-      "Set GameEvent_Team_TA bAlwaysAutoSelectTeam True"
-    );
+    cmds.push("Set GameEvent_Soccar_TA bAlwaysAutoSelectTeam True");
   }
   return cmds;
 }

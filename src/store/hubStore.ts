@@ -123,10 +123,11 @@ function flushInboundRelayBatch() {
 function enqueueInboundRelayFrame(payloadB64: string) {
   if (!payloadB64) return;
   inboundRelayBatch.push(payloadB64);
-  if (inboundRelayBatch.length >= 10) {
+  if (inboundRelayBatch.length >= 6) {
     flushInboundRelayBatch();
   } else if (!inboundRelayFlushTimer) {
-    inboundRelayFlushTimer = setTimeout(flushInboundRelayBatch, 8);
+    // Zero artificial delay on legacy fallback path (0ms microtask/macrotask flush instead of 8ms lag)
+    inboundRelayFlushTimer = setTimeout(flushInboundRelayBatch, 0);
   }
 }
 
@@ -1111,6 +1112,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
             squadOrangeHumans: 0,
             hostTeam: "blue",
             allowedPeerIds,
+            localUserId: st.profile?.userId || "",
+            signalingUrl: st.signalingUrl,
             launchBakkesMod: st.useBakkesModOffline,
           });
 
@@ -1225,6 +1228,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
         squadOrangeHumans: inTeamB ? Math.min(teamSize, myTeamObj?.memberIds.length || 1) : Math.min(teamSize, match.teamB?.memberIds.length || 0),
         hostTeam: inTeamA ? "blue" : "orange",
         allowedPeerIds: allHumanPeers,
+        localUserId: s.profile?.userId || "",
+        signalingUrl: s.signalingUrl,
         launchBakkesMod: s.useBakkesModOffline,
         tournamentId: tournament.tournamentId,
         tournamentMatchId: match.matchId,
@@ -1849,6 +1854,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
                   squadOrangeHumans: Number(msg.orangeHumanCount ?? 1),
                   hostTeam: "blue",
                   allowedPeerIds: peerUserIds,
+                  localUserId: hostUserId,
+                  signalingUrl: st.signalingUrl,
                   launchBakkesMod: st.useBakkesModOffline,
                 });
                 set({
@@ -2020,6 +2027,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
                 hostPublicUdp: String(m.hostPublicUdp || ""),
                 hostLanUdp: String(m.hostLanUdp || ""),
                 sessionKeyB64: String(m.sessionKeyB64 || ""),
+                signalingUrl: st.signalingUrl,
               })
               .then(() => {
                 set({
@@ -2514,6 +2522,8 @@ export const useHubStore = create<HubStore>((set, get) => ({
         isSquad: isMultiPlayerSquad,
         hostTeam,
         allowedPeerIds,
+        localUserId: s.profile?.userId || "",
+        signalingUrl: s.signalingUrl,
       });
 
       set({
@@ -2717,6 +2727,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         sessionKeyB64: match.sessionKeyB64,
         peerId: meId,
         hostUserId: hostId,
+        signalingUrl: st.signalingUrl,
         team: myTeam,
         playlist: normalizedMatchPlaylist,
         mode: match.mode || "2v2",

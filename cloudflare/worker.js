@@ -330,6 +330,7 @@ export class KickoffHubDO extends DurableObject {
     super(ctx, env);
     this.liveMatchPresence = new Map();
     this.activeSpectators = new Map();
+    this.relayAuthCache = new Map();
     this.ctx.blockConcurrencyWhile(async () => {
       this.ctx.storage.sql.exec(`
         CREATE TABLE IF NOT EXISTS users (
@@ -542,9 +543,10 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
-          version: "2.4.1",
+          version: "2.5.0",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
+          relayPath: "/relay",
           onlineUsers: online,
           activeSquads: squads,
           ts: Date.now(),
@@ -575,7 +577,33 @@ export class KickoffHubDO extends DurableObject {
       const pair = new WebSocketPair();
       const [client, server] = Object.values(pair);
       this.ctx.acceptWebSocket(server);
-      server.serializeAttachment({ userId: null });
+      server.serializeAttachment({ kind: "ui", userId: null });
+      return new Response(null, { status: 101, webSocket: client });
+    }
+
+    if (url.pathname === "/relay") {
+      const upgrade = request.headers.get("Upgrade");
+      if (!upgrade || upgrade.toLowerCase() !== "websocket") {
+        return new Response("Expected WebSocket upgrade", { status: 426, headers: cors });
+      }
+      const relayUserId = String(url.searchParams.get("userId") || "").trim().slice(0, 64);
+      const relayRoom = String(url.searchParams.get("room") || "").trim().slice(0, 64);
+      if (!relayUserId) {
+        return Response.json({ error: "Missing userId" }, { status: 400, headers: cors });
+      }
+      // Replace any stale relay socket for the same userId cleanly
+      for (const existing of this.ctx.getWebSockets()) {
+        try {
+          const att = existing.deserializeAttachment();
+          if (att?.kind === "relay" && att.userId === relayUserId) {
+            existing.close(1000, "Replaced by newer relay socket");
+          }
+        } catch {}
+      }
+      const pair = new WebSocketPair();
+      const [client, server] = Object.values(pair);
+      this.ctx.acceptWebSocket(server);
+      server.serializeAttachment({ kind: "relay", userId: relayUserId, room: relayRoom || null });
       return new Response(null, { status: 101, webSocket: client });
     }
 
@@ -596,7 +624,7 @@ export class KickoffHubDO extends DurableObject {
     for (const ws of this.ctx.getWebSockets()) {
       try {
         const att = ws.deserializeAttachment();
-        if (att && att.userId) {
+        if (att && att.userId && att.kind !== "relay") {
           map.set(att.userId, ws);
         }
       } catch {
@@ -604,6 +632,54 @@ export class KickoffHubDO extends DurableObject {
       }
     }
     return map;
+  }
+
+  getRelaySocketMap() {
+    const map = new Map();
+    for (const ws of this.ctx.getWebSockets()) {
+      try {
+        if (ws.readyState !== 1) continue;
+        const att = ws.deserializeAttachment();
+        if (att && att.kind === "relay" && att.userId) {
+          map.set(att.userId, { ws, room: att.room || null });
+        }
+      } catch {
+        // Ignore stale attachment
+      }
+    }
+    return map;
+  }
+
+  /**
+   * 15-second in-memory peer authorization cache so 60Hz multiplayer packet relay
+   * NEVER executes 360 SQLite SELECT queries/sec inside the Durable Object!
+   */
+  isPeerRelayAuthorized(userA, userB) {
+    if (!userA || !userB || userA === userB) return false;
+    const now = Date.now();
+    const cacheKey = `${userA}|${userB}`;
+    const cached = this.relayAuthCache.get(cacheKey);
+    if (cached && cached.expiresAt > now) {
+      return cached.allowed;
+    }
+    const mySquad = this.findSquadByUser(userA);
+    const allowed = Boolean(
+      (mySquad && mySquad.members.some((m) => m.userId === userB)) ||
+        this.areTournamentOpponents(userA, userB) ||
+        this.areQuickMatchPeers(userA, userB) ||
+        this.areSpectatePeers(userA, userB)
+    );
+    const ttlMs = allowed ? 15_000 : 1500;
+    this.relayAuthCache.set(cacheKey, { allowed, expiresAt: now + ttlMs });
+    if (allowed) {
+      this.relayAuthCache.set(`${userB}|${userA}`, { allowed: true, expiresAt: now + ttlMs });
+    }
+    if (this.relayAuthCache.size > 500) {
+      for (const [k, v] of this.relayAuthCache.entries()) {
+        if (v.expiresAt <= now) this.relayAuthCache.delete(k);
+      }
+    }
+    return allowed;
   }
 
   getUser(userId) {
@@ -1541,6 +1617,65 @@ export class KickoffHubDO extends DurableObject {
   }
 
   async webSocketMessage(ws, raw) {
+    // ULTRA-FAST ZERO-COPY BINARY RELAY PATH (/relay):
+    // Bypasses JSON parsing, Base64, Chromium Renderer, SSE, HTTP POST, and per-packet SQLite!
+    // Wire format: [1-byte targetIdLen][targetUserId UTF-8][raw AES-256-GCM tunnel bytes]
+    let wsAtt = null;
+    try {
+      wsAtt = ws.deserializeAttachment();
+    } catch {}
+    if (wsAtt?.kind === "relay") {
+      if (typeof raw === "string") {
+        if (raw === "PING") {
+          try {
+            ws.send("PONG");
+          } catch {}
+        }
+        return;
+      }
+      const bytes =
+        raw instanceof ArrayBuffer
+          ? new Uint8Array(raw)
+          : ArrayBuffer.isView(raw)
+            ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+            : null;
+      if (!bytes || bytes.length < 4) return;
+      const targetLen = bytes[0];
+      if (targetLen < 1 || targetLen > 64 || bytes.length <= 1 + targetLen) return;
+      const targetId = new TextDecoder().decode(bytes.subarray(1, 1 + targetLen));
+      const payload = bytes.subarray(1 + targetLen);
+      const relayMap = this.getRelaySocketMap();
+      const targetEntry = relayMap.get(targetId);
+      const isIsolatedSmokePair = Boolean(
+        wsAtt.room &&
+          targetEntry?.room &&
+          wsAtt.room === targetEntry.room &&
+          isSmokeTestUserId(wsAtt.userId) &&
+          isSmokeTestUserId(targetId)
+      );
+      if (!isIsolatedSmokePair && !this.isPeerRelayAuthorized(wsAtt.userId, targetId)) {
+        return;
+      }
+      if (targetEntry?.ws) {
+        try {
+          targetEntry.ws.send(payload.slice().buffer);
+          return;
+        } catch {}
+      }
+      // 100% backwards-compatible fallback for friends on older versions (v2.4.x without /relay)
+      const fallbackUiWs = this.getOnlineSocketMap().get(targetId);
+      if (fallbackUiWs) {
+        let bin = "";
+        for (let i = 0; i < payload.length; i++) bin += String.fromCharCode(payload[i]);
+        this.sendJson(fallbackUiWs, {
+          type: "RELAY_PACKET",
+          fromUserId: wsAtt.userId,
+          payloadB64: btoa(bin),
+        });
+      }
+      return;
+    }
+
     let msg;
     try {
       const text = typeof raw === "string" ? raw : new TextDecoder().decode(raw);
@@ -3260,13 +3395,18 @@ export class KickoffHubDO extends DurableObject {
 
       case "RELAY_PACKET": {
         const targetId = String(msg.targetUserId || "");
-        const mySquad = this.findSquadByUser(me.userId);
-        const allowed =
-          (mySquad && mySquad.members.some((m) => m.userId === targetId)) ||
-          this.areTournamentOpponents(me.userId, targetId) ||
-          this.areQuickMatchPeers(me.userId, targetId) ||
-          this.areSpectatePeers(me.userId, targetId);
-        if (!allowed) return;
+        if (!this.isPeerRelayAuthorized(me.userId, targetId)) return;
+        // Fast-path: if target has a direct binary /relay daemon socket, forward raw bytes immediately!
+        const targetRelay = this.getRelaySocketMap().get(targetId);
+        if (targetRelay?.ws && typeof msg.payloadB64 === "string" && msg.payloadB64) {
+          try {
+            const rawStr = atob(msg.payloadB64);
+            const buf = new Uint8Array(rawStr.length);
+            for (let i = 0; i < rawStr.length; i++) buf[i] = rawStr.charCodeAt(i);
+            targetRelay.ws.send(buf);
+            break;
+          } catch {}
+        }
         const targetWs = this.getOnlineSocketMap().get(targetId);
         if (targetWs) {
           this.sendJson(targetWs, {
@@ -3286,6 +3426,13 @@ export class KickoffHubDO extends DurableObject {
   async webSocketClose(ws, code, reason) {
     try {
       const att = ws.deserializeAttachment();
+      if (att?.kind === "relay") {
+        // Relay socket closed (match ended or reconnecting) — NEVER disrupt UI presence/queue/squad!
+        try {
+          ws.close();
+        } catch {}
+        return;
+      }
       if (att?.userId) {
         this.liveMatchPresence.delete(att.userId);
         this.activeSpectators.delete(att.userId);
