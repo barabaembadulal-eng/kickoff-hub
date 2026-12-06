@@ -136,6 +136,7 @@ let lastCompletedJoinAt = 0;
 let lastCompletedJoinResult: Record<string, unknown> | null = null;
 const recentLaunchedBotGroups: string[][] = [];
 let cachedRlListenPassword = "";
+let pendingClientRlPassword: { password: string; receivedAt: number } | null = null;
 let activeClientJoinCtx: {
   localPort: number;
   playerName: string;
@@ -193,12 +194,41 @@ function readTailOfFile(filePath: string, maxBytes = 65536): string {
   }
 }
 
+function getPersistedRlPasswordPath(): string {
+  const base = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
+  return path.join(base, "KickoffHub", "rl_listen_password.txt");
+}
+
+function savePersistedRlListenPassword(pass: string): void {
+  try {
+    const filePath = getPersistedRlPasswordPath();
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    fs.writeFileSync(filePath, pass, "utf8");
+  } catch {
+    // ignore persistence errors
+  }
+}
+
+function loadPersistedRlListenPassword(): string {
+  try {
+    const filePath = getPersistedRlPasswordPath();
+    if (!fs.existsSync(filePath)) return "";
+    return fs.readFileSync(filePath, "utf8").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  } catch {
+    return "";
+  }
+}
+
 function refreshCachedRlListenPassword(): string {
+  if (!cachedRlListenPassword) {
+    cachedRlListenPassword = loadPersistedRlListenPassword();
+  }
   const logPath = getRocketLeagueLaunchLogPath();
   const tail = readTailOfFile(logPath, 131072);
   const parsed = parseListenServerExpectedPassword(tail);
   if (parsed !== null) {
     cachedRlListenPassword = parsed.expectedPassword;
+    savePersistedRlListenPassword(cachedRlListenPassword);
   }
   return cachedRlListenPassword;
 }
@@ -399,7 +429,9 @@ function armHostJoinBarrier(opts: {
   const logPath = getRocketLeagueLaunchLogPath();
   let lastLogOffset = 0;
   try {
-    if (fs.existsSync(logPath)) lastLogOffset = fs.statSync(logPath).size;
+    if (fs.existsSync(logPath)) {
+      lastLogOffset = Math.max(0, fs.statSync(logPath).size - 4096);
+    }
   } catch {}
   let lastBroadcastPass: string | null = null;
 
@@ -407,15 +439,16 @@ function armHostJoinBarrier(opts: {
     if (released || aborted) return;
     try {
       if (!fs.existsSync(logPath)) return;
-      const stat = fs.statSync(logPath);
-      if (stat.size < lastLogOffset) {
-        lastLogOffset = 0;
-      }
-      if (stat.size <= lastLogOffset) return;
-      const delta = Math.min(65536, stat.size - lastLogOffset);
       const fd = fs.openSync(logPath, "r");
       let chunk = "";
       try {
+        // Use fstatSync on the open handle to bypass Windows NTFS directory-entry stat caching
+        const stat = fs.fstatSync(fd);
+        if (stat.size < lastLogOffset) {
+          lastLogOffset = 0;
+        }
+        if (stat.size <= lastLogOffset) return;
+        const delta = Math.min(65536, stat.size - lastLogOffset);
         const buf = Buffer.alloc(delta);
         fs.readSync(fd, buf, 0, delta, lastLogOffset);
         lastLogOffset += delta;
@@ -427,6 +460,7 @@ function armHostJoinBarrier(opts: {
       if (parsed !== null && parsed.expectedPassword !== lastBroadcastPass) {
         lastBroadcastPass = parsed.expectedPassword;
         cachedRlListenPassword = parsed.expectedPassword;
+        savePersistedRlListenPassword(parsed.expectedPassword);
         broadcastSse("host-rl-password-detected", {
           password: parsed.expectedPassword,
           peerIds: expectedPeers,
@@ -760,7 +794,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.7.1",
+          appVersion: "2.7.2",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -2407,12 +2441,17 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             lanEndpoint: clientInfo.localLanEndpoint,
           });
         }
-        // Use Host's known ListenServer_TA expected password (if any) upfront, and allow live mid-join
-        // self-healing updates via POST /api/tunnel/rl-password if Host's Launch.log reveals a new Expected=<PASS>!
+        // Use Host's known ListenServer_TA expected password (if any) upfront, falling back to any
+        // recently buffered rl_expected_password signal that arrived before join ctx initialized!
+        const upfrontRlPass = String(body.rlExpectedPassword || "").replace(/[^a-zA-Z0-9_-]/g, "");
+        const bufferedRlPass =
+          pendingClientRlPassword && Date.now() - pendingClientRlPassword.receivedAt < 60_000
+            ? pendingClientRlPassword.password
+            : "";
         activeClientJoinCtx = {
           localPort: clientInfo.localPort,
           playerName,
-          expectedPassword: String(body.rlExpectedPassword || "").replace(/[^a-zA-Z0-9_-]/g, ""),
+          expectedPassword: upfrontRlPass || bufferedRlPass,
         };
 
         // Give Host 450ms to process P2P_SIGNAL & punch NAT pinhole before Rocket League connects
@@ -2726,6 +2765,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/tunnel/rl-password" && req.method === "POST") {
         const body = await readJsonBody(req);
         const nextPass = String(body.password ?? "").replace(/[^a-zA-Z0-9_-]/g, "");
+        pendingClientRlPassword = { password: nextPass, receivedAt: Date.now() };
         if (activeClientJoinCtx) {
           const changed = activeClientJoinCtx.expectedPassword !== nextPass;
           activeClientJoinCtx.expectedPassword = nextPass;

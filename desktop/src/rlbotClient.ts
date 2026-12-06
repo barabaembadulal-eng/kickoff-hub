@@ -1054,7 +1054,8 @@ export class RLBotServerController {
   private recentLogs: string[] = [];
 
   private pushLog(chunk: Buffer | string) {
-    const text = chunk.toString("utf8");
+    // Strip ANSI color escape sequences so error messages & toasts are always human-readable
+    const text = chunk.toString("utf8").replace(/\x1b\[[0-9;]*m/g, "");
     for (const raw of text.split(/\r?\n/)) {
       const line = raw.trim();
       if (!line) continue;
@@ -1086,6 +1087,57 @@ export class RLBotServerController {
         resolve(false);
       });
     });
+  }
+
+  async restartServer(): Promise<void> {
+    if (await this.isServerListening()) {
+      await this.sendPackets([encodeStopCommand(true)], undefined, 1500).catch(() => {});
+    }
+    if (this.serverProc && !this.serverProc.killed) {
+      try {
+        this.serverProc.kill();
+      } catch {
+        // ignore
+      }
+      this.serverProc = null;
+    }
+    if (process.platform === "win32") {
+      await execFileAsync("taskkill", ["/F", "/IM", "RLBotServer.exe"], {
+        windowsHide: true,
+        timeout: 4000,
+      }).catch(() => {});
+    }
+    this.recentLogs = [];
+    for (let i = 0; i < 12; i++) {
+      if (!(await this.isServerListening())) break;
+      await new Promise((r) => setTimeout(r, 150));
+    }
+    await this.ensureRunning();
+  }
+
+  private async isRocketLeagueRunning(): Promise<{ running: boolean; hasRlbot: boolean }> {
+    if (process.platform !== "win32") return { running: false, hasRlbot: false };
+    try {
+      const { stdout } = await execFileAsync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          "Get-CimInstance Win32_Process -Filter \"Name='RocketLeague.exe'\" -ErrorAction SilentlyContinue | Select-Object -ExpandProperty CommandLine",
+        ],
+        { windowsHide: true, timeout: 4000 }
+      );
+      const lines = stdout
+        .split(/\r?\n/)
+        .map((l) => l.trim())
+        .filter(Boolean);
+      if (lines.length === 0) return { running: false, hasRlbot: false };
+      const hasRlbot = lines.some((l) => l.toLowerCase().includes("-rlbot"));
+      return { running: true, hasRlbot };
+    } catch {
+      return { running: false, hasRlbot: false };
+    }
   }
 
   async ensureRunning(): Promise<void> {
@@ -1211,8 +1263,17 @@ export class RLBotServerController {
     verifyUdpPortBound?: number;
     onFieldInfo?: () => void;
     onSecondFieldInfo?: () => void;
+    /** Internal retry flag to prevent infinite restarts */
+    _restartedOnce?: boolean;
   }): Promise<{ matchTomlPath: string; sentCommands: string[]; secondFieldInfoReceived: boolean }> {
-    await this.ensureRunning();
+    const rlStateBefore = await this.isRocketLeagueRunning();
+    // If Rocket League is NOT running with -rlbot but an old RLBotServer is still listening from an earlier
+    // session, restart RLBotServer cleanly so it reliably launches Rocket League instead of timing out!
+    if (!rlStateBefore.hasRlbot && !opts._restartedOnce && (await this.isServerListening())) {
+      await this.restartServer();
+    } else {
+      await this.ensureRunning();
+    }
 
     const { rlbotRoot } = getRlbotPaths();
     const matchTomlPath = path.join(rlbotRoot, "kickoffhub_active_match.toml");
@@ -1364,7 +1425,38 @@ export class RLBotServerController {
         }
       };
 
-      const timer = setTimeout(() => {
+      const firstAttemptTimeoutMs =
+        !opts._restartedOnce && timeoutMs >= 45_000 ? Math.min(42_000, timeoutMs) : timeoutMs;
+      const timer = setTimeout(async () => {
+        if (!opts._restartedOnce && !fieldInfoReceived && !settled && timeoutMs >= 45_000) {
+          const rlNow = await this.isRocketLeagueRunning().catch(() => ({ running: false, hasRlbot: false }));
+          if (!rlNow.hasRlbot && !settled) {
+            settled = true;
+            if (secondTimer) clearTimeout(secondTimer);
+            if (staleFallbackTimer) clearTimeout(staleFallbackTimer);
+            if (settleTimer) clearTimeout(settleTimer);
+            if (retryTimer) clearTimeout(retryTimer);
+            if (udpPollTimer) clearInterval(udpPollTimer);
+            try {
+              sock.write(encodeDisconnectSignal());
+              sock.end();
+            } catch {
+              sock.destroy();
+            }
+            try {
+              await this.restartServer();
+              const retryRes = await this.launchViaRlbotAndRunCommands({
+                ...opts,
+                waitForFieldInfoTimeoutMs: 65_000,
+                _restartedOnce: true,
+              });
+              resolve(retryRes);
+            } catch (retryErr) {
+              reject(retryErr instanceof Error ? retryErr : new Error(String(retryErr)));
+            }
+            return;
+          }
+        }
         const tail = this.recentLogs.slice(-3).join(" | ");
         closeAndFinish(
           new Error(
@@ -1373,7 +1465,7 @@ export class RLBotServerController {
             }`
           )
         );
-      }, timeoutMs);
+      }, firstAttemptTimeoutMs);
 
       sock.once("error", (err) => closeAndFinish(err));
 

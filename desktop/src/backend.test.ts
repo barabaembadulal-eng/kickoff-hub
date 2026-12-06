@@ -2920,3 +2920,28 @@ test("v2.7.1 Launch.log ListenServer_TA password harvester & sliding-window anti
   assert.ok(daemonSrc.includes('pathname === "/api/tunnel/rl-password"'), "Client daemon must accept live expected password updates");
   assert.ok(storeSrc.includes('kind: "rl_expected_password"'), "hubStore must forward detected RL password over P2P_SIGNAL");
 });
+
+test("v2.7.2 stale RLBotServer auto-recovery, ANSI log stripping, & persistent password buffering", () => {
+  const rlbotSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "rlbotClient.ts"), "utf8");
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+
+  assert.ok(
+    rlbotSrc.includes('replace(/\\x1b\\[[0-9;]*m/g, "")'),
+    "RLBotServerController.pushLog must strip ANSI color escape codes from logs"
+  );
+  assert.ok(
+    rlbotSrc.includes("async restartServer(): Promise<void>") &&
+      rlbotSrc.includes("await this.restartServer();"),
+    "RLBotServerController must cleanly restart stale RLBotServer instances before & during launch"
+  );
+  assert.ok(
+    daemonSrc.includes("rl_listen_password.txt") &&
+      daemonSrc.includes("savePersistedRlListenPassword(") &&
+      daemonSrc.includes("loadPersistedRlListenPassword("),
+    "daemon must persist ListenServer_TA password across Rocket League restarts"
+  );
+  assert.ok(
+    daemonSrc.includes("fs.fstatSync(fd)") && daemonSrc.includes("pendingClientRlPassword"),
+    "daemon must use NTFS-cache-safe fstatSync log watching and buffer early rl_expected_password signals"
+  );
+});
