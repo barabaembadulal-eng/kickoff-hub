@@ -7,6 +7,8 @@ import { FriendsDrawer } from "./components/FriendsDrawer";
 import { SetupModal } from "./components/SetupModal";
 import { SettingsModal } from "./components/SettingsModal";
 import { EacBlockModal } from "./components/EacBlockModal";
+import { DiagnosticsModal } from "./components/DiagnosticsModal";
+import { UpdateOverlay } from "./components/UpdateOverlay";
 import { AccountVerifyModal } from "./components/AccountVerifyModal";
 import { RankLadderModal } from "./components/RankLadderModal";
 import { NotificationOverlay } from "./components/NotificationOverlay";
@@ -183,6 +185,8 @@ export function App() {
       <RankLadderModal />
       <NotificationOverlay />
       <EacBlockModal />
+      <DiagnosticsModal />
+      <UpdateOverlay />
 
       {postMatchModalOpen && latestMatchReport && (
         <PostMatchModal

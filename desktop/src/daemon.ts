@@ -43,6 +43,11 @@ import {
 } from "./telemetryAnalyzer.ts";
 import { detectLocalPlatformAccounts } from "./accountDetector.ts";
 import {
+  fetchAppChangelog,
+  runPreflightAutoRepair,
+  runPreflightDiagnostics,
+} from "./preflightEngine.ts";
+import {
   getBrokenBotModesMap,
   loadBotHealthStore,
   normalizeBotEngineKey,
@@ -794,7 +799,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.7.2",
+          appVersion: "2.8.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -809,6 +814,33 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             binaryRelayConnected: Boolean(activeBinaryRelay?.isOpen()),
           },
         });
+        return;
+      }
+
+      if (pathname === "/api/debug/preflight" && req.method === "GET") {
+        const report = await runPreflightDiagnostics({
+          appVersion: "2.8.0",
+          rlbotController,
+          cachedRlListenPassword: refreshCachedRlListenPassword(),
+        });
+        sendJson(res, 200, report);
+        return;
+      }
+
+      if (pathname === "/api/debug/repair" && req.method === "POST") {
+        const repair = await runPreflightAutoRepair(rlbotController);
+        const report = await runPreflightDiagnostics({
+          appVersion: "2.8.0",
+          rlbotController,
+          cachedRlListenPassword: refreshCachedRlListenPassword(),
+        });
+        sendJson(res, 200, { ...repair, report });
+        return;
+      }
+
+      if (pathname === "/api/updates/changelog" && req.method === "GET") {
+        const entries = await fetchAppChangelog("2.8.0");
+        sendJson(res, 200, { ok: true, appVersion: "2.8.0", entries });
         return;
       }
 

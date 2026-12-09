@@ -1,6 +1,11 @@
 const path = require("node:path");
 const fs = require("node:fs");
 const { app, BrowserWindow, Menu, ipcMain, shell, screen, globalShortcut } = require("electron");
+const {
+  getInstalledAppVersion,
+  checkLatestRelease,
+  performAutoUpdate,
+} = require("./updater.cjs");
 
 // Prevent GPU/Vulkan flickering and keep background WebSocket/telemetry live when minimized
 app.commandLine.appendSwitch("disable-background-timer-throttling");
@@ -942,6 +947,34 @@ if (!IS_SELF_CHECK) {
 
 app.whenReady().then(async () => {
   const { daemonPath, distDir, iconPath } = resolveAppPaths();
+  const installedVersion = getInstalledAppVersion();
+
+  const notifyRendererUpdate = (payload) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      try {
+        mainWindow.webContents.send("kickoff:update-status", payload);
+      } catch {}
+    }
+  };
+
+  // Startup auto-updater check (spinning Rocket League ball + 0-100% bar) — skipped during --self-check
+  if (!IS_SELF_CHECK && app.isPackaged) {
+    try {
+      const startupRelease = await checkLatestRelease(installedVersion, 3500);
+      if (startupRelease && startupRelease.updateAvailable) {
+        const started = await performAutoUpdate({
+          releaseInfo: startupRelease,
+          iconPath,
+          onRendererStatus: notifyRendererUpdate,
+          shutdownBeforeExit: shutdownEverything,
+          restartingFromOpenApp: false,
+        });
+        if (started) return;
+      }
+    } catch {
+      // offline or rate-limited — continue launching immediately
+    }
+  }
 
   process.env.KICKOFF_APP_PORT = String(APP_PORT);
   process.env.KICKOFF_DIST_DIR = distDir;
@@ -1073,6 +1106,78 @@ app.whenReady().then(async () => {
     }
     return { ok: true };
   });
+
+  ipcMain.handle("kickoff:get-app-version", () => installedVersion);
+
+  ipcMain.handle("kickoff:open-windows-security", async (_evt, section = "smartappcontrol") => {
+    const target =
+      section === "threat"
+        ? "windowsdefender://threat"
+        : section === "firewall"
+          ? "windowsdefender://network"
+          : "windowsdefender://smartappcontrol";
+    try {
+      await shell.openExternal(target);
+      return { ok: true };
+    } catch {
+      await shell.openExternal("ms-settings:windowsdefender").catch(() => {});
+      return { ok: true };
+    }
+  });
+
+  ipcMain.handle("kickoff:check-updates", async (_evt, autoInstall = true) => {
+    try {
+      const info = await checkLatestRelease(installedVersion, 5000);
+      if (info.updateAvailable && autoInstall) {
+        performAutoUpdate({
+          releaseInfo: info,
+          iconPath,
+          onRendererStatus: notifyRendererUpdate,
+          shutdownBeforeExit: shutdownEverything,
+          restartingFromOpenApp: true,
+        }).catch(() => {});
+      }
+      return { ok: true, ...info };
+    } catch (err) {
+      return {
+        ok: false,
+        updateAvailable: false,
+        currentVersion: installedVersion,
+        latestVersion: installedVersion,
+        error: err instanceof Error ? err.message : String(err),
+      };
+    }
+  });
+
+  // Live background update watcher: if a new release is pushed while the app is open,
+  // notify user ("Restarting — Update Required") and auto-install cleanly!
+  if (!IS_SELF_CHECK && app.isPackaged) {
+    const bgUpdateTimer = setInterval(async () => {
+      try {
+        const info = await checkLatestRelease(installedVersion, 4500);
+        if (info && info.updateAvailable) {
+          clearInterval(bgUpdateTimer);
+          notifyRendererUpdate({
+            phase: "downloading",
+            badge: "RESTARTING · UPDATE REQUIRED",
+            title: `Restarting — Update Required (v${info.latestVersion})`,
+            status: "Downloading update automatically...",
+            percent: 5,
+          });
+          await performAutoUpdate({
+            releaseInfo: info,
+            iconPath,
+            onRendererStatus: notifyRendererUpdate,
+            shutdownBeforeExit: shutdownEverything,
+            restartingFromOpenApp: true,
+          });
+        }
+      } catch {
+        // ignore transient network failures
+      }
+    }, 5 * 60_000);
+    bgUpdateTimer.unref?.();
+  }
 });
 
 app.on("before-quit", () => {

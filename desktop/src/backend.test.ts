@@ -2945,3 +2945,44 @@ test("v2.7.2 stale RLBotServer auto-recovery, ANSI log stripping, & persistent p
     "daemon must use NTFS-cache-safe fstatSync log watching and buffer early rl_expected_password signals"
   );
 });
+
+test("v2.8.0 PreflightEngine Smart App Control (4551) detection, Auto-Updater splash, & Update Log", async () => {
+  const { compareSemver, formatSpawnErrorExplanation } = await import("./preflightEngine.ts");
+  assert.equal(compareSemver("2.8.0", "2.7.2"), 1);
+  assert.equal(compareSemver("v2.8.0", "2.8.0"), 0);
+  assert.equal(compareSemver("2.7.9", "2.8.0"), -1);
+
+  const sacMsg = formatSpawnErrorExplanation("C:\\RLBot5\\bin\\RLBotServer.exe", {
+    ok: false,
+    errorCode: "UNKNOWN",
+    nativeWin32Code: 4551,
+    nativeMessage: "En programkontrollprincip har blockerat den här filen",
+    smartAppControlBlocked: true,
+    defenderBlocked: false,
+    hasZoneIdentifier: false,
+    fileSize: 5605888,
+    validPeHeader: true,
+  });
+  assert.ok(
+    sacMsg.includes("Smart App Control") && sacMsg.includes("4551"),
+    "Win32 4551 must produce a clear Smart App Control explanation instead of spawn UNKNOWN"
+  );
+
+  const updaterSrc = fs.readFileSync(path.join(process.cwd(), "electron", "updater.cjs"), "utf8");
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  const topBarSrc = fs.readFileSync(path.join(process.cwd(), "src", "components", "TopBroadcastBar.tsx"), "utf8");
+  assert.ok(
+    updaterSrc.includes("spinBall") && updaterSrc.includes("msiexec /i") && updaterSrc.includes("performAutoUpdate"),
+    "updater.cjs must render spinning Rocket League ball splash with 0-100% progress and silent MSI relaunch"
+  );
+  assert.ok(
+    daemonSrc.includes('pathname === "/api/debug/preflight"') &&
+      daemonSrc.includes('pathname === "/api/debug/repair"') &&
+      daemonSrc.includes('pathname === "/api/updates/changelog"'),
+    "daemon must expose preflight diagnostics, auto-repair, and changelog endpoints"
+  );
+  assert.ok(
+    topBarSrc.includes("kickoff:open-diagnostics") && topBarSrc.includes("v{appVersion}"),
+    "TopBroadcastBar must show always-visible version badge linked to Diagnostics & Update Log"
+  );
+});

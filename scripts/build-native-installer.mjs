@@ -40,6 +40,7 @@ await esbuild.build({
 
 fs.copyFileSync(path.join(ROOT, "electron", "main.cjs"), path.join(STAGE_APP_DIR, "main.cjs"));
 fs.copyFileSync(path.join(ROOT, "electron", "preload.cjs"), path.join(STAGE_APP_DIR, "preload.cjs"));
+fs.copyFileSync(path.join(ROOT, "electron", "updater.cjs"), path.join(STAGE_APP_DIR, "updater.cjs"));
 fs.cpSync(path.join(ROOT, "dist"), path.join(STAGE_APP_DIR, "dist"), { recursive: true });
 
 function ensure256MultiResIco() {

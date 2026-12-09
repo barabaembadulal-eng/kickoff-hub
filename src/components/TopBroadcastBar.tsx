@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { motion } from "motion/react";
-import { Download, Maximize2, Power, Settings, ShieldAlert, ShieldCheck, Users } from "lucide-react";
+import { Activity, Download, Maximize2, Power, Settings, ShieldAlert, ShieldCheck, Users } from "lucide-react";
 import { useHubStore } from "../store/hubStore";
 import { desktopApi } from "../lib/api";
 import { getRankFromMmr, isPlacementPlaylist } from "../lib/mmrEngine";
@@ -79,19 +80,65 @@ export function TopBroadcastBar() {
     }
   };
 
+  const [appVersion, setAppVersion] = useState("2.8.0");
+  const [preflightOk, setPreflightOk] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    desktopApi
+      .runPreflightDiagnostics()
+      .then((rep) => {
+        if (!active) return;
+        if (rep.appVersion) setAppVersion(rep.appVersion);
+        setPreflightOk(rep.ok);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const openDiagnostics = (tab: "diagnostics" | "changelog" = "diagnostics") => {
+    window.dispatchEvent(new CustomEvent("kickoff:open-diagnostics", { detail: { tab } }));
+  };
+
   return (
     <header className="h-14 px-6 flex items-center justify-between border-b border-[#1E222E] bg-[#0B0C10] shrink-0 z-30">
-      {/* Left: Stark FC27 x RL Brand + Clean Underline Tabs */}
-      <div className="flex items-center gap-8 h-full min-w-0">
-        <button
-          type="button"
-          onClick={() => setActiveTab("match")}
-          className="flex items-center gap-2.5 focus:outline-none press-scale shrink-0"
-          aria-label="Kickoff Hub"
-        >
-          <span className="w-2.5 h-6 bg-[#D9FF3F] block" />
-          <span className="font-fc text-lg text-white tracking-[-0.03em]">KICKOFF</span>
-        </button>
+      {/* Left: Stark FC27 x RL Brand + Version/Diagnostics Pill + Clean Underline Tabs */}
+      <div className="flex items-center gap-6 h-full min-w-0">
+        <div className="flex items-center gap-2.5 shrink-0">
+          <button
+            type="button"
+            onClick={() => setActiveTab("match")}
+            className="flex items-center gap-2.5 focus:outline-none press-scale shrink-0"
+            aria-label="Kickoff Hub"
+          >
+            <span className="w-2.5 h-6 bg-[#D9FF3F] block" />
+            <span className="font-fc text-lg text-white tracking-[-0.03em]">KICKOFF</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => openDiagnostics(preflightOk === false ? "diagnostics" : "changelog")}
+            title="View Version, Update Log & System Diagnostics"
+            className={`h-6 px-2 rounded border text-[10px] font-bold tracking-wider uppercase flex items-center gap-1.5 transition-colors tabular-nums ${
+              preflightOk === false
+                ? "bg-rose-500/15 border-rose-500/45 text-rose-300 hover:bg-rose-500/25"
+                : "bg-[#141720] border-[#252B3B] text-[#A5AFC2] hover:text-white hover:border-[#D9FF3F]/50"
+            }`}
+          >
+            <span
+              className={`w-1.5 h-1.5 rounded-full ${
+                preflightOk === false
+                  ? "bg-rose-400 animate-pulse"
+                  : preflightOk === true
+                    ? "bg-emerald-400"
+                    : "bg-[#6D7588]"
+              }`}
+            />
+            <span>v{appVersion}</span>
+            {preflightOk === false && <Activity className="w-3 h-3 text-rose-300" />}
+          </button>
+        </div>
 
         <nav className="flex items-center gap-5 h-full overflow-x-auto" aria-label="Main Navigation">
           {connectedController && (

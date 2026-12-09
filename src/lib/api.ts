@@ -228,5 +228,66 @@ export const desktopApi = {
       method: "POST",
       body: "{}",
     }),
+  runPreflightDiagnostics: () =>
+    apiFetch<{
+      ok: boolean;
+      appVersion: string;
+      generatedAt: number;
+      totalDurationMs: number;
+      passCount: number;
+      warnCount: number;
+      failCount: number;
+      smartAppControlBlocked: boolean;
+      checks: Array<{
+        id: string;
+        category: string;
+        title: string;
+        status: "pass" | "warn" | "fail";
+        summary: string;
+        detail?: string;
+        fixAction?: "repair" | "open_windows_security" | "close_eac_rl" | "check_updates" | "setup_rlbot";
+        fixLabel?: string;
+        durationMs: number;
+      }>;
+    }>("/api/debug/preflight"),
+  runPreflightRepair: () =>
+    apiFetch<{
+      ok: boolean;
+      actions: string[];
+      warnings: string[];
+      report: {
+        ok: boolean;
+        appVersion: string;
+        generatedAt: number;
+        totalDurationMs: number;
+        passCount: number;
+        warnCount: number;
+        failCount: number;
+        smartAppControlBlocked: boolean;
+        checks: Array<{
+          id: string;
+          category: string;
+          title: string;
+          status: "pass" | "warn" | "fail";
+          summary: string;
+          detail?: string;
+          fixAction?: "repair" | "open_windows_security" | "close_eac_rl" | "check_updates" | "setup_rlbot";
+          fixLabel?: string;
+          durationMs: number;
+        }>;
+      };
+    }>("/api/debug/repair", { method: "POST", body: "{}" }),
+  getUpdateChangelog: () =>
+    apiFetch<{
+      ok: boolean;
+      appVersion: string;
+      entries: Array<{
+        version: string;
+        title: string;
+        publishedAt: string;
+        highlights: string[];
+        url: string;
+      }>;
+    }>("/api/updates/changelog"),
   shutdownApp: () => apiFetch<{ ok: true }>("/api/shutdown", { method: "POST", body: "{}" }),
 };

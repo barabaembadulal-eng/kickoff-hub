@@ -1148,12 +1148,19 @@ export class RLBotServerController {
       throw new Error("RLBotServer.exe is not installed yet. Click Setup to auto-download it (~5.6 MB).");
     }
 
+    let spawnErr: NodeJS.ErrnoException | null = null;
     const proc = spawn(serverExe, [], {
       cwd: path.dirname(serverExe),
       stdio: ["ignore", "pipe", "pipe"],
       windowsHide: true,
     });
     this.serverProc = proc;
+    proc.once("error", (err) => {
+      spawnErr = err as NodeJS.ErrnoException;
+      if (this.serverProc === proc) {
+        this.serverProc = null;
+      }
+    });
     proc.stdout?.on("data", (d) => this.pushLog(d));
     proc.stderr?.on("data", (d) => this.pushLog(d));
     proc.once("exit", () => {
@@ -1163,8 +1170,18 @@ export class RLBotServerController {
     });
 
     for (let i = 0; i < 30; i++) {
+      if (spawnErr) break;
       if (await this.isServerListening()) return;
       await new Promise((r) => setTimeout(r, 200));
+    }
+    if (spawnErr) {
+      const code = String(spawnErr.code || "UNKNOWN");
+      if (code === "UNKNOWN" || code === "EACCES" || code === "EPERM") {
+        throw new Error(
+          `Windows Security / Smart App Control blocked RLBotServer.exe (${code}). Click the version/debug badge in the top bar -> Diagnostics to inspect & open Windows Security.`
+        );
+      }
+      throw new Error(`Failed to start RLBotServer.exe (${code}): ${spawnErr.message}`);
     }
     const tail = this.recentLogs.slice(-4).join(" | ");
     throw new Error(
