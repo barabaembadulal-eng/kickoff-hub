@@ -357,24 +357,28 @@ function unblockDownloadedFile(filePath) {
 }
 
 function launchSilentMsiUpgradeAndRelaunch(msiPath) {
+  // Smart App Control hardening: NEVER write/execute an unsigned temporary .cmd/.bat script!
+  // Invoke Microsoft-signed powershell.exe -> Microsoft-signed msiexec.exe directly.
   const exePath = process.execPath;
-  const cmdPath = path.join(os.tmpdir(), `kickoffhub_update_${Date.now()}.cmd`);
-  const script = [
-    "@echo off",
-    "setlocal",
-    "timeout /t 2 /nobreak >nul",
-    `msiexec /i "${msiPath}" /qn /norestart`,
-    "timeout /t 1 /nobreak >nul",
-    `if exist "${exePath}" start "" "${exePath}"`,
-    `del /f /q "${msiPath}" >nul 2>&1`,
-    `del /f /q "%~f0" >nul 2>&1`,
-  ].join("\r\n");
-  fs.writeFileSync(cmdPath, script, "utf8");
-  const child = spawn("cmd.exe", ["/c", cmdPath], {
-    detached: true,
-    stdio: "ignore",
-    windowsHide: true,
-  });
+  const escMsi = msiPath.replace(/'/g, "''");
+  const escExe = exePath.replace(/'/g, "''");
+  const psScript = [
+    "Start-Sleep -Seconds 2;",
+    `$p = Start-Process msiexec.exe -ArgumentList '/i','"${escMsi}"','/qn','/norestart' -Wait -PassThru;`,
+    "Start-Sleep -Seconds 1;",
+    `if (Test-Path '${escExe}') { Start-Process -FilePath '${escExe}' };`,
+    `Remove-Item -LiteralPath '${escMsi}' -Force -ErrorAction SilentlyContinue`,
+  ].join(" ");
+  const encoded = Buffer.from(psScript, "utf16le").toString("base64");
+  const child = spawn(
+    "powershell.exe",
+    ["-NoProfile", "-NonInteractive", "-WindowStyle", "Hidden", "-EncodedCommand", encoded],
+    {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: true,
+    }
+  );
   child.unref();
 }
 

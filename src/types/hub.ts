@@ -1,4 +1,4 @@
-export type HubTab = "match" | "tournaments" | "leaderboard" | "coach" | "public";
+export type HubTab = "match" | "workshop" | "tournaments" | "leaderboard" | "coach" | "public";
 export type MatchLengthFormat = "long" | "short";
 export type TeamCount = 1 | 2 | 3 | 4;
 export type GameMode = `${TeamCount}v${TeamCount}`;

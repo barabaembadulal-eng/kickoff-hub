@@ -289,5 +289,74 @@ export const desktopApi = {
         url: string;
       }>;
     }>("/api/updates/changelog"),
+  getWorkshopMaps: () =>
+    apiFetch<{
+      ok: boolean;
+      maps: Array<{
+        id: string;
+        title: string;
+        description: string;
+        author: string;
+        category: "rings" | "dribble" | "speedjump" | "training" | "multiplayer" | "other";
+        source: "steam" | "bakkesmod" | "custom";
+        mapFilePath: string;
+        mapFileName: string;
+        folderPath: string;
+        fileSizeBytes: number;
+        previewUrl: string | null;
+        steamWorkshopId: string | null;
+      }>;
+      roots: Array<{ path: string; source: "steam" | "bakkesmod" | "custom" }>;
+      customFolders: string[];
+    }>("/api/workshop/maps"),
+  saveWorkshopConfig: (customFolders: string[]) =>
+    apiFetch<{
+      ok: boolean;
+      customFolders: string[];
+      maps: Array<{
+        id: string;
+        title: string;
+        description: string;
+        author: string;
+        category: "rings" | "dribble" | "speedjump" | "training" | "multiplayer" | "other";
+        source: "steam" | "bakkesmod" | "custom";
+        mapFilePath: string;
+        mapFileName: string;
+        folderPath: string;
+        fileSizeBytes: number;
+        previewUrl: string | null;
+        steamWorkshopId: string | null;
+      }>;
+      roots: Array<{ path: string; source: "steam" | "bakkesmod" | "custom" }>;
+    }>("/api/workshop/config", {
+      method: "POST",
+      body: JSON.stringify({ customFolders }),
+    }),
+  launchWorkshopMap: (payload: {
+    mapId: string;
+    multiplayer: boolean;
+    playerName?: string;
+    userId?: string;
+    allowedPeerIds?: string[];
+    sessionKeyB64?: string;
+    signalingUrl?: string;
+    unlimitedBoost?: boolean;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      matchId: string;
+      mapId: string;
+      mapTitle: string;
+      multiplayer: boolean;
+      transport: "p2p" | "local";
+      matchPassword: string;
+      rlExpectedPassword?: string;
+      hostPublicUdp?: string;
+      hostLanUdp?: string;
+      sessionKeyB64?: string;
+    }>("/api/workshop/launch", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   shutdownApp: () => apiFetch<{ ok: true }>("/api/shutdown", { method: "POST", body: "{}" }),
 };

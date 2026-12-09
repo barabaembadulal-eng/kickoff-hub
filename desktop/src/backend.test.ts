@@ -2972,7 +2972,7 @@ test("v2.8.0 PreflightEngine Smart App Control (4551) detection, Auto-Updater sp
   const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
   const topBarSrc = fs.readFileSync(path.join(process.cwd(), "src", "components", "TopBroadcastBar.tsx"), "utf8");
   assert.ok(
-    updaterSrc.includes("spinBall") && updaterSrc.includes("msiexec /i") && updaterSrc.includes("performAutoUpdate"),
+    updaterSrc.includes("spinBall") && updaterSrc.includes("msiexec.exe") && updaterSrc.includes("performAutoUpdate"),
     "updater.cjs must render spinning Rocket League ball splash with 0-100% progress and silent MSI relaunch"
   );
   assert.ok(
@@ -2985,4 +2985,35 @@ test("v2.8.0 PreflightEngine Smart App Control (4551) detection, Auto-Updater sp
     topBarSrc.includes("kickoff:open-diagnostics") && topBarSrc.includes("v{appVersion}"),
     "TopBroadcastBar must show always-visible version badge linked to Diagnostics & Update Log"
   );
+});
+
+test("v2.9.0 Smart App Control zero-.cmd updater & Workshop Map Engine (BakkesMod + Steam)", async () => {
+  const updaterSrc = fs.readFileSync(path.join(process.cwd(), "electron", "updater.cjs"), "utf8");
+  assert.ok(
+    !updaterSrc.includes("kickoffhub_update_") &&
+      updaterSrc.includes("-EncodedCommand") &&
+      updaterSrc.includes("powershell.exe"),
+    "updater.cjs must NOT write unsigned .cmd scripts — invoke Microsoft-signed powershell.exe + msiexec.exe"
+  );
+
+  const { parseWorkshopVdf, inferWorkshopCategory, buildWorkshopHostCommand } = await import(
+    "./workshopEngine.ts"
+  );
+  const vdf = parseWorkshopVdf(`"workshopitem" { "title" "Speed Jump 2 - By dmc" "publishedfileid" "1429288182" }`);
+  assert.equal(vdf.title, "Speed Jump 2 - By dmc");
+  assert.equal(vdf.publishedfileid, "1429288182");
+  assert.equal(inferWorkshopCategory("Lethamyr's Neon Heights Rings", "", "rings.udk"), "rings");
+  assert.equal(inferWorkshopCategory("Dribble 2 Overhaul", "", "dribble.udk"), "dribble");
+
+  const soloCmd = buildWorkshopHostCommand("C:\\Maps\\rings.udk", {
+    multiplayer: false,
+    hostPlayerName: "Dreccan",
+  });
+  assert.ok(soloCmd.startsWith("open C:/Maps/rings.udk?") && soloCmd.includes("UnlimitedBoost"));
+
+  const mpCmd = buildWorkshopHostCommand("C:\\Maps\\rings.udk", {
+    multiplayer: true,
+    hostPlayerName: "Dreccan",
+  });
+  assert.ok(mpCmd.includes("Port=7777?Lan?Listen") && mpCmd.includes("Name=Dreccan"));
 });

@@ -48,6 +48,13 @@ import {
   runPreflightDiagnostics,
 } from "./preflightEngine.ts";
 import {
+  buildWorkshopHostCommand,
+  discoverWorkshopMaps,
+  getDiscoveredWorkshopMapById,
+  loadWorkshopConfig,
+  saveWorkshopConfig,
+} from "./workshopEngine.ts";
+import {
   getBrokenBotModesMap,
   loadBotHealthStore,
   normalizeBotEngineKey,
@@ -799,7 +806,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "2.8.0",
+          appVersion: "2.9.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -819,7 +826,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/debug/preflight" && req.method === "GET") {
         const report = await runPreflightDiagnostics({
-          appVersion: "2.8.0",
+          appVersion: "2.9.0",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -830,7 +837,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/debug/repair" && req.method === "POST") {
         const repair = await runPreflightAutoRepair(rlbotController);
         const report = await runPreflightDiagnostics({
-          appVersion: "2.8.0",
+          appVersion: "2.9.0",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -839,8 +846,207 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/updates/changelog" && req.method === "GET") {
-        const entries = await fetchAppChangelog("2.8.0");
-        sendJson(res, 200, { ok: true, appVersion: "2.8.0", entries });
+        const entries = await fetchAppChangelog("2.9.0");
+        sendJson(res, 200, { ok: true, appVersion: "2.9.0", entries });
+        return;
+      }
+
+      if (pathname === "/api/workshop/maps" && req.method === "GET") {
+        const discovered = await discoverWorkshopMaps();
+        const cfg = loadWorkshopConfig();
+        sendJson(res, 200, {
+          ok: true,
+          maps: discovered.maps,
+          roots: discovered.roots,
+          customFolders: cfg.customFolders,
+        });
+        return;
+      }
+
+      if (pathname === "/api/workshop/config" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const folders = Array.isArray(body.customFolders) ? body.customFolders.map(String) : [];
+        const saved = saveWorkshopConfig({ customFolders: folders });
+        const discovered = await discoverWorkshopMaps();
+        sendJson(res, 200, {
+          ok: true,
+          customFolders: saved.customFolders,
+          maps: discovered.maps,
+          roots: discovered.roots,
+        });
+        return;
+      }
+
+      if (pathname === "/api/workshop/thumb" && req.method === "GET") {
+        const mapId = url.searchParams.get("id") || "";
+        const map = getDiscoveredWorkshopMapById(mapId);
+        if (!map || !map.localPreviewPath || !fs.existsSync(map.localPreviewPath)) {
+          res.writeHead(404);
+          res.end();
+          return;
+        }
+        const ext = path.extname(map.localPreviewPath).toLowerCase();
+        const mime =
+          ext === ".png"
+            ? "image/png"
+            : ext === ".webp"
+              ? "image/webp"
+              : "image/jpeg";
+        res.writeHead(200, {
+          "Content-Type": mime,
+          "Cache-Control": "public, max-age=3600",
+        });
+        fs.createReadStream(map.localPreviewPath).pipe(res);
+        return;
+      }
+
+      if (pathname === "/api/workshop/launch" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        const mapId = String(body.mapId || "");
+        let map = getDiscoveredWorkshopMapById(mapId);
+        if (!map) {
+          await discoverWorkshopMaps();
+          map = getDiscoveredWorkshopMapById(mapId);
+        }
+        if (!map || !fs.existsSync(map.mapFilePath)) {
+          sendJson(res, 404, { ok: false, error: "Workshop map not found on disk. Click Refresh Maps." });
+          return;
+        }
+
+        const safety = await inspectProcessSafety();
+        if (!safety.safeToLaunchOffline) {
+          sendJson(res, 409, {
+            ok: false,
+            error: "Close normal EAC Rocket League before launching a Workshop map.",
+            safety,
+          });
+          return;
+        }
+
+        const installs = await detectRocketLeagueInstalls();
+        const selectedInstall = installs[0];
+        const launcher = mapPlatformToRlbotLauncher(selectedInstall?.platform ?? "epic");
+        const playerName = sanitizeUe3PlayerName(String(body.playerName || "Player"));
+        const multiplayer = Boolean(body.multiplayer);
+        const unlimitedBoost = body.unlimitedBoost !== false;
+        const allowedPeerIds: string[] = Array.isArray(body.allowedPeerIds)
+          ? body.allowedPeerIds.map(String).filter(Boolean)
+          : [];
+        const matchId = `ws-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`;
+        const matchPassword = generateMatchPassword();
+
+        const bootstrapToml = buildMatchToml({
+          mapUpk: "Stadium_P",
+          existingMatchBehavior: "Restart",
+          blueBotConfigPaths: [],
+          orangeBotConfigPaths: [],
+          includeLocalHumanBlue: true,
+          humanName: playerName || undefined,
+          matchLength: "Unlimited",
+          boostAmount: "UnlimitedBoost",
+          gameSpeed: "Default",
+          skipReplays: true,
+          launcher: safety.offlineRlbotRunning ? "NoLaunch" : launcher,
+        });
+
+        let hostPublicUdp = "";
+        let hostLanUdp = "";
+        let sessionKeyB64 = String(body.sessionKeyB64 || "");
+        let rlExpectedPassword = "";
+
+        if (multiplayer) {
+          if (activeHostTunnel) {
+            activeHostTunnel.close();
+            activeHostTunnel = null;
+          }
+          if (activeClientTunnel) {
+            activeClientTunnel.close();
+            activeClientTunnel = null;
+          }
+          if (activeBinaryRelay) {
+            activeBinaryRelay.close();
+            activeBinaryRelay = null;
+          }
+          if (!sessionKeyB64) {
+            sessionKeyB64 = generateSessionKeyB64();
+          }
+          const wsHostUserId = String(body.userId || "host");
+          const relayUrl = buildBinaryRelayUrl(
+            String(body.signalingUrl || defaultSignalingUrl),
+            matchId,
+            wsHostUserId,
+            "host"
+          );
+          activeBinaryRelay = new DaemonBinaryRelayClient({
+            url: relayUrl,
+            onRelayFrame: (frame) => {
+              activeHostTunnel?.ingestRelayBuffer(frame);
+            },
+          });
+          activeBinaryRelay.connect();
+          activeHostTunnel = new HostUdpTunnel({
+            sessionKeyB64,
+            allowedPeerIds,
+            localRlPort: 7777,
+            onRelaySendBuffer: (peerId, frame) => {
+              if (activeBinaryRelay?.send(peerId, frame)) return;
+              broadcastSse("tunnel-relay-out", {
+                targetUserId: peerId,
+                payloadB64: frame.toString("base64"),
+              });
+            },
+          });
+          const hostInfo = await activeHostTunnel.start(0);
+          hostPublicUdp = hostInfo.publicEndpoint || "";
+          hostLanUdp = hostInfo.localLanEndpoint || "";
+          rlExpectedPassword = refreshCachedRlListenPassword();
+        }
+
+        const wsCmd = buildWorkshopHostCommand(map.mapFilePath, {
+          multiplayer,
+          hostPlayerName: playerName,
+          unlimitedBoost,
+        });
+
+        broadcastSse("launch-stage", {
+          stage: "opening_lan",
+          percent: 55,
+          message: `Loading Workshop map: ${map.title}...`,
+        });
+
+        if (safety.offlineRlbotRunning) {
+          await rlbotController.sendConsoleCommands([wsCmd]);
+        } else {
+          await rlbotController.launchViaRlbotAndRunCommands({
+            tomlContent: bootstrapToml,
+            waitForFieldInfoTimeoutMs: 95_000,
+            waitForSecondFieldInfoMs: multiplayer ? 14_000 : 8_000,
+            settleBeforeCommandsMs: 700,
+            verifyUdpPortBound: multiplayer ? 7777 : 0,
+            getCommands: async () => [wsCmd],
+          });
+        }
+
+        minimizeHubAndFocusRocketLeague().catch(() => {});
+        broadcastSse("launch-stage", {
+          stage: "in_match",
+          percent: 100,
+          message: `Workshop Live: ${map.title}`,
+        });
+
+        sendJson(res, 200, {
+          ok: true,
+          matchId,
+          mapId: map.id,
+          mapTitle: map.title,
+          multiplayer,
+          transport: multiplayer ? "p2p" : "local",
+          matchPassword,
+          rlExpectedPassword,
+          hostPublicUdp,
+          hostLanUdp,
+          sessionKeyB64,
+        });
         return;
       }
 

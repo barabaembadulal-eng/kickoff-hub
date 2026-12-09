@@ -675,6 +675,17 @@ export interface ChangelogReleaseEntry {
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
   {
+    version: "2.9.0",
+    title: "Workshop Map Browser (BakkesMod + Steam) & Smart App Control Hardening",
+    publishedAt: "2026-12-09",
+    highlights: [
+      "Added Workshop Map Grid tab auto-discovering Steam Workshop & BakkesMod Workshop Map Loader maps with search, category filters, and preview thumbnails.",
+      "Play any Workshop map Solo or with your Party friends over Kickoff Hub's encrypted P2P / binary-relay tunnel.",
+      "Eliminated temporary unsigned .cmd updater scripts in favor of Microsoft-signed powershell.exe + msiexec.exe.",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v2.9.0",
+  },
+  {
     version: "2.8.0",
     title: "Seamless Auto-Updater, Preflight Diagnostic Engine & Update Log",
     publishedAt: "2026-12-09",

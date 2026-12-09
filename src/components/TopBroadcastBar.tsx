@@ -10,6 +10,7 @@ import type { HubTab } from "../types/hub";
 
 const NAV_TABS: Array<{ id: HubTab; label: string }> = [
   { id: "match", label: "PLAY" },
+  { id: "workshop", label: "WORKSHOP" },
   { id: "tournaments", label: "TOURNAMENTS" },
   { id: "leaderboard", label: "LEADERBOARD" },
   { id: "coach", label: "COACH" },
@@ -80,7 +81,7 @@ export function TopBroadcastBar() {
     }
   };
 
-  const [appVersion, setAppVersion] = useState("2.8.0");
+  const [appVersion, setAppVersion] = useState("2.9.0");
   const [preflightOk, setPreflightOk] = useState<boolean | null>(null);
 
   useEffect(() => {

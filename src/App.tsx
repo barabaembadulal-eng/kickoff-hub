@@ -16,6 +16,7 @@ import { PostMatchModal } from "./components/PostMatchModal";
 import { CompetitorTrackerModal } from "./components/CompetitorTrackerModal";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { PlayHubView } from "./views/PlayHubView";
+import { WorkshopView } from "./views/WorkshopView";
 import { TournamentsView } from "./views/TournamentsView";
 import { LeaderboardView } from "./views/LeaderboardView";
 import { CoachAnalysisView } from "./views/CoachAnalysisView";
@@ -154,6 +155,10 @@ export function App() {
             {activeTab === "match" ? (
               <ErrorBoundary fallbackTitle="PLAY HUB RECOVERED">
                 <PlayHubView />
+              </ErrorBoundary>
+            ) : activeTab === "workshop" ? (
+              <ErrorBoundary fallbackTitle="WORKSHOP MAPS RECOVERED">
+                <WorkshopView />
               </ErrorBoundary>
             ) : activeTab === "tournaments" ? (
               <ErrorBoundary fallbackTitle="TOURNAMENTS RECOVERED">
