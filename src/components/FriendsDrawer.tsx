@@ -4,6 +4,7 @@ import {
   Copy,
   Crown,
   Eye,
+  Globe,
   Lock,
   LogOut,
   Plus,
@@ -262,40 +263,44 @@ export function FriendsDrawer() {
                         </button>
                       </div>
 
-                      {/* Lobby Privacy Lock (Party Leader Controlled — Invite-Only by Default!) */}
-                      <div className="space-y-1.5">
-                        <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-slate-400">
-                          <span>Lobby Privacy</span>
-                          <span className="text-emerald-300">
+                      {/* Party Privacy Selector (Invite Only / Friends Only / Open) */}
+                      <div className="space-y-2">
+                        <div className="flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-[#8A94A8]">
+                          <span>Party Privacy</span>
+                          <span className="text-[#D9FF3F]">
                             {privacy === "invite_only"
-                              ? "Locked · Invite-Only"
+                              ? "Invite Only"
                               : privacy === "friends_only"
                                 ? "Friends Only"
-                                : "Invite Code"}
+                                : "Open Lobby"}
                           </span>
                         </div>
                         {isLeader && (
-                          <div className="grid grid-cols-3 gap-1">
+                          <div className="grid grid-cols-3 gap-1.5 p-1 rounded-lg bg-[#0A0C12] border border-white/[0.08]">
                             {(
                               [
-                                ["invite_only", "Invite-Only"],
-                                ["friends_only", "Friends"],
-                                ["code_join", "Code Join"],
+                                { id: "invite_only" as SquadPrivacy, label: "Invite Only", Icon: Lock },
+                                { id: "friends_only" as SquadPrivacy, label: "Friends Only", Icon: Users },
+                                { id: "open" as SquadPrivacy, label: "Open", Icon: Globe },
                               ] as const
-                            ).map(([id, label]) => (
-                              <button
-                                key={id}
-                                type="button"
-                                onClick={() => setSquadPrivacy(id)}
-                                className={`h-7 rounded-md text-[10px] font-bold uppercase transition-colors ${
-                                  privacy === id
-                                    ? "bg-emerald-400 text-[#070A11]"
-                                    : "bg-white/6 text-slate-300 hover:bg-white/12"
-                                }`}
-                              >
-                                {label}
-                              </button>
-                            ))}
+                            ).map(({ id, label, Icon }) => {
+                              const active = privacy === id || (id === "open" && privacy === "code_join");
+                              return (
+                                <button
+                                  key={id}
+                                  type="button"
+                                  onClick={() => setSquadPrivacy(id)}
+                                  className={`py-1.5 px-1.5 rounded-md text-[10px] font-bold flex flex-col items-center justify-center gap-1 transition-colors ${
+                                    active
+                                      ? "bg-[#D9FF3F]/15 border border-[#D9FF3F]/50 text-[#D9FF3F]"
+                                      : "border border-transparent text-[#8A94A8] hover:text-white hover:bg-white/[0.05]"
+                                  }`}
+                                >
+                                  <Icon className="w-3.5 h-3.5" />
+                                  <span className="leading-none whitespace-nowrap">{label}</span>
+                                </button>
+                              );
+                            })}
                           </div>
                         )}
                       </div>

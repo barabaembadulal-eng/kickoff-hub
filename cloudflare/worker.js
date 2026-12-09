@@ -703,7 +703,7 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
-          version: "2.9.0",
+          version: "3.0.0",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           relayPath: "/relay",
@@ -2017,7 +2017,8 @@ export class KickoffHubDO extends DurableObject {
 
       const canSeeJoinCode =
         sq &&
-        ((sq.privacy || "invite_only") === "code_join" ||
+        ((sq.privacy || "invite_only") === "open" ||
+          (sq.privacy || "invite_only") === "code_join" ||
           sq.privacy === "friends_only" ||
           (Array.isArray(sq.invitedUserIds) && sq.invitedUserIds.includes(userId)) ||
           sq.members.some((m) => m.userId === userId));
@@ -2895,7 +2896,7 @@ export class KickoffHubDO extends DurableObject {
           squadId: crypto.randomUUID(),
           inviteCode: generateInviteCode(existingInvites),
           hostUserId: me.userId,
-          privacy: ["invite_only", "friends_only", "code_join"].includes(msg.privacy)
+          privacy: ["invite_only", "friends_only", "open", "code_join"].includes(msg.privacy)
             ? msg.privacy
             : "invite_only",
           invitedUserIds: [],
@@ -3125,10 +3126,11 @@ export class KickoffHubDO extends DurableObject {
           this.sendJson(ws, { type: "ERROR", message: "Only the Party Leader can change lobby privacy." });
           return;
         }
-        if (["invite_only", "friends_only", "code_join"].includes(msg.privacy)) {
+        if (["invite_only", "friends_only", "open", "code_join"].includes(msg.privacy)) {
           room.privacy = msg.privacy;
           this.saveSquad(room);
           this.broadcastSquad(room);
+          this.notifyFriendsOf(me.userId);
         }
         break;
       }

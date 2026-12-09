@@ -2709,13 +2709,20 @@ export const useHubStore = create<HubStore>((set, get) => ({
   },
 
   setSquadPrivacy: (privacy) => {
-    signalingWs?.send(JSON.stringify({ type: "SET_SQUAD_PRIVACY", privacy }));
+    const existingSquad = get().squad;
+    if (!existingSquad) {
+      signalingWs?.send(JSON.stringify({ type: "CREATE_SQUAD", privacy }));
+    } else {
+      signalingWs?.send(JSON.stringify({ type: "SET_SQUAD_PRIVACY", privacy }));
+    }
     toast.success(
       privacy === "invite_only"
-        ? "Lobby locked to Invite-Only (maximum privacy)."
+        ? "Party set to Invite Only."
         : privacy === "friends_only"
-          ? "Lobby set to Friends-Only."
-          : "Lobby set to Invite Code Join."
+          ? "Party set to Friends Only."
+          : privacy === "open"
+            ? "Party set to Open Lobby."
+            : "Party set to Invite Code Join."
     );
   },
 

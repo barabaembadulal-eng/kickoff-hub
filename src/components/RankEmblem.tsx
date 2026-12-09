@@ -1,19 +1,53 @@
+import { useState } from "react";
 import type { RankInfo } from "../lib/mmrEngine";
 
 interface RankEmblemProps {
   rank: RankInfo;
   size?: "sm" | "md" | "lg";
+  unranked?: boolean;
+}
+
+function getCrestAssetPath(rank: RankInfo, unranked?: boolean): string {
+  if (unranked) return "/assets/v3/icons/rank-unranked.png";
+  const f = (rank.family || "").toLowerCase();
+  if (f.includes("supersonic")) return "/assets/v3/icons/rank-ssl.png";
+  if (f.includes("grand")) return "/assets/v3/icons/rank-gc.png";
+  if (f.includes("champ")) return "/assets/v3/icons/rank-champion.png";
+  if (f.includes("diamond")) return "/assets/v3/icons/rank-diamond.png";
+  if (f.includes("plat")) return "/assets/v3/icons/rank-platinum.png";
+  if (f.includes("gold")) return "/assets/v3/icons/rank-gold.png";
+  if (f.includes("silver")) return "/assets/v3/icons/rank-silver.png";
+  if (f.includes("bronze")) return "/assets/v3/icons/rank-bronze.png";
+  return "/assets/v3/icons/rank-unranked.png";
 }
 
 /**
- * Crisp geometric Rocket League-inspired rank shield emblem (pure inline SVG, zero blurry bitmaps).
+ * Custom original v3.0 geometric rank crest emblem (sliced from Asset Sheet A)
+ * with clean inline SVG fallback. Zero copyrighted Rocket League assets.
  */
-export function RankEmblem({ rank, size = "md" }: RankEmblemProps) {
-  const px = size === "sm" ? 28 : size === "lg" ? 56 : 40;
-  const isSsl = rank.family === "Supersonic Legend";
-  const isGc = rank.family === "Grand Champion";
-  const isChamp = rank.family === "Champion";
-  const isDiamond = rank.family === "Diamond";
+export function RankEmblem({ rank, size = "md", unranked = false }: RankEmblemProps) {
+  const [imgFailed, setImgFailed] = useState(false);
+  const px = size === "sm" ? 26 : size === "lg" ? 56 : 40;
+  const src = getCrestAssetPath(rank, unranked);
+
+  if (!imgFailed) {
+    return (
+      <img
+        src={src}
+        alt={unranked ? "Unranked" : `${rank.tierName} Division ${rank.divisionRoman}`}
+        width={px}
+        height={px}
+        onError={() => setImgFailed(true)}
+        className="shrink-0 object-contain rounded-md select-none"
+        style={{
+          width: px,
+          height: px,
+          filter: "drop-shadow(0 2px 8px rgba(0, 0, 0, 0.45))",
+        }}
+        draggable={false}
+      />
+    );
+  }
 
   return (
     <svg
@@ -22,57 +56,21 @@ export function RankEmblem({ rank, size = "md" }: RankEmblemProps) {
       viewBox="0 0 64 64"
       fill="none"
       className="shrink-0"
-      aria-label={`${rank.tierName} Division ${rank.divisionRoman}`}
+      aria-label={unranked ? "Unranked" : `${rank.tierName} Division ${rank.divisionRoman}`}
     >
-      {/* Outer hexagonal/shield frame */}
       <polygon
         points="32,4 56,16 52,44 32,60 12,44 8,16"
         fill="#0E121B"
-        stroke={rank.colorHex}
+        stroke={unranked ? "#64748B" : rank.colorHex}
         strokeWidth="3"
       />
-      {/* Inner faceted emblem */}
       <polygon
-        points="32,11 49,20 46,41 32,53 18,41 15,20"
-        fill={rank.colorHex}
-        fillOpacity={isSsl ? "0.22" : "0.18"}
-        stroke={rank.accentHex}
+        points="32,14 47,22 44,40 32,50 20,40 17,22"
+        fill={unranked ? "#334155" : rank.colorHex}
+        fillOpacity="0.2"
+        stroke={unranked ? "#94A3B8" : rank.accentHex}
         strokeWidth="1.5"
-        strokeOpacity="0.7"
       />
-      {/* Tier chevrons / star motif */}
-      {isSsl ? (
-        <polygon
-          points="32,16 36,27 48,27 38,34 42,46 32,39 22,46 26,34 16,27 28,27"
-          fill="#FFFFFF"
-          stroke="#D9FF3F"
-          strokeWidth="1.5"
-        />
-      ) : isGc ? (
-        <>
-          <path d="M18 35 L32 20 L46 35 L39 35 L32 27 L25 35 Z" fill={rank.colorHex} />
-          <path d="M22 43 L32 32 L42 43 L36 43 L32 38 L28 43 Z" fill={rank.accentHex} />
-        </>
-      ) : isChamp ? (
-        <>
-          <path d="M20 38 L32 22 L44 38" stroke={rank.accentHex} strokeWidth="3.5" strokeLinecap="square" />
-          <circle cx="32" cy="38" r="4" fill={rank.colorHex} />
-        </>
-      ) : isDiamond ? (
-        <polygon points="32,17 45,32 32,47 19,32" fill={rank.colorHex} stroke={rank.accentHex} strokeWidth="1.5" />
-      ) : (
-        <text
-          x="32"
-          y="38"
-          textAnchor="middle"
-          fill={rank.accentHex}
-          fontSize="16"
-          fontWeight="800"
-          fontFamily="sans-serif"
-        >
-          {rank.shortName}
-        </text>
-      )}
     </svg>
   );
 }

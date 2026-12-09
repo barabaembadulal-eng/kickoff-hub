@@ -1317,6 +1317,16 @@ export function evaluateMatchEndCondition(params: {
     return { action: "end_mercy", diff };
   }
 
+  if (diff === MERCY_WARNING_DIFF && params.samples >= 6) {
+    return { action: "warn_mercy", diff };
+  }
+
+  // Strictly NEVER interrupt a live GoalScored (4) or Goal Replay (5) — wait until Rocket League finishes the replay
+  // and reaches MatchPhase.Ended (7: "Blue Won / Orange Won")!
+  if (params.matchPhase === 4 || params.matchPhase === 5) {
+    return { action: "continue", diff };
+  }
+
   // Strictly require a winner (never end on a tie; wait through overtime!)
   if (params.matchPhase === 7 && params.blueScore !== params.orangeScore && playedEnough) {
     return { action: params.isOvertime ? "end_overtime" : "end_normal", diff };
@@ -1523,6 +1533,8 @@ export class LiveMatchTelemetryObserver {
   private nameEnforceAttempts = 0;
   private observedLocalInGameName = "";
   private shortFt5FinishTimer: ReturnType<typeof setTimeout> | null = null;
+  private matchEndedHoldTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastGoalOrReplayAtMs = 0;
   private onMercyWarning?: (event: MercyWarningEvent) => void;
   private onMercyCleared?: () => void;
 
@@ -1730,6 +1742,11 @@ export class LiveMatchTelemetryObserver {
       clearTimeout(this.shortFt5FinishTimer);
       this.shortFt5FinishTimer = null;
     }
+    if (this.matchEndedHoldTimer) {
+      clearTimeout(this.matchEndedHoldTimer);
+      this.matchEndedHoldTimer = null;
+    }
+    this.lastGoalOrReplayAtMs = 0;
     this.boostSum = 0;
     this.zeroBoostSamples = 0;
     this.fullBoostSamples = 0;
@@ -1763,6 +1780,11 @@ export class LiveMatchTelemetryObserver {
       clearTimeout(this.shortFt5FinishTimer);
       this.shortFt5FinishTimer = null;
     }
+    if (this.matchEndedHoldTimer) {
+      clearTimeout(this.matchEndedHoldTimer);
+      this.matchEndedHoldTimer = null;
+    }
+    this.lastGoalOrReplayAtMs = 0;
     this.latestPacket = null;
   }
 
@@ -2137,13 +2159,33 @@ export class LiveMatchTelemetryObserver {
       return;
     }
 
+    if (gp.matchPhase === 4 || gp.matchPhase === 5) {
+      this.lastGoalOrReplayAtMs = Date.now();
+    }
+
     if ((evalRes.action === "end_normal" || evalRes.action === "end_overtime") && !this.finished) {
-      this.finalizeMatch(gp, evalRes.action === "end_overtime" ? "overtime" : "normal");
+      // If a 0-second goal or final goal replay just finished or is transitioning via Inactive (0),
+      // wait cleanly until Rocket League reaches Ended (7: "BLUE WON / ORANGE WON") and hold 2.4s on the winner screen!
+      const recentlyInReplay = Date.now() - this.lastGoalOrReplayAtMs < 4500;
+      if (gp.matchPhase === 0 && recentlyInReplay) {
+        return;
+      }
+      if (!this.matchEndedHoldTimer) {
+        const endReason = evalRes.action === "end_overtime" ? "overtime" : "normal";
+        const snapshot = gp;
+        const holdMs = gp.matchPhase === 7 ? 2400 : 1200;
+        this.matchEndedHoldTimer = setTimeout(() => {
+          this.matchEndedHoldTimer = null;
+          if (!this.finished && this.active) {
+            this.finalizeMatch(this.latestPacket || snapshot, endReason);
+          }
+        }, holdMs);
+      }
       return;
     }
 
-    // Safety net for Short Match (First to 5 / Max5): once either team reaches 5 goals with a winner,
-    // wait 2.2s for goal explosion / RL MatchPhase.Ended (7) — and ALWAYS finalize cleanly as a real win/loss!
+    // Safety net for Short Match (First to 5 / Max5): ALWAYS let the 5th-goal replay finish first!
+    // Never cut off matchPhase === 4 (GoalScored) or 5 (Replay); defer until replay ends & Blue/Orange Won displays.
     if (
       this.meta?.matchFormat === "short" &&
       Math.max(gp.blueScore, gp.orangeScore) >= 5 &&
@@ -2152,16 +2194,23 @@ export class LiveMatchTelemetryObserver {
       !this.finished &&
       !this.shortFt5FinishTimer
     ) {
-      const snapshot = gp;
-      this.shortFt5FinishTimer = setTimeout(() => {
-        if (!this.finished && this.active) {
-          this.finalizeMatch(this.latestPacket || snapshot, snapshot.isOvertime ? "overtime" : "normal");
-        }
-      }, 2200);
+      const scheduleShortFallback = () => {
+        this.shortFt5FinishTimer = setTimeout(() => {
+          this.shortFt5FinishTimer = null;
+          if (this.finished || !this.active) return;
+          const latest = this.latestPacket || gp;
+          if (latest.matchPhase === 4 || latest.matchPhase === 5) {
+            // Replay is still playing — wait another 2.5s!
+            scheduleShortFallback();
+            return;
+          }
+          this.finalizeMatch(latest, latest.isOvertime ? "overtime" : "normal");
+        }, 10_000);
+      };
+      scheduleShortFallback();
     }
 
-    // Safety net for Overtime golden goal: once OT has a winner (blueScore !== orangeScore),
-    // wait for Rocket League's natural MatchPhase.Ended (7) — or finalize after 4.5s if RL stalls on podium.
+    // Safety net for Overtime golden goal: ALWAYS let the OT golden goal replay finish & show Blue/Orange Won!
     if (
       gp.isOvertime &&
       gp.blueScore !== gp.orangeScore &&
@@ -2169,12 +2218,19 @@ export class LiveMatchTelemetryObserver {
       !this.finished &&
       !this.otGoldenGoalTimer
     ) {
-      const snapshot = gp;
-      this.otGoldenGoalTimer = setTimeout(() => {
-        if (!this.finished && this.active) {
-          this.finalizeMatch(this.latestPacket || snapshot, "overtime");
-        }
-      }, 4500);
+      const scheduleOtFallback = () => {
+        this.otGoldenGoalTimer = setTimeout(() => {
+          this.otGoldenGoalTimer = null;
+          if (this.finished || !this.active) return;
+          const latest = this.latestPacket || gp;
+          if (latest.matchPhase === 4 || latest.matchPhase === 5) {
+            scheduleOtFallback();
+            return;
+          }
+          this.finalizeMatch(latest, "overtime");
+        }, 12_000);
+      };
+      scheduleOtFallback();
     }
   }
 
@@ -2225,6 +2281,11 @@ export class LiveMatchTelemetryObserver {
       clearTimeout(this.shortFt5FinishTimer);
       this.shortFt5FinishTimer = null;
     }
+    if (this.matchEndedHoldTimer) {
+      clearTimeout(this.matchEndedHoldTimer);
+      this.matchEndedHoldTimer = null;
+    }
+    this.lastGoalOrReplayAtMs = 0;
     if (this.leaveWatchdogTimer) {
       clearInterval(this.leaveWatchdogTimer);
       this.leaveWatchdogTimer = null;
@@ -2514,6 +2575,11 @@ export class LiveMatchTelemetryObserver {
       clearTimeout(this.shortFt5FinishTimer);
       this.shortFt5FinishTimer = null;
     }
+    if (this.matchEndedHoldTimer) {
+      clearTimeout(this.matchEndedHoldTimer);
+      this.matchEndedHoldTimer = null;
+    }
+    this.lastGoalOrReplayAtMs = 0;
     if (this.leaveWatchdogTimer) {
       clearInterval(this.leaveWatchdogTimer);
       this.leaveWatchdogTimer = null;

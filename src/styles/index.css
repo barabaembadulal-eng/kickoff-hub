@@ -2,18 +2,18 @@
 
 :root {
   color-scheme: dark;
-  --bg-canvas: #090a0d;
-  --bg-panel: #0f1117;
-  --bg-surface: #151821;
-  --bg-hover: #1c202c;
-  --border-subtle: #1e222e;
-  --border-strong: #2b3040;
-  --text-primary: #f5f7fa;
-  --text-secondary: #8b94a7;
-  --text-muted: #586073;
+  --bg-canvas: #090a0e;
+  --bg-panel: #11131a;
+  --bg-surface: #161922;
+  --bg-hover: #1d212e;
+  --border-subtle: rgba(255, 255, 255, 0.08);
+  --border-strong: rgba(255, 255, 255, 0.14);
+  --text-primary: #f4f6fa;
+  --text-secondary: #8a94a8;
+  --text-muted: #5a6377;
   --accent-volt: #d9ff3f;
-  --accent-blue: #3b82f6;
-  --accent-orange: #f97316;
+  --accent-blue: #38bdf8;
+  --accent-orange: #fb923c;
   --ease-snappy: cubic-bezier(0.23, 1, 0.32, 1);
 }
 

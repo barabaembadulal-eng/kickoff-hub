@@ -47,9 +47,18 @@ async function apiFetch<T>(path: string, init?: RequestInit): Promise<T> {
       ...(init?.headers || {}),
     },
   });
-  const data = await res.json();
-  if (!res.ok || data?.ok === false) {
-    throw new Error(data?.error || `Request failed (${res.status})`);
+  let data: unknown = null;
+  try {
+    data = await res.json();
+  } catch {
+    if (!res.ok) {
+      throw new Error(`Daemon HTTP ${res.status}`);
+    }
+    return {} as T;
+  }
+  const obj = data as { ok?: boolean; error?: string } | null;
+  if (!res.ok || (obj?.ok === false && typeof obj.error === "string" && obj.error.length > 0)) {
+    throw new Error(obj?.error || `Request failed (${res.status})`);
   }
   return data as T;
 }
@@ -231,6 +240,7 @@ export const desktopApi = {
   runPreflightDiagnostics: () =>
     apiFetch<{
       ok: boolean;
+      healthy: boolean;
       appVersion: string;
       generatedAt: number;
       totalDurationMs: number;
@@ -253,10 +263,12 @@ export const desktopApi = {
   runPreflightRepair: () =>
     apiFetch<{
       ok: boolean;
+      repaired: boolean;
       actions: string[];
       warnings: string[];
       report: {
         ok: boolean;
+        healthy: boolean;
         appVersion: string;
         generatedAt: number;
         totalDurationMs: number;

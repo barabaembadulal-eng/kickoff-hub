@@ -27,6 +27,15 @@ const CATEGORY_TABS: Array<{ id: CategoryFilter; label: string }> = [
   { id: "other", label: "CUSTOM" },
 ];
 
+function getFallbackWorkshopBanner(cat: WorkshopMap["category"]): string {
+  if (cat === "rings") return "/assets/v3/banners/workshop-rings.jpg";
+  if (cat === "speedjump") return "/assets/v3/banners/workshop-speedjump.jpg";
+  if (cat === "dribble") return "/assets/v3/banners/workshop-dribble.jpg";
+  if (cat === "training") return "/assets/v3/banners/workshop-training.jpg";
+  if (cat === "multiplayer") return "/assets/v3/banners/arena-twilight.jpg";
+  return "/assets/v3/banners/arena-midnight.jpg";
+}
+
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "";
   const mb = bytes / (1024 * 1024);
@@ -314,21 +323,19 @@ export function WorkshopView() {
                   key={map.id}
                   className="group rounded-xl bg-[#10131B] border border-[#1E2330] hover:border-[#D9FF3F]/50 overflow-hidden flex flex-col transition-colors"
                 >
-                  {/* 16:9 Preview Banner */}
-                  <div className="relative h-36 bg-gradient-to-br from-[#161D2E] via-[#0F131D] to-[#090B10] overflow-hidden">
-                    {map.previewUrl ? (
-                      <img
-                        src={map.previewUrl}
-                        alt={map.title}
-                        loading="lazy"
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                      />
-                    ) : (
-                      <div className="w-full h-full flex flex-col items-center justify-center text-[#4B556B] gap-1.5">
-                        <MapIcon className="w-7 h-7" />
-                        <span className="text-[10px] font-mono uppercase">{map.mapFileName}</span>
-                      </div>
-                    )}
+                  {/* 16:9 Preview Banner (local/Steam thumbnail with v3.0 sliced fallback banner) */}
+                  <div className="relative h-36 bg-[#0E1016] overflow-hidden">
+                    <img
+                      src={map.previewUrl || getFallbackWorkshopBanner(map.category)}
+                      alt={map.title}
+                      loading="lazy"
+                      onError={(e) => {
+                        const img = e.currentTarget;
+                        const fb = getFallbackWorkshopBanner(map.category);
+                        if (!img.src.endsWith(fb)) img.src = fb;
+                      }}
+                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                    />
                     <div className="absolute inset-0 bg-gradient-to-t from-[#10131B] via-transparent to-transparent" />
                     <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
                       <span className="px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[9px] font-extrabold uppercase tracking-wider text-[#D9FF3F]">

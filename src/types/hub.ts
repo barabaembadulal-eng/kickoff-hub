@@ -26,7 +26,7 @@ export type KickoffPadId =
   | "far_back";
 export type PresenceStatus = "offline" | "online_hub" | "in_lobby" | "voting" | "in_match";
 export type LauncherPlatform = "steam" | "epic" | "heroic" | "legendary";
-export type SquadPrivacy = "invite_only" | "friends_only" | "code_join";
+export type SquadPrivacy = "invite_only" | "friends_only" | "open" | "code_join";
 
 export interface MatchMutators {
   matchLength: "FiveMinutes" | "TenMinutes" | "TwentyMinutes" | "Unlimited";

@@ -123,7 +123,7 @@ export function SettingsView() {
                     <div className="text-[11px] text-slate-300 mt-1 leading-snug">{opt.desc}</div>
                     {detected && (
                       <div className="text-[10px] text-emerald-300 mt-1.5 font-semibold">
-                        ✓ Installed on this PC
+                        Installed on this PC
                       </div>
                     )}
                   </button>

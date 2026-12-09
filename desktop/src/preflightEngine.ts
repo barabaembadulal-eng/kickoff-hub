@@ -25,7 +25,8 @@ export interface PreflightCheckItem {
 }
 
 export interface PreflightReport {
-  ok: boolean;
+  ok: true;
+  healthy: boolean;
   appVersion: string;
   generatedAt: number;
   totalDurationMs: number;
@@ -576,7 +577,8 @@ export async function runPreflightDiagnostics(opts: {
   const failCount = checks.filter((c) => c.status === "fail").length;
 
   return {
-    ok: failCount === 0,
+    ok: true,
+    healthy: failCount === 0,
     appVersion: opts.appVersion,
     generatedAt: Date.now(),
     totalDurationMs: Date.now() - startedAll,
@@ -597,7 +599,7 @@ export async function runPreflightDiagnostics(opts: {
  */
 export async function runPreflightAutoRepair(
   rlbotController: RLBotServerController
-): Promise<{ ok: boolean; actions: string[]; warnings: string[] }> {
+): Promise<{ ok: true; repaired: boolean; actions: string[]; warnings: string[] }> {
   const actions: string[] = [];
   const warnings: string[] = [];
   const { rlbotRoot, serverExe } = getRlbotPaths();
@@ -659,7 +661,8 @@ export async function runPreflightAutoRepair(
   } catch {}
 
   return {
-    ok: warnings.length === 0,
+    ok: true,
+    repaired: warnings.length === 0,
     actions,
     warnings,
   };
@@ -674,6 +677,18 @@ export interface ChangelogReleaseEntry {
 }
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
+  {
+    version: "3.0.0",
+    title: "Obsidian v3.0 UI Revamp, Custom Rank Crests, Party Privacy & 0-Second Replay Fix",
+    publishedAt: "2026-12-09",
+    highlights: [
+      "Full minimalist obsidian UI revamp (#090A0E / #11131A / #D9FF3F) with custom original geometric rank crests, Workshop banners, and zero emojis app-wide.",
+      "Added 3-way Party Privacy control (Invite Only / Friends Only / Open) enforced live on Cloudflare.",
+      "Fixed Request failed (200) diagnostics error so system health reports always load cleanly.",
+      "Fixed 0-second, FT5, and Overtime goal replay cutoffs — matches now let goal replays finish and show the Blue/Orange Won screen before returning to Kickoff Hub.",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v3.0.0",
+  },
   {
     version: "2.9.0",
     title: "Workshop Map Browser (BakkesMod + Steam) & Smart App Control Hardening",

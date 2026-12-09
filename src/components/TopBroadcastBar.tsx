@@ -81,7 +81,7 @@ export function TopBroadcastBar() {
     }
   };
 
-  const [appVersion, setAppVersion] = useState("2.9.0");
+  const [appVersion, setAppVersion] = useState("3.0.0");
   const [preflightOk, setPreflightOk] = useState<boolean | null>(null);
 
   useEffect(() => {
@@ -91,7 +91,7 @@ export function TopBroadcastBar() {
       .then((rep) => {
         if (!active) return;
         if (rep.appVersion) setAppVersion(rep.appVersion);
-        setPreflightOk(rep.ok);
+        setPreflightOk(typeof rep.healthy === "boolean" ? rep.healthy : rep.failCount === 0);
       })
       .catch(() => {});
     return () => {
@@ -121,10 +121,10 @@ export function TopBroadcastBar() {
             type="button"
             onClick={() => openDiagnostics(preflightOk === false ? "diagnostics" : "changelog")}
             title="View Version, Update Log & System Diagnostics"
-            className={`h-6 px-2 rounded border text-[10px] font-bold tracking-wider uppercase flex items-center gap-1.5 transition-colors tabular-nums ${
+            className={`h-7 px-2.5 rounded-md border text-[11px] font-bold tracking-wide flex items-center gap-1.5 transition-colors tabular-nums ${
               preflightOk === false
                 ? "bg-rose-500/15 border-rose-500/45 text-rose-300 hover:bg-rose-500/25"
-                : "bg-[#141720] border-[#252B3B] text-[#A5AFC2] hover:text-white hover:border-[#D9FF3F]/50"
+                : "bg-[#11131A] border-white/10 text-[#9CA5B8] hover:text-white hover:border-[#D9FF3F]/50"
             }`}
           >
             <span

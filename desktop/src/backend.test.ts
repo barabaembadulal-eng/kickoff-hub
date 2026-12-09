@@ -3017,3 +3017,61 @@ test("v2.9.0 Smart App Control zero-.cmd updater & Workshop Map Engine (BakkesMo
   });
   assert.ok(mpCmd.includes("Port=7777?Lan?Listen") && mpCmd.includes("Name=Dreccan"));
 });
+
+test("v3.0.0 sliced assets, Request failed (200) fix, 0s goal replay preservation, & Open party privacy", () => {
+  const iconsDir = path.join(process.cwd(), "public", "assets", "v3", "icons");
+  const bannersDir = path.join(process.cwd(), "public", "assets", "v3", "banners");
+  assert.equal(fs.readdirSync(iconsDir).length, 16, "All 16 sliced v3 icons must exist");
+  assert.equal(fs.readdirSync(bannersDir).length, 6, "All 6 sliced v3 banners must exist");
+
+  // 0-second goal replay preservation: matchPhase 4 (GoalScored) & 5 (Replay) must NEVER end the match prematurely!
+  const during0SecGoal = evaluateMatchEndCondition({
+    blueScore: 3,
+    orangeScore: 2,
+    matchPhase: 4,
+    isOvertime: false,
+    samples: 120,
+    matchFormat: "long",
+    hadActivePlay: true,
+    gameTimeRemaining: 0,
+    isUnlimitedTime: false,
+    activePlaySeconds: 300,
+  });
+  assert.equal(during0SecGoal.action, "continue", "Must NOT interrupt GoalScored (phase 4) on 0-second goal");
+
+  const during0SecReplay = evaluateMatchEndCondition({
+    blueScore: 3,
+    orangeScore: 2,
+    matchPhase: 5,
+    isOvertime: false,
+    samples: 140,
+    matchFormat: "long",
+    hadActivePlay: true,
+    gameTimeRemaining: 0,
+    isUnlimitedTime: false,
+    activePlaySeconds: 300,
+  });
+  assert.equal(during0SecReplay.action, "continue", "Must NOT interrupt Goal Replay (phase 5) on 0-second goal");
+
+  const afterReplayEnded = evaluateMatchEndCondition({
+    blueScore: 3,
+    orangeScore: 2,
+    matchPhase: 7,
+    isOvertime: false,
+    samples: 160,
+    matchFormat: "long",
+    hadActivePlay: true,
+    gameTimeRemaining: 0,
+    isUnlimitedTime: false,
+    activePlaySeconds: 300,
+  });
+  assert.equal(afterReplayEnded.action, "end_normal", "Must finalize cleanly once RL enters Ended (phase 7: Blue/Orange Won)");
+
+  // Verify Request failed (200) fix + Open party privacy wiring
+  const apiSrc = fs.readFileSync(path.join(process.cwd(), "src", "lib", "api.ts"), "utf8");
+  const preflightSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "preflightEngine.ts"), "utf8");
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  assert.ok(preflightSrc.includes("healthy: failCount === 0"), "PreflightReport must return ok:true + healthy boolean");
+  assert.ok(apiSrc.includes('typeof obj.error === "string"'), "apiFetch must never throw Request failed (200) on valid status payloads");
+  assert.ok(workerSrc.includes('"invite_only", "friends_only", "open"'), "Worker must support Open party privacy");
+});

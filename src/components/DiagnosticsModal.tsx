@@ -162,7 +162,7 @@ export function DiagnosticsModal() {
                       Preflight Engine & Update Log
                     </h2>
                     <span className="px-2 py-0.5 rounded bg-[#1A1F2C] border border-[#2A3142] text-[10px] font-bold text-[#D9FF3F] tabular-nums">
-                      v{report?.appVersion || "2.8.0"}
+                      v{report?.appVersion || "3.0.0"}
                     </span>
                   </div>
                   <p className="text-xs text-[#8D96AA]">
@@ -227,29 +227,33 @@ export function DiagnosticsModal() {
                 <>
                   {/* Overall Banner */}
                   <div
-                    className={`p-4 rounded-lg border flex flex-wrap items-center justify-between gap-3 ${
-                      report?.ok
-                        ? "bg-emerald-500/10 border-emerald-500/30"
-                        : report?.smartAppControlBlocked
-                          ? "bg-rose-500/10 border-rose-500/40"
-                          : "bg-amber-500/10 border-amber-500/30"
+                    className={`p-4 rounded-xl border flex flex-wrap items-center justify-between gap-3 ${
+                      !report
+                        ? "bg-[#11131A] border-white/10"
+                        : report.healthy
+                          ? "bg-emerald-500/10 border-emerald-500/30"
+                          : report.smartAppControlBlocked
+                            ? "bg-rose-500/10 border-rose-500/40"
+                            : "bg-amber-500/10 border-amber-500/30"
                     }`}
                   >
                     <div className="flex items-center gap-3 min-w-0">
-                      {report?.ok ? (
+                      {!report ? (
+                        <RefreshCw className="w-5 h-5 text-[#D9FF3F] animate-spin shrink-0" />
+                      ) : report.healthy ? (
                         <CheckCircle2 className="w-5 h-5 text-emerald-400 shrink-0" />
                       ) : (
                         <ShieldAlert className="w-5 h-5 text-rose-400 shrink-0" />
                       )}
                       <div>
                         <div className="text-sm font-bold text-white">
-                          {scanning && !report
+                          {!report
                             ? "Running Preflight Scan..."
-                            : report?.ok
+                            : report.healthy
                               ? "All Systems Ready for Singleplayer & Multiplayer"
-                              : report?.smartAppControlBlocked
+                              : report.smartAppControlBlocked
                                 ? "Windows Smart App Control Blocked RLBotServer.exe (Win32 4551)"
-                                : `${report?.failCount ?? 0} Issue(s) Need Attention`}
+                                : `${report.failCount} Issue${report.failCount === 1 ? "" : "s"} Need Attention`}
                         </div>
                         <div className="text-xs text-[#A5AFC2]">
                           {report

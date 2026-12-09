@@ -179,7 +179,7 @@ export function AccountVerifyModal() {
                             : "bg-[#D9FF3F] hover:bg-[#e5ff70] text-[#090A0D]"
                         }`}
                       >
-                        {isCurrent ? "VERIFIED ✓" : accountAuthPending ? "VERIFYING..." : "USE THIS ACCOUNT"}
+                        {isCurrent ? "VERIFIED" : accountAuthPending ? "VERIFYING..." : "USE THIS ACCOUNT"}
                       </button>
                     </div>
                   );

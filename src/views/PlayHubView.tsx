@@ -6,6 +6,8 @@ import {
   Clock,
   Crosshair,
   Flame,
+  Globe,
+  Lock,
   Play,
   Radio,
   Swords,
@@ -22,7 +24,7 @@ import {
   PLACEMENT_MATCHES_REQUIRED,
   type PlaylistId,
 } from "../lib/mmrEngine";
-import type { MatchLengthFormat } from "../types/hub";
+import type { MatchLengthFormat, SquadPrivacy } from "../types/hub";
 import { RankEmblem } from "../components/RankEmblem";
 import { ControllerGlyph } from "../components/ControllerGlyph";
 import { MatchArenaView } from "./MatchArenaView";
@@ -110,6 +112,7 @@ export function PlayHubView() {
     career,
     squad,
     profile,
+    setSquadPrivacy,
     queueState,
     launching,
     launchPercent,
@@ -353,12 +356,48 @@ export function PlayHubView() {
             <span>Stats</span>
           </button>
 
+          {/* Party Privacy Quick Switch (Invite Only / Friends Only / Open) */}
+          {(!squad || squad.hostUserId === profile?.userId) && (
+            <div
+              role="group"
+              aria-label="Party Privacy"
+              className="inline-flex items-center p-0.5 rounded-md bg-[#11131A] border border-white/[0.08] gap-0.5"
+            >
+              {(
+                [
+                  { id: "invite_only" as SquadPrivacy, label: "Invite Only", Icon: Lock },
+                  { id: "friends_only" as SquadPrivacy, label: "Friends", Icon: Users },
+                  { id: "open" as SquadPrivacy, label: "Open", Icon: Globe },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const curPrivacy = squad?.privacy || "invite_only";
+                const active = curPrivacy === id || (id === "open" && curPrivacy === "code_join");
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSquadPrivacy(id)}
+                    title={`Set Party Privacy: ${label}`}
+                    className={`h-7 px-2 rounded text-[10px] font-bold flex items-center gap-1 transition-colors ${
+                      active
+                        ? "bg-[#D9FF3F]/15 text-[#D9FF3F] border border-[#D9FF3F]/45"
+                        : "text-[#8A94A8] hover:text-white border border-transparent"
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    <span className="hidden xl:inline">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => setFriendsDrawerOpen(true)}
-            className="h-8 px-3 rounded-md bg-[#151821] hover:bg-[#1E222E] border border-[#252A38] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
+            className="h-8 px-3 rounded-md bg-[#11131A] hover:bg-[#191D29] border border-white/[0.08] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
           >
-            <Users className="w-3.5 h-3.5 text-[#8B94A7]" />
+            <Users className="w-3.5 h-3.5 text-[#8A94A8]" />
             <span>{squad ? `Party ${squad.members.length}/3` : "Party"}</span>
           </button>
         </div>
