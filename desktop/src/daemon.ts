@@ -50,9 +50,12 @@ import {
 import {
   buildWorkshopHostCommand,
   discoverWorkshopMaps,
+  downloadAndInstallBakkesMap,
+  ensureWorkshopMapInstalledForJoin,
   getDiscoveredWorkshopMapById,
   loadWorkshopConfig,
   saveWorkshopConfig,
+  searchBakkesPluginsCatalog,
 } from "./workshopEngine.ts";
 import {
   getBrokenBotModesMap,
@@ -806,7 +809,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "3.0.0",
+          appVersion: "3.1.0",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -826,7 +829,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/debug/preflight" && req.method === "GET") {
         const report = await runPreflightDiagnostics({
-          appVersion: "3.0.0",
+          appVersion: "3.1.0",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -837,7 +840,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/debug/repair" && req.method === "POST") {
         const repair = await runPreflightAutoRepair(rlbotController);
         const report = await runPreflightDiagnostics({
-          appVersion: "3.0.0",
+          appVersion: "3.1.0",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -846,8 +849,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/updates/changelog" && req.method === "GET") {
-        const entries = await fetchAppChangelog("3.0.0");
-        sendJson(res, 200, { ok: true, appVersion: "3.0.0", entries });
+        const entries = await fetchAppChangelog("3.1.0");
+        sendJson(res, 200, { ok: true, appVersion: "3.1.0", entries });
         return;
       }
 
@@ -860,6 +863,52 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           roots: discovered.roots,
           customFolders: cfg.customFolders,
         });
+        return;
+      }
+
+      if (pathname === "/api/workshop/catalog" && req.method === "GET") {
+        const q = url.searchParams.get("q") || "";
+        const page = Number(url.searchParams.get("page") || "1") || 1;
+        try {
+          const items = await searchBakkesPluginsCatalog(q, page);
+          sendJson(res, 200, { ok: true, items, page, query: q });
+        } catch (err) {
+          sendJson(res, 200, {
+            ok: true,
+            items: [],
+            page,
+            query: q,
+            warning: err instanceof Error ? err.message : "Could not reach BakkesPlugins catalog.",
+          });
+        }
+        return;
+      }
+
+      if (pathname === "/api/workshop/download" && req.method === "POST") {
+        const body = await readJsonBody(req);
+        try {
+          const installed = await downloadAndInstallBakkesMap({
+            bakkesMapId: body.bakkesMapId ? String(body.bakkesMapId) : undefined,
+            downloadUrl: body.downloadUrl ? String(body.downloadUrl) : undefined,
+            title: body.title ? String(body.title) : undefined,
+            author: body.author ? String(body.author) : undefined,
+            previewUrl: body.previewUrl ? String(body.previewUrl) : null,
+            onProgress: (percent, message) => {
+              broadcastSse("workshop-download", {
+                bakkesMapId: body.bakkesMapId || "",
+                percent,
+                message,
+              });
+            },
+          });
+          const refreshed = await discoverWorkshopMaps();
+          sendJson(res, 200, { ok: true, map: installed, maps: refreshed.maps });
+        } catch (err) {
+          sendJson(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : "Workshop map download failed.",
+          });
+        }
         return;
       }
 
@@ -1039,6 +1088,10 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           matchId,
           mapId: map.id,
           mapTitle: map.title,
+          mapFileName: map.mapFileName,
+          bakkesMapId: map.bakkesMapId,
+          downloadUrl: map.downloadUrl,
+          previewUrl: map.previewUrl,
           multiplayer,
           transport: multiplayer ? "p2p" : "local",
           matchPassword,
@@ -2544,6 +2597,39 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const mapUpk = String(body.mapUpk || "Stadium_P");
         const joinTeam = String(body.team || "blue");
         const matchPassword = String(body.matchPassword || "").replace(/[^a-zA-Z0-9]/g, "");
+
+        // If Party Leader launched a Workshop map and this friend (Epic or Steam) doesn't have it yet,
+        // auto-download & extract it from BakkesPlugins CDN before joining the Host's LAN server!
+        if (body.workshopMap && typeof body.workshopMap === "object") {
+          const wm = body.workshopMap as {
+            mapId?: string;
+            bakkesMapId?: string;
+            downloadUrl?: string;
+            mapFileName?: string;
+            title?: string;
+            previewUrl?: string | null;
+          };
+          broadcastSse("launch-stage", {
+            stage: "opening_lan",
+            percent: 20,
+            message: `Checking Workshop map: ${wm.title || wm.mapFileName || "Custom Map"}...`,
+          });
+          await ensureWorkshopMapInstalledForJoin({
+            mapId: wm.mapId,
+            bakkesMapId: wm.bakkesMapId,
+            downloadUrl: wm.downloadUrl,
+            mapFileName: wm.mapFileName,
+            title: wm.title,
+            previewUrl: wm.previewUrl,
+            onProgress: (pct, msg) => {
+              broadcastSse("launch-stage", {
+                stage: "opening_lan",
+                percent: Math.min(48, Math.max(20, Math.round(20 + pct * 0.28))),
+                message: msg,
+              });
+            },
+          }).catch(() => null);
+        }
         const playerName =
           typeof body.playerName === "string" && body.playerName.trim()
             ? sanitizeUe3PlayerName(body.playerName)

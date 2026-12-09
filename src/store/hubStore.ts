@@ -388,6 +388,20 @@ interface HubStore {
   }) => Promise<void>;
   joinPublicLobby: (lobby: RLLobbyListing, password?: string) => Promise<void>;
   joinLeaderActiveMatch: (matchOverride?: Record<string, any>, isManualClick?: boolean) => Promise<void>;
+  broadcastWorkshopMatchToParty: (payload: {
+    matchId: string;
+    mapTitle: string;
+    mapId: string;
+    mapFileName?: string;
+    bakkesMapId?: string | null;
+    downloadUrl?: string | null;
+    previewUrl?: string | null;
+    matchPassword: string;
+    rlExpectedPassword?: string;
+    hostPublicUdp?: string;
+    hostLanUdp?: string;
+    sessionKeyB64?: string;
+  }) => void;
   spectateFriend: (targetUserId: string, friendName?: string) => void;
   leaveSpectate: () => Promise<void>;
   stopOfflineMatch: () => Promise<void>;
@@ -3036,6 +3050,39 @@ export const useHubStore = create<HubStore>((set, get) => ({
     }
   },
 
+  broadcastWorkshopMatchToParty: (payload) => {
+    const st = get();
+    if (!signalingWs || signalingWs.readyState !== WebSocket.OPEN) return;
+    if (!st.squad || st.squad.hostUserId !== st.profile?.userId) return;
+    signalingWs.send(
+      JSON.stringify({
+        type: "SQUAD_MATCH_LAUNCH",
+        activeMatch: {
+          matchId: payload.matchId,
+          launchedAt: Date.now(),
+          hostUserId: st.profile?.userId || "",
+          transport: "p2p",
+          mapUpk: "Stadium_P",
+          mode: "workshop",
+          playlist: "casual_2v2",
+          matchPassword: payload.matchPassword,
+          rlExpectedPassword: payload.rlExpectedPassword || "",
+          hostPublicUdp: payload.hostPublicUdp || "",
+          hostLanUdp: payload.hostLanUdp || "",
+          sessionKeyB64: payload.sessionKeyB64 || "",
+          workshopMap: {
+            mapId: payload.mapId,
+            bakkesMapId: payload.bakkesMapId || undefined,
+            title: payload.mapTitle,
+            mapFileName: payload.mapFileName,
+            downloadUrl: payload.downloadUrl || undefined,
+            previewUrl: payload.previewUrl || undefined,
+          },
+        },
+      })
+    );
+  },
+
   joinLeaderActiveMatch: async (matchOverride, isManualClick = false) => {
     const st = get();
     const match = matchOverride || st.squad?.activeMatch;
@@ -3092,6 +3139,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
         rocketHostAddress: match.rocketHostAddress,
         matchPassword: match.matchPassword || "",
         rlExpectedPassword: match.rlExpectedPassword || "",
+        workshopMap: match.workshopMap,
         hostPublicUdp: match.hostPublicUdp,
         hostLanUdp: match.hostLanUdp,
         sessionKeyB64: match.sessionKeyB64,

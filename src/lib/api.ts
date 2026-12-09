@@ -317,10 +317,68 @@ export const desktopApi = {
         fileSizeBytes: number;
         previewUrl: string | null;
         steamWorkshopId: string | null;
+        bakkesMapId?: string | null;
+        downloadUrl?: string | null;
       }>;
       roots: Array<{ path: string; source: "steam" | "bakkesmod" | "custom" }>;
       customFolders: string[];
     }>("/api/workshop/maps"),
+  searchWorkshopCatalog: (query = "", page = 1) =>
+    apiFetch<{
+      ok: boolean;
+      items: Array<{
+        bakkesMapId: string;
+        title: string;
+        author: string;
+        rating: string;
+        version: string;
+        previewUrl: string | null;
+        category: "rings" | "dribble" | "speedjump" | "training" | "multiplayer" | "other";
+        pageUrl: string;
+        installed: boolean;
+        installedMapId: string | null;
+      }>;
+      page: number;
+      query: string;
+      warning?: string;
+    }>(`/api/workshop/catalog?q=${encodeURIComponent(query)}&page=${page}`),
+  downloadWorkshopMap: (payload: {
+    bakkesMapId?: string;
+    downloadUrl?: string;
+    title?: string;
+    author?: string;
+    previewUrl?: string | null;
+  }) =>
+    apiFetch<{
+      ok: boolean;
+      map: {
+        id: string;
+        title: string;
+        mapFileName: string;
+        bakkesMapId?: string | null;
+        downloadUrl?: string | null;
+        previewUrl: string | null;
+      };
+      maps: Array<{
+        id: string;
+        title: string;
+        description: string;
+        author: string;
+        category: "rings" | "dribble" | "speedjump" | "training" | "multiplayer" | "other";
+        source: "steam" | "bakkesmod" | "custom";
+        mapFilePath: string;
+        mapFileName: string;
+        folderPath: string;
+        fileSizeBytes: number;
+        previewUrl: string | null;
+        steamWorkshopId: string | null;
+        bakkesMapId?: string | null;
+        downloadUrl?: string | null;
+      }>;
+    }>("/api/workshop/download", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   saveWorkshopConfig: (customFolders: string[]) =>
     apiFetch<{
       ok: boolean;
@@ -359,6 +417,10 @@ export const desktopApi = {
       matchId: string;
       mapId: string;
       mapTitle: string;
+      mapFileName?: string;
+      bakkesMapId?: string | null;
+      downloadUrl?: string | null;
+      previewUrl?: string | null;
       multiplayer: boolean;
       transport: "p2p" | "local";
       matchPassword: string;

@@ -703,7 +703,7 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
-          version: "3.0.0",
+          version: "3.1.0",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           relayPath: "/relay",
@@ -2942,12 +2942,12 @@ export class KickoffHubDO extends DurableObject {
             });
             return;
           }
-          if (privacy === "friends_only") {
+          if (privacy === "friends_only" || privacy === "open") {
             const leaderFriends = this.getFriendIds(room.hostUserId);
             if (!leaderFriends.includes(me.userId) && !invitedList.includes(me.userId)) {
               this.sendJson(ws, {
                 type: "ERROR",
-                message: "This squad is Friends-Only. Add the Party Leader as a friend first.",
+                message: "This party is Open to Friends only. Add the Party Leader as a friend first.",
               });
               return;
             }

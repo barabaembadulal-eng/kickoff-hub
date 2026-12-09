@@ -108,28 +108,32 @@ function MmrSparkline({
   const activePt = hoverIdx !== null && coords[hoverIdx] ? coords[hoverIdx] : null;
 
   return (
-    <div className="rounded-lg bg-[#0A0D14] border border-[#1B2232] p-3 space-y-1.5">
-      <div className="flex items-center justify-between text-[10px] gap-2">
-        <span className="font-semibold uppercase tracking-[0.14em] text-[#7D8599] flex items-center gap-1.5 truncate">
+    <div className="rounded-xl bg-[#0A0D14] border border-white/[0.08] p-3 space-y-1.5 min-w-0 overflow-hidden">
+      <div className="flex items-center justify-between text-[10px] gap-2 min-w-0">
+        <span className="font-semibold uppercase tracking-[0.12em] text-[#7D8599] flex items-center gap-1.5 shrink-0">
           <TrendingUp className="w-3 h-3 text-[#D9FF3F] shrink-0" />
           <span>
             {modeLabel} MMR TRACKER ({matchCount} {matchCount === 1 ? "MATCH" : "MATCHES"})
           </span>
         </span>
+        <span className={`font-mono-num font-bold shrink-0 ${totalDelta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+          {totalDelta >= 0 ? `+${totalDelta}` : totalDelta} MMR
+        </span>
+      </div>
+      {/* Fixed-height hover inspection strip — ZERO layout or modal width jitter! */}
+      <div className="h-4 flex items-center text-[10px] font-mono-num truncate text-[#94A3B8]">
         {activePt ? (
-          <span className="font-mono-num font-bold text-white truncate">
-            {activePt.mmr} MMR
+          <span className="truncate">
+            <strong className="text-white">{activePt.mmr} MMR</strong>
             {typeof activePt.delta === "number" && (
-              <span className={`ml-1 ${activePt.delta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
+              <span className={`ml-1 font-bold ${activePt.delta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
                 ({activePt.delta >= 0 ? `+${activePt.delta}` : activePt.delta})
               </span>
             )}
-            <span className="ml-1.5 text-[#8B94A7] font-normal">{activePt.label}</span>
+            <span className="ml-1.5 text-[#8B94A7]">{activePt.label}</span>
           </span>
         ) : (
-          <span className={`font-mono-num font-bold shrink-0 ${totalDelta >= 0 ? "text-emerald-400" : "text-rose-400"}`}>
-            {totalDelta >= 0 ? `+${totalDelta}` : totalDelta} MMR
-          </span>
+          <span className="text-[#5C6578]">Hover any match point to inspect MMR change</span>
         )}
       </div>
 
@@ -398,9 +402,9 @@ export function CompetitorTrackerModal({ entry, isMe, onClose }: CompetitorTrack
               <X className="w-4 h-4" />
             </button>
 
-            <div className="grid grid-cols-1 lg:grid-cols-[1.05fr_1fr] gap-5 items-stretch">
+            <div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1.05fr)_minmax(0,1fr)] gap-5 items-stretch">
               {/* LEFT COLUMN: Interactive Mode-Switchable Identity Card + Per-Mode MMR Graph + Recent Matches */}
-              <div className="flex flex-col gap-4">
+              <div className="flex flex-col gap-4 min-w-0">
                 <motion.div
                   onMouseMove={(e) => {
                     const rect = e.currentTarget.getBoundingClientRect();

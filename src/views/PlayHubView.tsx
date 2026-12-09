@@ -5,10 +5,12 @@ import {
   Check,
   Clock,
   Crosshair,
+  Crown,
   Flame,
   Globe,
   Lock,
   Play,
+  Plus,
   Radio,
   Swords,
   Users,
@@ -356,28 +358,32 @@ export function PlayHubView() {
             <span>Stats</span>
           </button>
 
-          {/* Party Privacy Quick Switch (Invite Only / Friends Only / Open) */}
+          {/* Party Privacy Quick Switch (Invite Only / Open · Friends) */}
           {(!squad || squad.hostUserId === profile?.userId) && (
             <div
               role="group"
               aria-label="Party Privacy"
-              className="inline-flex items-center p-0.5 rounded-md bg-[#11131A] border border-white/[0.08] gap-0.5"
+              className="inline-flex items-center p-0.5 rounded-md bg-[#11131A]/90 border border-white/[0.08] gap-0.5"
             >
               {(
                 [
                   { id: "invite_only" as SquadPrivacy, label: "Invite Only", Icon: Lock },
-                  { id: "friends_only" as SquadPrivacy, label: "Friends", Icon: Users },
-                  { id: "open" as SquadPrivacy, label: "Open", Icon: Globe },
+                  { id: "open" as SquadPrivacy, label: "Open (Friends)", Icon: Users },
+                  { id: "code_join" as SquadPrivacy, label: "Code", Icon: Globe },
                 ] as const
               ).map(({ id, label, Icon }) => {
                 const curPrivacy = squad?.privacy || "invite_only";
-                const active = curPrivacy === id || (id === "open" && curPrivacy === "code_join");
+                const active = curPrivacy === id || (id === "open" && curPrivacy === "friends_only");
                 return (
                   <button
                     key={id}
                     type="button"
                     onClick={() => setSquadPrivacy(id)}
-                    title={`Set Party Privacy: ${label}`}
+                    title={
+                      id === "open"
+                        ? "Open to Friends: all your friends can join your lobby without an invite (strangers blocked)"
+                        : `Set Party Privacy: ${label}`
+                    }
                     className={`h-7 px-2 rounded text-[10px] font-bold flex items-center gap-1 transition-colors ${
                       active
                         ? "bg-[#D9FF3F]/15 text-[#D9FF3F] border border-[#D9FF3F]/45"
@@ -395,7 +401,7 @@ export function PlayHubView() {
           <button
             type="button"
             onClick={() => setFriendsDrawerOpen(true)}
-            className="h-8 px-3 rounded-md bg-[#11131A] hover:bg-[#191D29] border border-white/[0.08] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
+            className="h-8 px-3 rounded-md bg-[#11131A]/90 hover:bg-[#191D29] border border-white/[0.08] text-xs font-medium text-white flex items-center gap-1.5 press-scale"
           >
             <Users className="w-3.5 h-3.5 text-[#8A94A8]" />
             <span>{squad ? `Party ${squad.members.length}/3` : "Party"}</span>
@@ -403,9 +409,10 @@ export function PlayHubView() {
         </div>
       </div>
 
-      {/* MAIN CENTER STAGE: Visual Playlist Cards + Long/Short Toggle + Single Quick Queue Bar */}
-      <div className="flex-1 min-h-0 flex flex-col justify-between px-8 py-6 overflow-y-auto">
-        <div className="max-w-5xl w-full mx-auto space-y-6 my-auto">
+      {/* MAIN CENTER STAGE: 2-Column Premium Obsidian Layout (Queue Stage + Integrated Party Card) */}
+      <div className="flex-1 min-h-0 flex flex-col justify-between px-6 sm:px-8 py-6 overflow-y-auto">
+        <div className="max-w-7xl w-full mx-auto my-auto grid grid-cols-1 xl:grid-cols-[minmax(0,1fr)_320px] gap-6 items-start">
+        <div className="space-y-6 min-w-0">
           {/* Header + Long vs Short Match Selector */}
           <div className="flex items-end justify-between gap-4 flex-wrap">
             <div className="flex items-baseline gap-3">
@@ -572,7 +579,7 @@ export function PlayHubView() {
           </div>
 
           {/* SINGLE PRIMARY QUICK QUEUE ACTION BAR */}
-          <div className="rounded-xl border border-[#23293A] bg-[#0E1119]/95 p-4 sm:p-5 flex flex-col md:flex-row items-center justify-between gap-4">
+          <div className="rounded-xl kh-surface p-4 sm:p-5 flex flex-col md:flex-row items-center justify-between gap-4">
             <div className="flex items-center gap-2.5 flex-wrap min-w-0">
               <Swords className="w-4 h-4 text-[#D9FF3F] shrink-0" />
               <span className="font-fc text-base text-white tracking-wide">
@@ -715,8 +722,111 @@ export function PlayHubView() {
           </div>
         </div>
 
+        {/* RIGHT SIDEBAR: INTEGRATED PARTY PANEL (Matching v3.0 Obsidian Design) */}
+        <aside className="rounded-2xl kh-surface p-5 space-y-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="font-fc text-sm tracking-[0.06em] text-white">
+                PARTY · {squad ? squad.members.length : 1}/3
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFriendsDrawerOpen(true)}
+              className="h-7 px-2.5 rounded-md bg-[#151A26] hover:bg-[#1E2538] border border-white/10 text-[11px] font-bold text-[#D7DCE7] flex items-center gap-1"
+            >
+              <Plus className="w-3 h-3 text-[#D9FF3F]" />
+              <span>Invite</span>
+            </button>
+          </div>
+
+          {/* Party Privacy Control (Invite Only vs Open · Friends) */}
+          {(!squad || squad.hostUserId === profile?.userId) && (
+            <div className="grid grid-cols-2 gap-1.5 p-1 rounded-lg bg-[#090B10] border border-white/[0.07]">
+              {(
+                [
+                  { id: "invite_only" as SquadPrivacy, label: "Invite Only", Icon: Lock },
+                  { id: "open" as SquadPrivacy, label: "Open (Friends)", Icon: Users },
+                ] as const
+              ).map(({ id, label, Icon }) => {
+                const curPrivacy = squad?.privacy || "invite_only";
+                const active = curPrivacy === id || (id === "open" && curPrivacy === "friends_only");
+                return (
+                  <button
+                    key={id}
+                    type="button"
+                    onClick={() => setSquadPrivacy(id)}
+                    className={`h-8 px-2 rounded-md text-[11px] font-bold flex items-center justify-center gap-1.5 transition-colors ${
+                      active
+                        ? "bg-[#D9FF3F]/15 border border-[#D9FF3F]/45 text-[#D9FF3F]"
+                        : "border border-transparent text-[#8A94A8] hover:text-white"
+                    }`}
+                  >
+                    <Icon className="w-3 h-3" />
+                    <span>{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Live Party Roster */}
+          <div className="space-y-2">
+            {(squad?.members ?? [
+              {
+                userId: profile?.userId || "me",
+                displayName: profile?.displayName || "You",
+                avatarColor: "#D9FF3F",
+                ready: true,
+              },
+            ]).map((member) => {
+              const isHostMember = member.userId === (squad?.hostUserId || profile?.userId || "me");
+              return (
+                <div
+                  key={member.userId}
+                  className="p-2.5 rounded-xl bg-[#0B0E16]/90 border border-white/[0.06] flex items-center justify-between gap-2"
+                >
+                  <div className="flex items-center gap-2.5 min-w-0">
+                    <span
+                      className="w-8 h-8 rounded-lg flex items-center justify-center text-xs font-extrabold text-[#080A10] shrink-0"
+                      style={{ backgroundColor: member.avatarColor || "#38BDF8" }}
+                    >
+                      {member.displayName.slice(0, 1).toUpperCase()}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="text-xs font-bold text-white truncate flex items-center gap-1.5">
+                        <span className="truncate">{member.displayName}</span>
+                        {isHostMember && <Crown className="w-3 h-3 text-[#D9FF3F] shrink-0" />}
+                      </div>
+                      <div className="text-[10px] text-[#7D879C]">
+                        {isHostMember ? "Party Leader" : "Party Member"}
+                      </div>
+                    </div>
+                  </div>
+                  <span className="inline-flex items-center gap-1 text-[10px] font-bold text-emerald-400 shrink-0">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />
+                    <span>Ready</span>
+                  </span>
+                </div>
+              );
+            })}
+
+            {(!squad || squad.members.length < 3) && (
+              <button
+                type="button"
+                onClick={() => setFriendsDrawerOpen(true)}
+                className="w-full h-11 rounded-xl border border-dashed border-white/15 hover:border-[#D9FF3F]/45 bg-white/[0.02] hover:bg-white/[0.04] text-xs font-semibold text-[#8A94A8] hover:text-white flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Invite Party Member</span>
+              </button>
+            )}
+          </div>
+        </aside>
+        </div>
+
         {/* SEASON REWARD PROGRESS BAR */}
-        <div className="max-w-5xl w-full mx-auto pt-4 mt-4 border-t border-[#1A1F2B] flex items-center justify-between gap-6 flex-wrap">
+        <div className="max-w-7xl w-full mx-auto pt-4 mt-4 border-t border-white/[0.08] flex items-center justify-between gap-6 flex-wrap">
           <div className="flex items-center gap-2.5">
             <Award className="w-4 h-4" style={{ color: rewardTier.color }} />
             <span className="font-fc text-sm tracking-wide" style={{ color: rewardTier.color }}>

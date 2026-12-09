@@ -49,6 +49,7 @@ export function DiagnosticsModal() {
     try {
       const data = await desktopApi.runPreflightDiagnostics();
       setReport(data);
+      window.dispatchEvent(new CustomEvent("kickoff:preflight-updated", { detail: data }));
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Preflight scan failed.");
     } finally {
@@ -82,6 +83,7 @@ export function DiagnosticsModal() {
     try {
       const res = await desktopApi.runPreflightRepair();
       setReport(res.report);
+      window.dispatchEvent(new CustomEvent("kickoff:preflight-updated", { detail: res.report }));
       if (res.actions.length > 0) {
         toast.success(res.actions[0]);
       }
@@ -162,7 +164,7 @@ export function DiagnosticsModal() {
                       Preflight Engine & Update Log
                     </h2>
                     <span className="px-2 py-0.5 rounded bg-[#1A1F2C] border border-[#2A3142] text-[10px] font-bold text-[#D9FF3F] tabular-nums">
-                      v{report?.appVersion || "3.0.0"}
+                      v{report?.appVersion || "3.1.0"}
                     </span>
                   </div>
                   <p className="text-xs text-[#8D96AA]">

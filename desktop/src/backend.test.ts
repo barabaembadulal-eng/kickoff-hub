@@ -3075,3 +3075,46 @@ test("v3.0.0 sliced assets, Request failed (200) fix, 0s goal replay preservatio
   assert.ok(apiSrc.includes('typeof obj.error === "string"'), "apiFetch must never throw Request failed (200) on valid status payloads");
   assert.ok(workerSrc.includes('"invite_only", "friends_only", "open"'), "Worker must support Open party privacy");
 });
+
+test("v3.1.0 BakkesMod Catalog parser, Friends-only Open privacy, live health badge sync, & MMR hover lock", async () => {
+  const { parseBakkesPluginsCatalogHtml } = await import("./workshopEngine.ts");
+  const sampleHtml = `
+    <a href="/maps/138" class="group">
+      <img src="https://cdn.bakkesplugins.com/uploads/aa314487-preview.jpg"/>
+      <span title="5.0 out of 5">5.0</span>
+      <span>v1.0.0</span>
+      <h2>Ice Rings</h2>
+      <span class="truncate text-sm font-medium" title="Lethamyr">Lethamyr</span>
+    </a>
+  `;
+  const parsed = parseBakkesPluginsCatalogHtml(sampleHtml, []);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].bakkesMapId, "138");
+  assert.equal(parsed[0].title, "Ice Rings");
+  assert.equal(parsed[0].author, "Lethamyr");
+  assert.equal(parsed[0].previewUrl, "https://cdn.bakkesplugins.com/uploads/aa314487-preview.jpg");
+
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  const topBarSrc = fs.readFileSync(path.join(process.cwd(), "src", "components", "TopBroadcastBar.tsx"), "utf8");
+  const trackerSrc = fs.readFileSync(path.join(process.cwd(), "src", "components", "CompetitorTrackerModal.tsx"), "utf8");
+
+  assert.ok(
+    workerSrc.includes('if (privacy === "friends_only" || privacy === "open")'),
+    "Open party privacy must strictly restrict joins to Friends (never strangers)"
+  );
+  assert.ok(
+    daemonSrc.includes('pathname === "/api/workshop/catalog"') &&
+      daemonSrc.includes('pathname === "/api/workshop/download"') &&
+      daemonSrc.includes("ensureWorkshopMapInstalledForJoin("),
+    "daemon must expose BakkesMod catalog search, download, and automatic Party friend map download"
+  );
+  assert.ok(
+    topBarSrc.includes("kickoff:preflight-updated"),
+    "TopBroadcastBar must live-sync preflight status after Diagnostics Re-Scan / Auto-Repair"
+  );
+  assert.ok(
+    trackerSrc.includes("minmax(0,1.05fr)") && trackerSrc.includes("h-4 flex items-center"),
+    "CompetitorTrackerModal must lock grid width so hovering MMR dots causes zero layout jump"
+  );
+});

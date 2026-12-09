@@ -139,7 +139,26 @@ export function App() {
   }, [bootstrap]);
 
   return (
-    <div className="h-screen w-screen flex flex-col overflow-hidden relative bg-[#090A0D]">
+    <div className="h-screen w-screen flex flex-col overflow-hidden relative bg-[#08090D]">
+      {/* Atmospheric Arena Depth Layer (tasteful stadium photography + obsidian vignette + Blue/Orange floodlights) */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none fixed inset-0 z-0 overflow-hidden select-none"
+      >
+        <img
+          src="/assets/v3/banners/arena-midnight.jpg"
+          alt=""
+          className="w-full h-full object-cover opacity-[0.20] scale-105"
+        />
+        <div
+          className="absolute inset-0"
+          style={{
+            background:
+              "radial-gradient(ellipse 60% 45% at 12% 0%, rgba(56,189,248,0.12), transparent 65%), radial-gradient(ellipse 60% 45% at 88% 0%, rgba(251,146,60,0.10), transparent 65%), linear-gradient(180deg, rgba(8,9,13,0.72) 0%, rgba(8,9,13,0.88) 45%, rgba(8,9,13,0.97) 100%)",
+          }}
+        />
+      </div>
+
       <TopBroadcastBar />
 
       <main className="flex-1 min-h-0 relative z-10 overflow-hidden">

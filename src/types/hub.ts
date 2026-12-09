@@ -279,6 +279,14 @@ export interface SquadActiveMatch {
   rocketHostAddress?: string;
   matchPassword?: string;
   rlExpectedPassword?: string;
+  workshopMap?: {
+    mapId?: string;
+    bakkesMapId?: string;
+    title: string;
+    mapFileName?: string;
+    downloadUrl?: string;
+    previewUrl?: string | null;
+  };
   hostPublicUdp?: string;
   hostLanUdp?: string;
   sessionKeyB64?: string;

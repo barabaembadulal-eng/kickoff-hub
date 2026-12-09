@@ -1,7 +1,11 @@
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
 import { sanitizeUe3PlayerName } from "./rlbotClient.ts";
+
+const execFileAsync = promisify(execFile);
 
 export type WorkshopCategory = "rings" | "dribble" | "speedjump" | "training" | "multiplayer" | "other";
 
@@ -19,6 +23,21 @@ export interface WorkshopMapItem {
   previewUrl: string | null;
   localPreviewPath: string | null;
   steamWorkshopId: string | null;
+  bakkesMapId: string | null;
+  downloadUrl: string | null;
+}
+
+export interface BakkesCatalogItem {
+  bakkesMapId: string;
+  title: string;
+  author: string;
+  rating: string;
+  version: string;
+  previewUrl: string | null;
+  category: WorkshopCategory;
+  pageUrl: string;
+  installed: boolean;
+  installedMapId: string | null;
 }
 
 export interface WorkshopConfig {
@@ -32,7 +51,13 @@ interface SteamMetaCacheEntry {
 }
 
 const steamMetaCache = new Map<string, SteamMetaCacheEntry>();
+const catalogCache = new Map<string, { fetchedAt: number; items: BakkesCatalogItem[] }>();
 let lastDiscoveredMaps: WorkshopMapItem[] = [];
+
+export function getManagedWorkshopDir(): string {
+  const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  return path.join(localAppData, "RLBot5", "workshop_maps");
+}
 
 function getWorkshopConfigPath(): string {
   const base = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
@@ -83,7 +108,6 @@ function getSteamWorkshopDirs(): string[] {
     "E:\\SteamLibrary",
   ];
 
-  // Parse libraryfolders.vdf to discover extra Steam drives
   for (const base of ["C:\\Program Files (x86)\\Steam", "C:\\Program Files\\Steam"]) {
     const vdfPath = path.join(base, "steamapps", "libraryfolders.vdf");
     if (fs.existsSync(vdfPath)) {
@@ -116,7 +140,15 @@ export function detectBakkesModWorkshopDirs(): string[] {
   const bmRoot = path.join(appData, "bakkesmod", "bakkesmod");
   const bmCfg = path.join(bmRoot, "cfg", "config.cfg");
 
-  // Parse BakkesMod Workshop Map Loader configured maps path if present
+  // Always ensure Kickoff Hub's cross-platform (Epic + Steam) managed workshop directory exists
+  const managed = getManagedWorkshopDir();
+  try {
+    fs.mkdirSync(managed, { recursive: true });
+    dirs.add(path.normalize(managed));
+  } catch {
+    // ignore
+  }
+
   if (fs.existsSync(bmCfg)) {
     try {
       const raw = fs.readFileSync(bmCfg, "utf8");
@@ -192,6 +224,25 @@ function prettifyMapFileName(fileName: string): string {
     .trim();
 }
 
+function findMapFileRecursive(folderPath: string, depth = 0): string | null {
+  if (depth > 3) return null;
+  let entries: fs.Dirent[];
+  try {
+    entries = fs.readdirSync(folderPath, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const direct = entries.find((e) => e.isFile() && /\.(udk|upk)$/i.test(e.name));
+  if (direct) return path.join(folderPath, direct.name);
+  for (const e of entries) {
+    if (e.isDirectory()) {
+      const nested = findMapFileRecursive(path.join(folderPath, e.name), depth + 1);
+      if (nested) return nested;
+    }
+  }
+  return null;
+}
+
 function scanSingleMapFolder(
   folderPath: string,
   source: "steam" | "bakkesmod" | "custom"
@@ -203,10 +254,10 @@ function scanSingleMapFolder(
     return null;
   }
 
-  const mapFile = entries.find((e) => e.isFile() && /\.(udk|upk)$/i.test(e.name));
-  if (!mapFile) return null;
+  const mapFilePath = findMapFileRecursive(folderPath);
+  if (!mapFilePath) return null;
+  const mapFileName = path.basename(mapFilePath);
 
-  const mapFilePath = path.join(folderPath, mapFile.name);
   let fileSizeBytes = 0;
   try {
     fileSizeBytes = fs.statSync(mapFilePath).size;
@@ -216,12 +267,15 @@ function scanSingleMapFolder(
 
   const folderName = path.basename(folderPath);
   const steamWorkshopId = /^\d{6,12}$/.test(folderName) ? folderName : null;
+  const bmFolderMatch = /^bm-(\d+)$/i.exec(folderName);
+  let bakkesMapId: string | null = bmFolderMatch ? bmFolderMatch[1] : null;
+  let downloadUrl: string | null = null;
+  let remotePreviewUrl: string | null = null;
 
   let title = "";
   let description = "";
-  let author = source === "steam" ? "Steam Workshop" : "BakkesMod Map";
+  let author = source === "steam" ? "Steam Workshop" : "BakkesMod Maps";
 
-  // Check .vdf metadata
   const vdfEntry = entries.find((e) => e.isFile() && e.name.toLowerCase().endsWith(".vdf"));
   if (vdfEntry) {
     try {
@@ -233,36 +287,49 @@ function scanSingleMapFolder(
     }
   }
 
-  // Check BakkesMod Workshop Map Loader .json metadata
   const jsonEntry = entries.find((e) => e.isFile() && e.name.toLowerCase().endsWith(".json"));
   if (jsonEntry) {
     try {
       const parsed = JSON.parse(fs.readFileSync(path.join(folderPath, jsonEntry.name), "utf8")) as {
         Name?: string;
         Title?: string;
+        title?: string;
         Author?: string;
+        author?: string;
         Description?: string;
+        description?: string;
+        bakkesMapId?: string;
+        downloadUrl?: string;
+        previewUrl?: string;
       };
-      if (!title && (parsed.Name || parsed.Title)) title = String(parsed.Name || parsed.Title);
-      if (!description && parsed.Description) description = String(parsed.Description);
-      if (parsed.Author) author = String(parsed.Author);
+      if (!title && (parsed.Name || parsed.Title || parsed.title)) {
+        title = String(parsed.Name || parsed.Title || parsed.title);
+      }
+      if (!description && (parsed.Description || parsed.description)) {
+        description = String(parsed.Description || parsed.description);
+      }
+      if (parsed.Author || parsed.author) author = String(parsed.Author || parsed.author);
+      if (parsed.bakkesMapId) bakkesMapId = String(parsed.bakkesMapId);
+      if (parsed.downloadUrl) downloadUrl = String(parsed.downloadUrl);
+      if (parsed.previewUrl) remotePreviewUrl = String(parsed.previewUrl);
     } catch {
       // ignore
     }
   }
 
-  // Local preview thumbnail
   const previewEntry =
     entries.find((e) => e.isFile() && /^preview\.(png|jpg|jpeg|webp)$/i.test(e.name)) ||
     entries.find((e) => e.isFile() && /\.(png|jpg|jpeg|webp)$/i.test(e.name));
   const localPreviewPath = previewEntry ? path.join(folderPath, previewEntry.name) : null;
 
-  const id = steamWorkshopId
-    ? `steam-${steamWorkshopId}`
-    : `${source}-${Buffer.from(mapFilePath.toLowerCase()).toString("base64url").slice(0, 18)}`;
+  const id = bakkesMapId
+    ? `bm-${bakkesMapId}`
+    : steamWorkshopId
+      ? `steam-${steamWorkshopId}`
+      : `${source}-${Buffer.from(mapFilePath.toLowerCase()).toString("base64url").slice(0, 18)}`;
 
   if (!title) {
-    title = prettifyMapFileName(mapFile.name) || folderName;
+    title = prettifyMapFileName(mapFileName) || folderName;
   }
 
   const byMatch = title.match(/\s+[-–]\s*by\s+(.+)$/i);
@@ -273,17 +340,21 @@ function scanSingleMapFolder(
   return {
     id,
     title,
-    description: description || "Custom Rocket League Workshop map ready for Solo or Party play.",
+    description: description || "Installed Rocket League Workshop map (Epic & Steam compatible).",
     author,
-    category: inferWorkshopCategory(title, description, mapFile.name),
+    category: inferWorkshopCategory(title, description, mapFileName),
     source,
     mapFilePath,
-    mapFileName: mapFile.name,
+    mapFileName,
     folderPath,
     fileSizeBytes,
-    previewUrl: localPreviewPath ? `/api/workshop/thumb?id=${encodeURIComponent(id)}` : null,
+    previewUrl: localPreviewPath
+      ? `/api/workshop/thumb?id=${encodeURIComponent(id)}`
+      : remotePreviewUrl,
     localPreviewPath,
     steamWorkshopId,
+    bakkesMapId,
+    downloadUrl,
   };
 }
 
@@ -291,17 +362,16 @@ async function enrichSteamWorkshopMetadata(maps: WorkshopMapItem[]): Promise<voi
   const needsFetch = maps.filter(
     (m) =>
       m.steamWorkshopId &&
-      (!steamMetaCache.has(m.steamWorkshopId) &&
-        (!m.localPreviewPath || m.title === prettifyMapFileName(m.mapFileName)))
+      !steamMetaCache.has(m.steamWorkshopId) &&
+      (!m.localPreviewPath || m.title === prettifyMapFileName(m.mapFileName))
   );
 
-  // Apply already-cached entries first
   for (const m of maps) {
     if (!m.steamWorkshopId) continue;
     const cached = steamMetaCache.get(m.steamWorkshopId);
     if (cached) {
       if (cached.title) m.title = cached.title;
-      if (cached.description && m.description.startsWith("Custom Rocket League Workshop")) {
+      if (cached.description && m.description.startsWith("Installed Rocket League Workshop")) {
         m.description = cached.description;
       }
       if (!m.previewUrl && cached.previewUrl) m.previewUrl = cached.previewUrl;
@@ -359,7 +429,7 @@ async function enrichSteamWorkshopMetadata(maps: WorkshopMapItem[]): Promise<voi
       }
     }
   } catch {
-    // Offline or Steam rate-limited — local metadata still works cleanly
+    // Offline or Steam rate-limited
   }
 }
 
@@ -379,8 +449,9 @@ export async function discoverWorkshopMaps(): Promise<{
     roots.push({ path: norm, source });
   };
 
-  for (const d of getSteamWorkshopDirs()) pushRoot(d, "steam");
+  // Scan BakkesMod / Kickoff Hub cross-platform folders FIRST (works for Epic Games + Steam!)
   for (const d of detectBakkesModWorkshopDirs()) pushRoot(d, "bakkesmod");
+  for (const d of getSteamWorkshopDirs()) pushRoot(d, "steam");
   for (const d of cfg.customFolders) pushRoot(d, "custom");
 
   const maps: WorkshopMapItem[] = [];
@@ -394,7 +465,6 @@ export async function discoverWorkshopMaps(): Promise<{
       continue;
     }
 
-    // Direct .udk/.upk files sitting inside the root folder itself
     for (const e of entries) {
       if (e.isFile() && /\.(udk|upk)$/i.test(e.name)) {
         const full = path.join(root.path, e.name);
@@ -409,8 +479,8 @@ export async function discoverWorkshopMaps(): Promise<{
         maps.push({
           id: `${root.source}-${Buffer.from(key).toString("base64url").slice(0, 18)}`,
           title,
-          description: "Custom Rocket League Workshop map ready for Solo or Party play.",
-          author: root.source === "bakkesmod" ? "BakkesMod Map" : "Custom Map",
+          description: "Installed Rocket League Workshop map (Epic & Steam compatible).",
+          author: root.source === "bakkesmod" ? "BakkesMod Maps" : "Custom Map",
           category: inferWorkshopCategory(title, "", e.name),
           source: root.source,
           mapFilePath: full,
@@ -420,11 +490,12 @@ export async function discoverWorkshopMaps(): Promise<{
           previewUrl: null,
           localPreviewPath: null,
           steamWorkshopId: null,
+          bakkesMapId: null,
+          downloadUrl: null,
         });
       }
     }
 
-    // Subfolders (Steam Workshop IDs & BakkesMod WorkshopMapLoader map folders)
     for (const e of entries) {
       if (!e.isDirectory()) continue;
       const item = scanSingleMapFolder(path.join(root.path, e.name), root.source);
@@ -446,9 +517,338 @@ export function getDiscoveredWorkshopMapById(id: string): WorkshopMapItem | null
   return lastDiscoveredMaps.find((m) => m.id === id) || null;
 }
 
+function decodeHtmlEntities(s: string): string {
+  return s
+    .replace(/&amp;/g, "&")
+    .replace(/&quot;/g, '"')
+    .replace(/&#x27;|&#39;/g, "'")
+    .replace(/&lt;/g, "<")
+    .replace(/&gt;/g, ">")
+    .trim();
+}
+
+/**
+ * Parses real Workshop map cards from the official BakkesMod Maps catalog (https://bakkesplugins.com/maps).
+ * Zero fake maps — every entry has real Workshop screenshots and official CDN .zip downloads.
+ */
+export function parseBakkesPluginsCatalogHtml(
+  html: string,
+  installedMaps: WorkshopMapItem[] = []
+): BakkesCatalogItem[] {
+  const items: BakkesCatalogItem[] = [];
+  const seen = new Set<string>();
+  const cardRe = /href="\/maps\/(\d+)"([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+
+  while ((m = cardRe.exec(html)) !== null) {
+    const bakkesMapId = m[1];
+    if (seen.has(bakkesMapId)) continue;
+    const block = m[2] || "";
+    const titleMatch = block.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
+    if (!titleMatch) continue;
+    seen.add(bakkesMapId);
+
+    const title = decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, ""));
+    const imgMatch = block.match(/src="(https:\/\/cdn\.bakkesplugins\.com\/uploads\/[^"]+)"/i);
+    const previewUrl = imgMatch ? imgMatch[1] : null;
+    const ratingMatch = block.match(/title="([0-9.]+)\s+out of 5"/i);
+    const rating = ratingMatch ? ratingMatch[1] : "";
+    const verMatch = block.match(/>(v[0-9][0-9a-zA-Z._-]*)<\/span>/i);
+    const version = verMatch ? verMatch[1] : "";
+    const authorMatch = block.match(/class="truncate text-sm font-medium"[^>]*title="([^"]+)"/i);
+    const author = authorMatch ? decodeHtmlEntities(authorMatch[1]) : "Community Creator";
+
+    const installedMatch = installedMaps.find(
+      (im) =>
+        im.bakkesMapId === bakkesMapId ||
+        im.title.toLowerCase() === title.toLowerCase()
+    );
+
+    items.push({
+      bakkesMapId,
+      title,
+      author,
+      rating,
+      version,
+      previewUrl,
+      category: inferWorkshopCategory(title, "", title),
+      pageUrl: `https://bakkesplugins.com/maps/${bakkesMapId}`,
+      installed: Boolean(installedMatch),
+      installedMapId: installedMatch ? installedMatch.id : null,
+    });
+  }
+  return items;
+}
+
+export async function searchBakkesPluginsCatalog(
+  query = "",
+  page = 1
+): Promise<BakkesCatalogItem[]> {
+  const cleanQ = String(query || "").trim();
+  const safePage = Math.max(1, Math.min(20, Math.floor(Number(page) || 1)));
+  const cacheKey = `${cleanQ.toLowerCase()}|${safePage}`;
+
+  const installed = lastDiscoveredMaps.length > 0 ? lastDiscoveredMaps : (await discoverWorkshopMaps()).maps;
+
+  const cached = catalogCache.get(cacheKey);
+  if (cached && Date.now() - cached.fetchedAt < 3 * 60_000) {
+    // Re-sync installed flags against latest local scan
+    return cached.items.map((item) => {
+      const hit = installed.find(
+        (im) => im.bakkesMapId === item.bakkesMapId || im.title.toLowerCase() === item.title.toLowerCase()
+      );
+      return {
+        ...item,
+        installed: Boolean(hit),
+        installedMapId: hit ? hit.id : null,
+      };
+    });
+  }
+
+  const params = new URLSearchParams();
+  if (cleanQ) params.set("q", cleanQ);
+  if (safePage > 1) params.set("page", String(safePage));
+  const url = `https://bakkesplugins.com/maps${params.toString() ? `?${params.toString()}` : ""}`;
+
+  const res = await fetch(url, {
+    headers: { "User-Agent": "KickoffHub/3.1.0 (BakkesMod Workshop Browser)" },
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!res.ok) {
+    throw new Error(`BakkesPlugins catalog returned HTTP ${res.status}`);
+  }
+  const html = await res.text();
+  const items = parseBakkesPluginsCatalogHtml(html, installed);
+  catalogCache.set(cacheKey, { fetchedAt: Date.now(), items });
+  return items;
+}
+
+export async function resolveBakkesMapDownloadInfo(bakkesMapId: string): Promise<{
+  bakkesMapId: string;
+  title: string;
+  downloadUrl: string;
+  previewUrl: string | null;
+}> {
+  const cleanId = String(bakkesMapId || "").replace(/[^0-9]/g, "");
+  if (!cleanId) throw new Error("Invalid BakkesPlugins map ID.");
+
+  const res = await fetch(`https://bakkesplugins.com/maps/${cleanId}`, {
+    headers: { "User-Agent": "KickoffHub/3.1.0" },
+    signal: AbortSignal.timeout(7000),
+  });
+  if (!res.ok) {
+    throw new Error(`BakkesPlugins map #${cleanId} returned HTTP ${res.status}`);
+  }
+  const html = await res.text();
+  const zipMatch = html.match(/https:\/\/cdn\.bakkesplugins\.com\/uploads\/[^\s"'\\<>]+\.zip/i);
+  if (!zipMatch) {
+    throw new Error(`No downloadable .zip archive found on BakkesPlugins map #${cleanId}.`);
+  }
+  const titleMatch = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
+  const imgMatch = html.match(/https:\/\/cdn\.bakkesplugins\.com\/uploads\/[^\s"'\\<>]+\.(?:jpg|jpeg|png|webp)/i);
+
+  return {
+    bakkesMapId: cleanId,
+    title: titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, "")) : `Workshop Map #${cleanId}`,
+    downloadUrl: zipMatch[0],
+    previewUrl: imgMatch ? imgMatch[0] : null,
+  };
+}
+
+/**
+ * Downloads and extracts a BakkesPlugins Workshop map .zip into %LOCALAPPDATA%\RLBot5\workshop_maps\bm-<id>
+ * so BOTH Epic Games and Steam players can host & join it with zero Steam Workshop dependency!
+ */
+export async function downloadAndInstallBakkesMap(opts: {
+  bakkesMapId?: string;
+  downloadUrl?: string;
+  title?: string;
+  author?: string;
+  previewUrl?: string | null;
+  onProgress?: (percent: number, message: string) => void;
+}): Promise<WorkshopMapItem> {
+  let bakkesMapId = String(opts.bakkesMapId || "").replace(/[^0-9]/g, "");
+  let downloadUrl = String(opts.downloadUrl || "").trim();
+  let title = String(opts.title || "").trim();
+  let previewUrl = opts.previewUrl || null;
+
+  if (!downloadUrl && bakkesMapId) {
+    opts.onProgress?.(8, "Resolving BakkesPlugins CDN download link...");
+    const resolved = await resolveBakkesMapDownloadInfo(bakkesMapId);
+    downloadUrl = resolved.downloadUrl;
+    if (!title) title = resolved.title;
+    if (!previewUrl) previewUrl = resolved.previewUrl;
+  }
+
+  if (!downloadUrl || !downloadUrl.startsWith("https://cdn.bakkesplugins.com/")) {
+    throw new Error("Only verified https://cdn.bakkesplugins.com/ workshop archives are allowed.");
+  }
+
+  const folderSlug = bakkesMapId
+    ? `bm-${bakkesMapId}`
+    : `bm-${Buffer.from(downloadUrl).toString("base64url").slice(0, 12)}`;
+  const targetDir = path.join(getManagedWorkshopDir(), folderSlug);
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  const zipPath = path.join(os.tmpdir(), `kickoff_ws_${folderSlug}_${Date.now()}.zip`);
+  opts.onProgress?.(15, `Downloading ${title || "Workshop map"}...`);
+
+  const res = await fetch(downloadUrl, {
+    redirect: "follow",
+    headers: { "User-Agent": "KickoffHub/3.1.0" },
+  });
+  if (!res.ok || !res.body) {
+    throw new Error(`Workshop download failed (HTTP ${res.status})`);
+  }
+  const totalBytes = Number(res.headers.get("content-length") || 0);
+  const out = fs.createWriteStream(zipPath);
+  const reader = res.body.getReader();
+  let gotBytes = 0;
+  let lastEmit = 0;
+
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (value) {
+        out.write(Buffer.from(value));
+        gotBytes += value.byteLength;
+        const now = Date.now();
+        if (now - lastEmit >= 120) {
+          lastEmit = now;
+          const pct = totalBytes > 0 ? Math.min(82, 15 + Math.round((gotBytes / totalBytes) * 67)) : 50;
+          const mb = (gotBytes / (1024 * 1024)).toFixed(1);
+          opts.onProgress?.(pct, `Downloading ${title || "Workshop map"} (${mb} MB)...`);
+        }
+      }
+    }
+  } finally {
+    await new Promise((resolve) => out.end(resolve));
+  }
+
+  opts.onProgress?.(86, "Extracting Workshop map archive...");
+  const escZip = zipPath.replace(/'/g, "''");
+  const escDest = targetDir.replace(/'/g, "''");
+  await execFileAsync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `Expand-Archive -LiteralPath '${escZip}' -DestinationPath '${escDest}' -Force; Get-ChildItem -Path '${escDest}' -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue`,
+    ],
+    { windowsHide: true, timeout: 60_000 }
+  );
+
+  try {
+    fs.unlinkSync(zipPath);
+  } catch {}
+
+  // Download real preview screenshot locally if provided
+  if (previewUrl && previewUrl.startsWith("https://")) {
+    try {
+      const pRes = await fetch(previewUrl, { signal: AbortSignal.timeout(5000) });
+      if (pRes.ok) {
+        const buf = Buffer.from(await pRes.arrayBuffer());
+        fs.writeFileSync(path.join(targetDir, "preview.jpg"), buf);
+      }
+    } catch {
+      // ignore preview download failure
+    }
+  }
+
+  // Persist metadata.json so both Epic & Steam friends can auto-sync this exact map
+  try {
+    fs.writeFileSync(
+      path.join(targetDir, "metadata.json"),
+      JSON.stringify(
+        {
+          title: title || folderSlug,
+          author: opts.author || "BakkesMod Maps",
+          bakkesMapId: bakkesMapId || undefined,
+          downloadUrl,
+          previewUrl,
+          installedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+  } catch {}
+
+  opts.onProgress?.(96, "Refreshing Workshop library...");
+  const refreshed = await discoverWorkshopMaps();
+  const installed =
+    refreshed.maps.find((m) => (bakkesMapId && m.bakkesMapId === bakkesMapId) || m.folderPath === targetDir) ||
+    scanSingleMapFolder(targetDir, "bakkesmod");
+  if (!installed) {
+    throw new Error("Map archive extracted, but no .udk or .upk map file was found inside.");
+  }
+  opts.onProgress?.(100, `Installed ${installed.title}!`);
+  return installed;
+}
+
+/**
+ * Called automatically on Party Friends' PCs when the Party Leader queues a Workshop map!
+ * Checks local Epic/Steam Workshop folders first; if missing, auto-downloads from BakkesPlugins CDN.
+ */
+export async function ensureWorkshopMapInstalledForJoin(req: {
+  mapId?: string;
+  bakkesMapId?: string;
+  downloadUrl?: string;
+  mapFileName?: string;
+  title?: string;
+  previewUrl?: string | null;
+  onProgress?: (percent: number, message: string) => void;
+}): Promise<WorkshopMapItem | null> {
+  const { maps } = await discoverWorkshopMaps();
+  const match = maps.find(
+    (m) =>
+      (req.bakkesMapId && m.bakkesMapId === req.bakkesMapId) ||
+      (req.mapId && m.id === req.mapId) ||
+      (req.mapFileName && m.mapFileName.toLowerCase() === req.mapFileName.toLowerCase()) ||
+      (req.title && m.title.toLowerCase() === req.title.toLowerCase())
+  );
+  if (match) return match;
+
+  // Not installed locally yet -> auto-download from BakkesPlugins CDN (works on Epic + Steam!)
+  if (req.downloadUrl || req.bakkesMapId) {
+    return await downloadAndInstallBakkesMap({
+      bakkesMapId: req.bakkesMapId,
+      downloadUrl: req.downloadUrl,
+      title: req.title,
+      previewUrl: req.previewUrl,
+      onProgress: req.onProgress,
+    });
+  }
+
+  // Fallback: search BakkesPlugins catalog by exact title to find the CDN archive for Epic friends!
+  if (req.title) {
+    try {
+      const results = await searchBakkesPluginsCatalog(req.title, 1);
+      const best =
+        results.find((r) => r.title.toLowerCase() === req.title!.toLowerCase()) || results[0];
+      if (best) {
+        return await downloadAndInstallBakkesMap({
+          bakkesMapId: best.bakkesMapId,
+          title: best.title,
+          author: best.author,
+          previewUrl: best.previewUrl,
+          onProgress: req.onProgress,
+        });
+      }
+    } catch {
+      // ignore search failure
+    }
+  }
+  return null;
+}
+
 /**
  * Builds the Unreal Engine 3 `open` command for a local Workshop .udk/.upk map.
- * Supports both Solo Freeplay and Multiplayer LAN Listen Server (Port 7777).
+ * Launches directly through RLBot's No-EAC local LAN server (works on BOTH Epic Games and Steam —
+ * NEVER opens via Steam Workshop!).
  */
 export function buildWorkshopHostCommand(
   mapFilePath: string,
@@ -458,7 +858,6 @@ export function buildWorkshopHostCommand(
     unlimitedBoost?: boolean;
   }
 ): string {
-  // UE3 open command accepts forward slashes cleanly without path escaping issues
   const normalized = mapFilePath.replace(/\\/g, "/");
   const tags = ["BotsNone", "PlayerCount8", "UnlimitedTime", "Freeplay"];
   if (opts.unlimitedBoost !== false) tags.push("UnlimitedBoost");

@@ -81,21 +81,29 @@ export function TopBroadcastBar() {
     }
   };
 
-  const [appVersion, setAppVersion] = useState("3.0.0");
+  const [appVersion, setAppVersion] = useState("3.1.0");
   const [preflightOk, setPreflightOk] = useState<boolean | null>(null);
 
   useEffect(() => {
     let active = true;
+    const applyReport = (rep: { appVersion?: string; healthy?: boolean; failCount?: number }) => {
+      if (!active || !rep) return;
+      if (rep.appVersion) setAppVersion(rep.appVersion);
+      setPreflightOk(typeof rep.healthy === "boolean" ? rep.healthy : (rep.failCount ?? 0) === 0);
+    };
     desktopApi
       .runPreflightDiagnostics()
-      .then((rep) => {
-        if (!active) return;
-        if (rep.appVersion) setAppVersion(rep.appVersion);
-        setPreflightOk(typeof rep.healthy === "boolean" ? rep.healthy : rep.failCount === 0);
-      })
+      .then(applyReport)
       .catch(() => {});
+
+    const onUpdated = (evt: Event) => {
+      const detail = (evt as CustomEvent<{ appVersion?: string; healthy?: boolean; failCount?: number }>).detail;
+      if (detail) applyReport(detail);
+    };
+    window.addEventListener("kickoff:preflight-updated", onUpdated);
     return () => {
       active = false;
+      window.removeEventListener("kickoff:preflight-updated", onUpdated);
     };
   }, []);
 
@@ -104,7 +112,7 @@ export function TopBroadcastBar() {
   };
 
   return (
-    <header className="h-14 px-6 flex items-center justify-between border-b border-[#1E222E] bg-[#0B0C10] shrink-0 z-30">
+    <header className="h-14 px-6 flex items-center justify-between border-b border-white/[0.08] bg-[#0B0C10]/90 backdrop-blur-md shrink-0 z-30 shadow-[0_4px_24px_rgba(0,0,0,0.45)]">
       {/* Left: Stark FC27 x RL Brand + Version/Diagnostics Pill + Clean Underline Tabs */}
       <div className="flex items-center gap-6 h-full min-w-0">
         <div className="flex items-center gap-2.5 shrink-0">

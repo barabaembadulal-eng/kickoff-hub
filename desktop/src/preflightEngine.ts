@@ -678,6 +678,17 @@ export interface ChangelogReleaseEntry {
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
   {
+    version: "3.1.0",
+    title: "Premium Obsidian UI Depth, Custom Studio Revamp & Live BakkesMod Workshop Downloader",
+    publishedAt: "2026-12-09",
+    highlights: [
+      "Connected Workshop Maps directly to the real BakkesMod Maps catalog (bakkesplugins.com/maps) with real screenshots, live search, 1-click Epic+Steam downloading, and automatic Party friend map auto-download on launch.",
+      "Redesigned the app with layered atmospheric stadium depth, 2-column Play Hub with integrated Party card, and an overhauled 3-column Custom Match Studio.",
+      "Fixed MMR curve hover width jump in Player Profile cards, instant live top-bar health sync after Auto-Repair, and enforced Open party privacy to Friends only (never strangers).",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v3.1.0",
+  },
+  {
     version: "3.0.0",
     title: "Obsidian v3.0 UI Revamp, Custom Rank Crests, Party Privacy & 0-Second Replay Fix",
     publishedAt: "2026-12-09",

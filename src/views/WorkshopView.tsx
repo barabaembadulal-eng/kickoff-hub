@@ -1,11 +1,16 @@
 import { useEffect, useMemo, useState } from "react";
 import {
+  CheckCircle2,
+  CloudDownload,
+  Download,
   FolderPlus,
   Gamepad2,
+  Globe,
   Map as MapIcon,
   Play,
   RefreshCw,
   Search,
+  Star,
   Trash2,
   Users,
   Zap,
@@ -15,7 +20,9 @@ import { desktopApi } from "../lib/api";
 import { useHubStore } from "../store/hubStore";
 
 type WorkshopMap = Awaited<ReturnType<typeof desktopApi.getWorkshopMaps>>["maps"][number];
+type CatalogMap = Awaited<ReturnType<typeof desktopApi.searchWorkshopCatalog>>["items"][number];
 type CategoryFilter = "all" | WorkshopMap["category"];
+type WorkshopTab = "installed" | "catalog";
 
 const CATEGORY_TABS: Array<{ id: CategoryFilter; label: string }> = [
   { id: "all", label: "ALL MAPS" },
@@ -24,17 +31,10 @@ const CATEGORY_TABS: Array<{ id: CategoryFilter; label: string }> = [
   { id: "speedjump", label: "SPEED JUMP" },
   { id: "training", label: "TRAINING" },
   { id: "multiplayer", label: "MULTIPLAYER" },
-  { id: "other", label: "CUSTOM" },
+  { id: "other", label: "OTHER" },
 ];
 
-function getFallbackWorkshopBanner(cat: WorkshopMap["category"]): string {
-  if (cat === "rings") return "/assets/v3/banners/workshop-rings.jpg";
-  if (cat === "speedjump") return "/assets/v3/banners/workshop-speedjump.jpg";
-  if (cat === "dribble") return "/assets/v3/banners/workshop-dribble.jpg";
-  if (cat === "training") return "/assets/v3/banners/workshop-training.jpg";
-  if (cat === "multiplayer") return "/assets/v3/banners/arena-twilight.jpg";
-  return "/assets/v3/banners/arena-midnight.jpg";
-}
+const QUICK_CATALOG_QUERIES = ["rings", "dribble", "speed jump", "aim", "air dribble", "parkour"];
 
 function formatBytes(bytes: number): string {
   if (!bytes || bytes <= 0) return "";
@@ -43,7 +43,16 @@ function formatBytes(bytes: number): string {
 }
 
 export function WorkshopView() {
-  const { profile, squad, signalingUrl, safety, setEacModalOpen } = useHubStore();
+  const {
+    profile,
+    squad,
+    signalingUrl,
+    safety,
+    setEacModalOpen,
+    broadcastWorkshopMatchToParty,
+  } = useHubStore();
+
+  const [tab, setTab] = useState<WorkshopTab>("installed");
   const [maps, setMaps] = useState<WorkshopMap[]>([]);
   const [roots, setRoots] = useState<Array<{ path: string; source: string }>>([]);
   const [customFolders, setCustomFolders] = useState<string[]>([]);
@@ -54,6 +63,13 @@ export function WorkshopView() {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [unlimitedBoost, setUnlimitedBoost] = useState(true);
+
+  // Live BakkesMod Maps Catalog (https://bakkesplugins.com/maps) — works for BOTH Epic Games & Steam!
+  const [catalogQuery, setCatalogQuery] = useState("");
+  const [catalogItems, setCatalogItems] = useState<CatalogMap[]>([]);
+  const [catalogLoading, setCatalogLoading] = useState(false);
+  const [catalogWarning, setCatalogWarning] = useState<string | null>(null);
+  const [downloadingId, setDownloadingId] = useState<string | null>(null);
 
   const loadMaps = async () => {
     setLoading(true);
@@ -69,9 +85,29 @@ export function WorkshopView() {
     }
   };
 
+  const runCatalogSearch = async (q: string) => {
+    setCatalogLoading(true);
+    setCatalogWarning(null);
+    try {
+      const res = await desktopApi.searchWorkshopCatalog(q, 1);
+      setCatalogItems(res.items || []);
+      if (res.warning) setCatalogWarning(res.warning);
+    } catch (err) {
+      setCatalogWarning(err instanceof Error ? err.message : "Could not reach BakkesMod catalog.");
+    } finally {
+      setCatalogLoading(false);
+    }
+  };
+
   useEffect(() => {
     loadMaps();
   }, []);
+
+  useEffect(() => {
+    if (tab === "catalog" && catalogItems.length === 0 && !catalogLoading) {
+      runCatalogSearch(catalogQuery);
+    }
+  }, [tab]);
 
   const filteredMaps = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -120,6 +156,38 @@ export function WorkshopView() {
     }
   };
 
+  const handleDownloadCatalogMap = async (item: CatalogMap, autoLaunchSolo = false) => {
+    setDownloadingId(item.bakkesMapId);
+    toast.info(`Downloading "${item.title}" from BakkesMod CDN (Epic & Steam ready)...`);
+    try {
+      const res = await desktopApi.downloadWorkshopMap({
+        bakkesMapId: item.bakkesMapId,
+        title: item.title,
+        author: item.author,
+        previewUrl: item.previewUrl,
+      });
+      setMaps(res.maps || []);
+      setCatalogItems((prev) =>
+        prev.map((c) =>
+          c.bakkesMapId === item.bakkesMapId
+            ? { ...c, installed: true, installedMapId: res.map.id }
+            : c
+        )
+      );
+      toast.success(`Installed "${res.map.title}"!`);
+      if (autoLaunchSolo && res.map) {
+        const installedObj = (res.maps || []).find((m) => m.id === res.map.id);
+        if (installedObj) {
+          await handleLaunch(installedObj, false);
+        }
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Download failed.");
+    } finally {
+      setDownloadingId(null);
+    }
+  };
+
   const handleLaunch = async (map: WorkshopMap, multiplayer: boolean) => {
     if (!safety.safeToLaunchOffline) {
       setEacModalOpen(true);
@@ -141,13 +209,31 @@ export function WorkshopView() {
         return;
       }
       if (multiplayer) {
-        toast.success(
-          partyPeers.length > 0
-            ? `Hosting "${map.title}" on your local server for ${partyPeers.length + 1} players!`
-            : `Hosting "${map.title}" on LAN port 7777 — invite friends to your Party to join!`
-        );
+        if (partyPeers.length > 0) {
+          broadcastWorkshopMatchToParty({
+            matchId: res.matchId,
+            mapId: res.mapId,
+            mapTitle: res.mapTitle,
+            mapFileName: res.mapFileName,
+            bakkesMapId: res.bakkesMapId,
+            downloadUrl: res.downloadUrl,
+            previewUrl: res.previewUrl,
+            matchPassword: res.matchPassword,
+            rlExpectedPassword: res.rlExpectedPassword,
+            hostPublicUdp: res.hostPublicUdp,
+            hostLanUdp: res.hostLanUdp,
+            sessionKeyB64: res.sessionKeyB64,
+          });
+          toast.success(
+            `Hosting "${map.title}" on your LAN server — party members will auto-download if needed and join!`
+          );
+        } else {
+          toast.success(
+            `Hosting "${map.title}" on your private LAN server (Port 7777) — invite friends to join!`
+          );
+        }
       } else {
-        toast.success(`Loaded "${map.title}" in Solo Freeplay!`);
+        toast.success(`Loaded "${map.title}" on local No-EAC server (Epic & Steam compatible).`);
       }
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Workshop map launch failed.");
@@ -157,33 +243,64 @@ export function WorkshopView() {
   };
 
   return (
-    <div className="h-full overflow-y-auto px-6 py-5 bg-[#090A0D]">
+    <div className="h-full overflow-y-auto px-6 py-5">
       <div className="max-w-7xl mx-auto space-y-5">
-        {/* Header + Search + Controls */}
+        {/* Top Header */}
         <div className="flex flex-wrap items-center justify-between gap-4">
           <div>
             <div className="flex items-center gap-2.5">
               <MapIcon className="w-5 h-5 text-[#D9FF3F]" />
-              <h1 className="font-fc text-xl tracking-[0.04em] text-white uppercase">
+              <h1 className="font-fc text-2xl tracking-[0.03em] text-white uppercase">
                 Workshop Maps
               </h1>
-              <span className="px-2 py-0.5 rounded bg-[#141822] border border-[#252B3B] text-[11px] font-bold text-[#D9FF3F] tabular-nums">
+              <span className="px-2.5 py-0.5 rounded-md bg-[#11141E]/90 border border-white/10 text-[11px] font-bold text-[#D9FF3F] tabular-nums">
                 {maps.length} INSTALLED
               </span>
+              <span className="px-2 py-0.5 rounded-md bg-sky-500/15 border border-sky-400/30 text-[10px] font-bold uppercase text-sky-300">
+                Epic &amp; Steam Ready
+              </span>
             </div>
-            <p className="text-xs text-[#8D96AA] mt-1">
-              Connected to Steam Workshop &amp; BakkesMod Workshop Map Loader · play Solo or host with Friends on your PC
+            <p className="text-xs text-[#94A0B8] mt-1">
+              Real BakkesMod Workshop Catalog &amp; local library · launches on your private LAN server with automatic friend map sync
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Sub-Tab Toggle: Installed vs BakkesMod Catalog Search */}
+            <div className="inline-flex p-1 rounded-lg bg-[#0E1119] border border-white/10 gap-1">
+              <button
+                type="button"
+                onClick={() => setTab("installed")}
+                className={`h-7 px-3 rounded-md text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                  tab === "installed"
+                    ? "bg-[#D9FF3F] text-[#090A0D]"
+                    : "text-[#94A0B8] hover:text-white"
+                }`}
+              >
+                <Gamepad2 className="w-3.5 h-3.5" />
+                <span>My Maps ({maps.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTab("catalog")}
+                className={`h-7 px-3 rounded-md text-xs font-bold flex items-center gap-1.5 transition-colors ${
+                  tab === "catalog"
+                    ? "bg-[#D9FF3F] text-[#090A0D]"
+                    : "text-[#94A0B8] hover:text-white"
+                }`}
+              >
+                <Globe className="w-3.5 h-3.5" />
+                <span>Browse &amp; Download</span>
+              </button>
+            </div>
+
             <button
               type="button"
               onClick={() => setUnlimitedBoost((v) => !v)}
               className={`h-9 px-3 rounded-lg border text-xs font-bold flex items-center gap-1.5 transition-colors ${
                 unlimitedBoost
                   ? "bg-[#D9FF3F]/15 border-[#D9FF3F]/45 text-[#D9FF3F]"
-                  : "bg-[#12151E] border-[#242A3A] text-[#9AA3B5]"
+                  : "bg-[#11141E] border-white/10 text-[#9AA3B5]"
               }`}
             >
               <Zap className="w-3.5 h-3.5" />
@@ -193,37 +310,36 @@ export function WorkshopView() {
             <button
               type="button"
               onClick={() => setShowFolders((v) => !v)}
-              className="h-9 px-3 rounded-lg bg-[#12151E] hover:bg-[#191E2B] border border-[#242A3A] text-xs font-semibold text-[#D3DAE8] flex items-center gap-1.5"
+              className="h-9 px-3 rounded-lg bg-[#11141E] hover:bg-[#191E2D] border border-white/10 text-xs font-semibold text-[#D3DAE8] flex items-center gap-1.5"
             >
               <FolderPlus className="w-3.5 h-3.5 text-[#38BDF8]" />
-              <span>BakkesMod Folders ({roots.length})</span>
+              <span>Folders ({roots.length})</span>
             </button>
 
             <button
               type="button"
-              onClick={loadMaps}
-              disabled={loading}
-              className="h-9 px-3 rounded-lg bg-[#12151E] hover:bg-[#191E2B] border border-[#242A3A] text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-50"
+              onClick={() => (tab === "installed" ? loadMaps() : runCatalogSearch(catalogQuery))}
+              disabled={loading || catalogLoading}
+              className="h-9 px-3 rounded-lg bg-[#11141E] hover:bg-[#191E2D] border border-white/10 text-xs font-semibold text-white flex items-center gap-1.5 disabled:opacity-50"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? "animate-spin" : ""}`} />
-              <span>Refresh</span>
+              <RefreshCw className={`w-3.5 h-3.5 ${loading || catalogLoading ? "animate-spin" : ""}`} />
             </button>
           </div>
         </div>
 
-        {/* BakkesMod / Custom Folder Manager Drawer */}
+        {/* Folder Manager Drawer */}
         {showFolders && (
-          <div className="p-4 rounded-xl bg-[#0F121A] border border-[#222838] space-y-3">
+          <div className="p-4 rounded-xl kh-surface space-y-3">
             <div className="text-xs font-bold text-white uppercase tracking-wider">
-              Connected Workshop Directories (Steam + BakkesMod Map Loader)
+              Connected Local Workshop Directories (Epic + BakkesMod + Steam)
             </div>
             <div className="flex flex-wrap gap-2">
               {roots.map((r) => (
                 <div
                   key={r.path}
-                  className="px-2.5 py-1.5 rounded bg-[#161B27] border border-[#262E42] text-[11px] text-[#C4CBD9] flex items-center gap-2"
+                  className="px-2.5 py-1.5 rounded-md bg-[#0B0D14] border border-white/10 text-[11px] text-[#C4CBD9] flex items-center gap-2"
                 >
-                  <span className="uppercase text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-[#232A3C] text-[#38BDF8]">
+                  <span className="uppercase text-[9px] font-extrabold px-1.5 py-0.5 rounded bg-[#1B2234] text-[#38BDF8]">
                     {r.source}
                   </span>
                   <span className="font-mono">{r.path}</span>
@@ -246,8 +362,8 @@ export function WorkshopView() {
                 value={newFolderInput}
                 onChange={(e) => setNewFolderInput(e.target.value)}
                 onKeyDown={(e) => e.key === "Enter" && handleAddFolder()}
-                placeholder="Add BakkesMod Workshop folder path (e.g. C:\RocketLeagueMaps)"
-                className="flex-1 h-9 px-3 rounded-lg bg-[#090B10] border border-[#252B3B] text-xs text-white placeholder-[#5E677A] focus:outline-none focus:border-[#D9FF3F]"
+                placeholder="Add custom BakkesMod map folder (e.g. C:\RocketLeagueMaps)"
+                className="flex-1 h-9 px-3 rounded-lg bg-[#090B10] border border-white/10 text-xs text-white placeholder-[#5E677A] focus:outline-none focus:border-[#D9FF3F]"
               />
               <button
                 type="button"
@@ -260,134 +376,291 @@ export function WorkshopView() {
           </div>
         )}
 
-        {/* Search & Category Filter Bar */}
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="relative w-full sm:w-80">
-            <Search className="w-4 h-4 text-[#6D7588] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
-            <input
-              type="text"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search rings, dribble, speed jump, creator..."
-              className="w-full h-9 pl-9 pr-3 rounded-lg bg-[#10131B] border border-[#222838] text-xs text-white placeholder-[#667085] focus:outline-none focus:border-[#D9FF3F]"
-            />
-          </div>
+        {tab === "installed" ? (
+          <>
+            {/* Search & Category Filters */}
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div className="relative w-full sm:w-80">
+                <Search className="w-4 h-4 text-[#6D7588] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="text"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  placeholder="Filter installed maps..."
+                  className="w-full h-9 pl-9 pr-3 rounded-lg bg-[#10131C]/90 border border-white/10 text-xs text-white placeholder-[#667085] focus:outline-none focus:border-[#D9FF3F]"
+                />
+              </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            {CATEGORY_TABS.map((t) => {
-              const active = category === t.id;
-              return (
+              <div className="flex flex-wrap items-center gap-1.5">
+                {CATEGORY_TABS.map((t) => {
+                  const active = category === t.id;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      onClick={() => setCategory(t.id)}
+                      className={`h-8 px-3 rounded-lg text-[11px] font-fc tracking-[0.05em] transition-colors ${
+                        active
+                          ? "bg-[#D9FF3F] text-[#090A0D] font-extrabold"
+                          : "bg-[#10131C]/90 text-[#8D96AA] hover:text-white border border-white/[0.08]"
+                      }`}
+                    >
+                      {t.label}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+
+            {loading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="h-64 rounded-xl kh-surface animate-pulse" />
+                ))}
+              </div>
+            ) : filteredMaps.length === 0 ? (
+              <div className="p-10 rounded-xl kh-surface text-center space-y-3">
+                <CloudDownload className="w-8 h-8 text-[#D9FF3F] mx-auto" />
+                <div className="text-sm font-bold text-white">No installed maps match your filter</div>
+                <p className="text-xs text-[#8D96AA] max-w-md mx-auto">
+                  Switch to <strong>Browse &amp; Download</strong> to search and download real maps directly from BakkesMod Maps (works on both Epic Games and Steam!).
+                </p>
                 <button
-                  key={t.id}
                   type="button"
-                  onClick={() => setCategory(t.id)}
-                  className={`h-8 px-3 rounded-lg text-[11px] font-fc tracking-[0.05em] transition-colors ${
-                    active
-                      ? "bg-[#D9FF3F] text-[#090A0D] font-extrabold"
-                      : "bg-[#10131B] text-[#8D96AA] hover:text-white border border-[#1E2330]"
-                  }`}
+                  onClick={() => setTab("catalog")}
+                  className="h-9 px-4 rounded-lg bg-[#D9FF3F] hover:bg-[#E7FF75] text-[#090A0D] text-xs font-extrabold inline-flex items-center gap-1.5"
                 >
-                  {t.label}
+                  <Globe className="w-3.5 h-3.5" />
+                  <span>Open BakkesMod Catalog</span>
                 </button>
-              );
-            })}
-          </div>
-        </div>
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 pb-6">
+                {filteredMaps.map((map) => {
+                  const soloBusy = launchingId === `${map.id}:solo`;
+                  const mpBusy = launchingId === `${map.id}:mp`;
+                  return (
+                    <div
+                      key={map.id}
+                      className="group rounded-xl kh-surface hover:border-[#D9FF3F]/50 overflow-hidden flex flex-col transition-all"
+                    >
+                      {/* Real Workshop Thumbnail ONLY (zero fake AI images!) */}
+                      <div className="relative h-36 bg-[#0B0E16] overflow-hidden">
+                        {map.previewUrl ? (
+                          <img
+                            src={map.previewUrl}
+                            alt={map.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex flex-col items-center justify-center bg-[#0C1019] text-[#5B657C] gap-1.5 px-4 text-center">
+                            <MapIcon className="w-6 h-6 text-[#38BDF8]/60" />
+                            <span className="text-[10px] font-mono truncate max-w-full">
+                              {map.mapFileName}
+                            </span>
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#0D0F16] via-transparent to-transparent" />
+                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[9px] font-extrabold uppercase tracking-wider text-[#D9FF3F]">
+                            {map.category}
+                          </span>
+                          <span className="px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[9px] font-bold uppercase text-[#94A3B8]">
+                            {map.source}
+                          </span>
+                        </div>
+                        {map.fileSizeBytes > 0 && (
+                          <span className="absolute top-2.5 right-2.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-[#CBD5E1]">
+                            {formatBytes(map.fileSizeBytes)}
+                          </span>
+                        )}
+                      </div>
 
-        {/* Workshop Map Grid */}
-        {loading ? (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
-            {Array.from({ length: 8 }).map((_, i) => (
-              <div
-                key={i}
-                className="h-64 rounded-xl bg-[#10131B] border border-[#1E2330] animate-pulse"
-              />
-            ))}
-          </div>
-        ) : filteredMaps.length === 0 ? (
-          <div className="p-10 rounded-xl bg-[#0F121A] border border-[#1E2330] text-center space-y-2">
-            <Gamepad2 className="w-8 h-8 text-[#6D7588] mx-auto" />
-            <div className="text-sm font-bold text-white">No matching Workshop maps found</div>
-            <p className="text-xs text-[#8D96AA] max-w-md mx-auto">
-              Subscribe to maps on Steam Workshop or add your BakkesMod Workshop Map Loader folder above (for example{" "}
-              <code className="text-[#D9FF3F]">C:\RocketLeagueMaps</code>).
-            </p>
-          </div>
+                      <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+                        <div>
+                          <h3 className="text-sm font-bold text-white leading-snug line-clamp-1" title={map.title}>
+                            {map.title}
+                          </h3>
+                          <div className="text-[11px] text-[#7D879C] mt-0.5 line-clamp-1">{map.author}</div>
+                          <p className="text-[11px] text-[#9AA4B8] mt-1.5 line-clamp-2 leading-relaxed">
+                            {map.description}
+                          </p>
+                        </div>
+
+                        <div className="grid grid-cols-2 gap-2 pt-1">
+                          <button
+                            type="button"
+                            disabled={Boolean(launchingId)}
+                            onClick={() => handleLaunch(map, false)}
+                            className="h-8 px-2.5 rounded-lg bg-[#D9FF3F] hover:bg-[#E8FF7A] text-[#090A0D] text-[11px] font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Play className="w-3.5 h-3.5 fill-current" />
+                            <span>{soloBusy ? "Loading..." : "Solo"}</span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={Boolean(launchingId)}
+                            onClick={() => handleLaunch(map, true)}
+                            className="h-8 px-2.5 rounded-lg bg-[#161E30] hover:bg-[#1E2942] border border-[#38BDF8]/40 text-[#E0F2FE] text-[11px] font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Users className="w-3.5 h-3.5 text-[#38BDF8]" />
+                            <span>
+                              {mpBusy
+                                ? "Hosting..."
+                                : partyPeers.length > 0
+                                  ? `Party (${partyPeers.length + 1})`
+                                  : "Host LAN"}
+                            </span>
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </>
         ) : (
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4 pb-6">
-            {filteredMaps.map((map) => {
-              const soloBusy = launchingId === `${map.id}:solo`;
-              const mpBusy = launchingId === `${map.id}:mp`;
-              return (
-                <div
-                  key={map.id}
-                  className="group rounded-xl bg-[#10131B] border border-[#1E2330] hover:border-[#D9FF3F]/50 overflow-hidden flex flex-col transition-colors"
-                >
-                  {/* 16:9 Preview Banner (local/Steam thumbnail with v3.0 sliced fallback banner) */}
-                  <div className="relative h-36 bg-[#0E1016] overflow-hidden">
-                    <img
-                      src={map.previewUrl || getFallbackWorkshopBanner(map.category)}
-                      alt={map.title}
-                      loading="lazy"
-                      onError={(e) => {
-                        const img = e.currentTarget;
-                        const fb = getFallbackWorkshopBanner(map.category);
-                        if (!img.src.endsWith(fb)) img.src = fb;
-                      }}
-                      className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
-                    />
-                    <div className="absolute inset-0 bg-gradient-to-t from-[#10131B] via-transparent to-transparent" />
-                    <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
-                      <span className="px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[9px] font-extrabold uppercase tracking-wider text-[#D9FF3F]">
-                        {map.category}
-                      </span>
-                      <span className="px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[9px] font-bold uppercase text-[#94A3B8]">
-                        {map.source}
-                      </span>
-                    </div>
-                    {map.fileSizeBytes > 0 && (
-                      <span className="absolute top-2.5 right-2.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-[#CBD5E1]">
-                        {formatBytes(map.fileSizeBytes)}
-                      </span>
-                    )}
-                  </div>
-
-                  {/* Card Body */}
-                  <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
-                    <div>
-                      <h3 className="text-sm font-bold text-white leading-snug line-clamp-1" title={map.title}>
-                        {map.title}
-                      </h3>
-                      <div className="text-[11px] text-[#7D879C] mt-0.5 line-clamp-1">{map.author}</div>
-                      <p className="text-[11px] text-[#9AA4B8] mt-1.5 line-clamp-2 leading-relaxed">
-                        {map.description}
-                      </p>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 pt-1">
-                      <button
-                        type="button"
-                        disabled={Boolean(launchingId)}
-                        onClick={() => handleLaunch(map, false)}
-                        className="h-8 px-2.5 rounded-lg bg-[#D9FF3F] hover:bg-[#E8FF7A] text-[#090A0D] text-[11px] font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-50"
-                      >
-                        <Play className="w-3.5 h-3.5 fill-current" />
-                        <span>{soloBusy ? "Loading..." : "Solo"}</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={Boolean(launchingId)}
-                        onClick={() => handleLaunch(map, true)}
-                        className="h-8 px-2.5 rounded-lg bg-[#182032] hover:bg-[#222D45] border border-[#38BDF8]/40 text-[#E0F2FE] text-[11px] font-bold flex items-center justify-center gap-1.5 disabled:opacity-50"
-                      >
-                        <Users className="w-3.5 h-3.5 text-[#38BDF8]" />
-                        <span>{mpBusy ? "Hosting..." : partyPeers.length > 0 ? `Party (${partyPeers.length + 1})` : "Host LAN"}</span>
-                      </button>
-                    </div>
-                  </div>
+          /* LIVE BAKKESMOD MAPS CATALOG (https://bakkesplugins.com/maps) */
+          <div className="space-y-4 pb-6">
+            <div className="p-4 rounded-xl kh-surface flex flex-wrap items-center justify-between gap-3">
+              <form
+                onSubmit={(e) => {
+                  e.preventDefault();
+                  runCatalogSearch(catalogQuery);
+                }}
+                className="flex items-center gap-2 flex-1 min-w-[260px]"
+              >
+                <div className="relative flex-1">
+                  <Search className="w-4 h-4 text-[#6D7588] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    type="text"
+                    value={catalogQuery}
+                    onChange={(e) => setCatalogQuery(e.target.value)}
+                    placeholder="Search BakkesMod Maps catalog (e.g. rings, dribble, speed jump, aim)..."
+                    className="w-full h-9 pl-9 pr-3 rounded-lg bg-[#090B10] border border-white/10 text-xs text-white placeholder-[#667085] focus:outline-none focus:border-[#D9FF3F]"
+                  />
                 </div>
-              );
-            })}
+                <button
+                  type="submit"
+                  disabled={catalogLoading}
+                  className="h-9 px-4 rounded-lg bg-[#D9FF3F] hover:bg-[#E7FF75] text-[#090A0D] text-xs font-extrabold disabled:opacity-50"
+                >
+                  {catalogLoading ? "Searching..." : "Search"}
+                </button>
+              </form>
+
+              <div className="flex flex-wrap items-center gap-1.5">
+                {QUICK_CATALOG_QUERIES.map((q) => (
+                  <button
+                    key={q}
+                    type="button"
+                    onClick={() => {
+                      setCatalogQuery(q);
+                      runCatalogSearch(q);
+                    }}
+                    className="h-7 px-2.5 rounded-md bg-[#141824] hover:bg-[#1E2436] border border-white/[0.08] text-[11px] font-semibold text-[#C4CBD9] hover:text-white capitalize"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {catalogWarning && (
+              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/30 text-xs text-amber-200">
+                {catalogWarning}
+              </div>
+            )}
+
+            {catalogLoading ? (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {Array.from({ length: 8 }).map((_, i) => (
+                  <div key={i} className="h-64 rounded-xl kh-surface animate-pulse" />
+                ))}
+              </div>
+            ) : (
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-4">
+                {catalogItems.map((item) => {
+                  const isDownloading = downloadingId === item.bakkesMapId;
+                  return (
+                    <div
+                      key={item.bakkesMapId}
+                      className="group rounded-xl kh-surface hover:border-[#38BDF8]/50 overflow-hidden flex flex-col transition-all"
+                    >
+                      <div className="relative h-36 bg-[#0B0E16] overflow-hidden">
+                        {item.previewUrl ? (
+                          <img
+                            src={item.previewUrl}
+                            alt={item.title}
+                            loading="lazy"
+                            className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-300"
+                          />
+                        ) : (
+                          <div className="w-full h-full flex items-center justify-center text-[#5B657C]">
+                            <MapIcon className="w-6 h-6" />
+                          </div>
+                        )}
+                        <div className="absolute inset-0 bg-gradient-to-t from-[#0D0F16] via-transparent to-transparent" />
+                        <div className="absolute top-2.5 left-2.5 flex items-center gap-1.5">
+                          <span className="px-2 py-0.5 rounded bg-black/75 border border-white/15 text-[9px] font-extrabold uppercase text-[#38BDF8]">
+                            BAKKESMOD
+                          </span>
+                          {item.rating && (
+                            <span className="px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-bold text-amber-300 inline-flex items-center gap-1">
+                              <Star className="w-2.5 h-2.5 fill-current" />
+                              <span>{item.rating}</span>
+                            </span>
+                          )}
+                        </div>
+                        {item.version && (
+                          <span className="absolute top-2.5 right-2.5 px-1.5 py-0.5 rounded bg-black/75 text-[10px] font-mono text-[#CBD5E1]">
+                            {item.version}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
+                        <div>
+                          <h3 className="text-sm font-bold text-white leading-snug line-clamp-1" title={item.title}>
+                            {item.title}
+                          </h3>
+                          <div className="text-[11px] text-[#7D879C] mt-0.5 line-clamp-1">
+                            by {item.author}
+                          </div>
+                        </div>
+
+                        {item.installed && item.installedMapId ? (
+                          <button
+                            type="button"
+                            onClick={() => {
+                              const found = maps.find((m) => m.id === item.installedMapId);
+                              if (found) handleLaunch(found, false);
+                              else setTab("installed");
+                            }}
+                            className="h-8 w-full rounded-lg bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-400/40 text-emerald-300 text-[11px] font-extrabold flex items-center justify-center gap-1.5"
+                          >
+                            <CheckCircle2 className="w-3.5 h-3.5" />
+                            <span>Installed — Play Now</span>
+                          </button>
+                        ) : (
+                          <button
+                            type="button"
+                            disabled={Boolean(downloadingId)}
+                            onClick={() => handleDownloadCatalogMap(item, false)}
+                            className="h-8 w-full rounded-lg bg-[#D9FF3F] hover:bg-[#E7FF75] text-[#090A0D] text-[11px] font-extrabold flex items-center justify-center gap-1.5 disabled:opacity-50"
+                          >
+                            <Download className="w-3.5 h-3.5" />
+                            <span>{isDownloading ? "Downloading..." : "Download Map"}</span>
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
           </div>
         )}
       </div>

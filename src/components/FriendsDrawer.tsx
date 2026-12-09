@@ -269,10 +269,10 @@ export function FriendsDrawer() {
                           <span>Party Privacy</span>
                           <span className="text-[#D9FF3F]">
                             {privacy === "invite_only"
-                              ? "Invite Only"
-                              : privacy === "friends_only"
-                                ? "Friends Only"
-                                : "Open Lobby"}
+                              ? "Invite Only (Locked)"
+                              : privacy === "code_join"
+                                ? "Invite Code"
+                                : "Open (Friends Can Join)"}
                           </span>
                         </div>
                         {isLeader && (
@@ -280,11 +280,12 @@ export function FriendsDrawer() {
                             {(
                               [
                                 { id: "invite_only" as SquadPrivacy, label: "Invite Only", Icon: Lock },
-                                { id: "friends_only" as SquadPrivacy, label: "Friends Only", Icon: Users },
-                                { id: "open" as SquadPrivacy, label: "Open", Icon: Globe },
+                                { id: "open" as SquadPrivacy, label: "Open (Friends)", Icon: Users },
+                                { id: "code_join" as SquadPrivacy, label: "Code Join", Icon: Globe },
                               ] as const
                             ).map(({ id, label, Icon }) => {
-                              const active = privacy === id || (id === "open" && privacy === "code_join");
+                              const active =
+                                privacy === id || (id === "open" && privacy === "friends_only");
                               return (
                                 <button
                                   key={id}
