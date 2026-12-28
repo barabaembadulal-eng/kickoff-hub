@@ -3118,3 +3118,30 @@ test("v3.1.0 BakkesMod Catalog parser, Friends-only Open privacy, live health ba
     "CompetitorTrackerModal must lock grid width so hovering MMR dots causes zero layout jump"
   );
 });
+
+test("v3.1.1 Workshop TOML never emits [object Object] launcher & preflight never crashes RLBotServer with --help", () => {
+  // Defensive coercion even if someone passes mapPlatformToRlbotLauncher() return object
+  const mapped = mapPlatformToRlbotLauncher("steam");
+  const safeToml = buildMatchToml({
+    mapUpk: "Stadium_P",
+    blueBotConfigPaths: [],
+    orangeBotConfigPaths: [],
+    includeLocalHumanBlue: true,
+    launcher: mapped as unknown as "Steam",
+  });
+  assert.ok(
+    safeToml.includes('launcher = "Steam"') && !safeToml.includes("[object Object]"),
+    "buildMatchToml must NEVER write launcher = [object Object]"
+  );
+
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  const preflightSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "preflightEngine.ts"), "utf8");
+  assert.ok(
+    daemonSrc.includes("const { launcher: wsMappedLauncher, launcherArg: wsMappedLauncherArg } ="),
+    "/api/workshop/launch must destructure mapPlatformToRlbotLauncher()"
+  );
+  assert.ok(
+    !preflightSrc.includes('probeWindowsExecutable(serverExe, ["--help"])'),
+    "preflightEngine must NEVER pass --help to RLBotServer.exe (triggers .NET System.FormatException!)"
+  );
+});

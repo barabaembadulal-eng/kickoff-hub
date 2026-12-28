@@ -969,7 +969,11 @@ export interface GeneratedMatchTomlInput {
 export function buildMatchToml(input: GeneratedMatchTomlInput): string {
   const esc = (p: string) => p.replace(/\\/g, "/");
   const escStr = (s: string) => s.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
-  const launcher = input.launcher ?? "NoLaunch";
+  const rawLauncher = input.launcher as unknown;
+  const launcher: RlbotLauncherName =
+    rawLauncher && typeof rawLauncher === "object" && "launcher" in rawLauncher
+      ? String((rawLauncher as { launcher: string }).launcher) as RlbotLauncherName
+      : (input.launcher ?? "NoLaunch");
   const mutatorLines: string[] = [
     "[mutators]",
     `match_length = "${input.matchLength ?? "FiveMinutes"}"`,
@@ -1146,6 +1150,14 @@ export class RLBotServerController {
     const { serverExe } = getRlbotPaths();
     if (!fs.existsSync(serverExe)) {
       throw new Error("RLBotServer.exe is not installed yet. Click Setup to auto-download it (~5.6 MB).");
+    }
+
+    // Clear any zombie non-listening RLBotServer.exe left over from an earlier crash before spawning fresh
+    if (process.platform === "win32") {
+      await execFileAsync("taskkill", ["/F", "/IM", "RLBotServer.exe"], {
+        windowsHide: true,
+        timeout: 3000,
+      }).catch(() => {});
     }
 
     let spawnErr: NodeJS.ErrnoException | null = null;

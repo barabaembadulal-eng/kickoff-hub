@@ -809,7 +809,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "3.1.0",
+          appVersion: "3.1.1",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -829,7 +829,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/debug/preflight" && req.method === "GET") {
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.0",
+          appVersion: "3.1.1",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -840,7 +840,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/debug/repair" && req.method === "POST") {
         const repair = await runPreflightAutoRepair(rlbotController);
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.0",
+          appVersion: "3.1.1",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -849,8 +849,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/updates/changelog" && req.method === "GET") {
-        const entries = await fetchAppChangelog("3.1.0");
-        sendJson(res, 200, { ok: true, appVersion: "3.1.0", entries });
+        const entries = await fetchAppChangelog("3.1.1");
+        sendJson(res, 200, { ok: true, appVersion: "3.1.1", entries });
         return;
       }
 
@@ -974,7 +974,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
         const installs = await detectRocketLeagueInstalls();
         const selectedInstall = installs[0];
-        const launcher = mapPlatformToRlbotLauncher(selectedInstall?.platform ?? "epic");
+        const { launcher: wsMappedLauncher, launcherArg: wsMappedLauncherArg } =
+          mapPlatformToRlbotLauncher(selectedInstall?.platform ?? "epic");
         const playerName = sanitizeUe3PlayerName(String(body.playerName || "Player"));
         const multiplayer = Boolean(body.multiplayer);
         const unlimitedBoost = body.unlimitedBoost !== false;
@@ -995,7 +996,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           boostAmount: "UnlimitedBoost",
           gameSpeed: "Default",
           skipReplays: true,
-          launcher: safety.offlineRlbotRunning ? "NoLaunch" : launcher,
+          launcher: safety.offlineRlbotRunning ? "NoLaunch" : wsMappedLauncher,
+          launcherArg: safety.offlineRlbotRunning ? "" : wsMappedLauncherArg,
         });
 
         let hostPublicUdp = "";

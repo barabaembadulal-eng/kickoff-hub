@@ -119,7 +119,8 @@ export async function probeWindowsExecutable(
     stdio: "ignore",
   });
 
-  if (!probe.error) {
+  // If the OS launched the process and it kept running until timeout (ETIMEDOUT), it is NOT blocked by Windows Security!
+  if (!probe.error || (probe.error as NodeJS.ErrnoException).code === "ETIMEDOUT") {
     result.ok = true;
     return result;
   }
@@ -132,7 +133,7 @@ export async function probeWindowsExecutable(
   if (process.platform === "win32" && (errCode === "UNKNOWN" || errCode === "EACCES" || errCode === "EPERM")) {
     try {
       const escaped = exePath.replace(/'/g, "''");
-      const ps = `try { $psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = '${escaped}'; $psi.Arguments = '--help'; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($psi); if ($p) { $p.WaitForExit(1200) | Out-Null; if (!$p.HasExited) { $p.Kill() } }; Write-Output 'OK|0|' } catch { $code = 0; if ($_.Exception.InnerException -and $_.Exception.InnerException.NativeErrorCode) { $code = $_.Exception.InnerException.NativeErrorCode } elseif ($_.Exception.NativeErrorCode) { $code = $_.Exception.NativeErrorCode }; Write-Output ('ERR|' + $code + '|' + ($_.Exception.Message -replace '[\\r\\n]+', ' ')) }`;
+      const ps = `try { $psi = New-Object System.Diagnostics.ProcessStartInfo; $psi.FileName = '${escaped}'; $psi.UseShellExecute = $false; $psi.CreateNoWindow = $true; $p = [System.Diagnostics.Process]::Start($psi); if ($p) { $p.WaitForExit(1200) | Out-Null; if (!$p.HasExited) { $p.Kill() } }; Write-Output 'OK|0|' } catch { $code = 0; if ($_.Exception.InnerException -and $_.Exception.InnerException.NativeErrorCode) { $code = $_.Exception.InnerException.NativeErrorCode } elseif ($_.Exception.NativeErrorCode) { $code = $_.Exception.NativeErrorCode }; Write-Output ('ERR|' + $code + '|' + ($_.Exception.Message -replace '[\\r\\n]+', ' ')) }`;
       const { stdout } = await execFileAsync(
         "powershell.exe",
         ["-NoProfile", "-NonInteractive", "-Command", ps],
@@ -246,70 +247,107 @@ export async function runPreflightDiagnostics(opts: {
 
   const { rlbotRoot, serverExe, botsDir } = getRlbotPaths();
 
-  // 1. Security & Executable Probe (RLBotServer.exe — catches spawn UNKNOWN / Smart App Control 4551!)
+  // 1. Security & Live RLBotServer Check (NEVER pass --help to RLBotServer.exe — it expects an integer port!)
   {
     const t0 = Date.now();
-    const probe = await probeWindowsExecutable(serverExe, ["--help"]);
-    if (probe.smartAppControlBlocked) {
-      smartAppControlBlocked = true;
-      checks.push({
-        id: "exec_rlbot_server",
-        category: "security",
-        title: "RLBotServer Engine Execution (Windows Security)",
-        status: "fail",
-        summary: "Blocked by Windows Smart App Control (Win32 4551)",
-        detail: formatSpawnErrorExplanation(serverExe, probe),
-        fixAction: "open_windows_security",
-        fixLabel: "Open Windows Security",
-        durationMs: Date.now() - t0,
-      });
-    } else if (probe.defenderBlocked) {
-      checks.push({
-        id: "exec_rlbot_server",
-        category: "security",
-        title: "RLBotServer Engine Execution (Windows Security)",
-        status: "fail",
-        summary: `Blocked by Windows Defender (Win32 ${probe.nativeWin32Code ?? 225})`,
-        detail: formatSpawnErrorExplanation(serverExe, probe),
-        fixAction: "open_windows_security",
-        fixLabel: "Open Windows Security",
-        durationMs: Date.now() - t0,
-      });
-    } else if (!probe.ok) {
-      checks.push({
-        id: "exec_rlbot_server",
-        category: "security",
-        title: "RLBotServer Engine Execution",
-        status: "fail",
-        summary: probe.errorCode === "ENOENT" ? "RLBotServer.exe not installed" : `Launch blocked (${probe.errorCode || "UNKNOWN"})`,
-        detail: formatSpawnErrorExplanation(serverExe, probe),
-        fixAction: probe.errorCode === "ENOENT" ? "setup_rlbot" : "repair",
-        fixLabel: probe.errorCode === "ENOENT" ? "Install RLBot" : "Auto-Repair",
-        durationMs: Date.now() - t0,
-      });
-    } else if (probe.hasZoneIdentifier) {
-      checks.push({
-        id: "exec_rlbot_server",
-        category: "security",
-        title: "RLBotServer Engine Execution",
-        status: "warn",
-        summary: "Executable runs, but has Mark-of-the-Web tag",
-        detail: `${serverExe} (${Math.round(probe.fileSize / 1024)} KB) has a Zone.Identifier stream. Click Auto-Repair to unblock cleanly.`,
-        fixAction: "repair",
-        fixLabel: "Unblock Files",
-        durationMs: Date.now() - t0,
-      });
-    } else {
-      const listening = await opts.rlbotController.isServerListening().catch(() => false);
+    const alreadyListening = await opts.rlbotController.isServerListening().catch(() => false);
+    if (alreadyListening && fs.existsSync(serverExe)) {
+      const sizeKb = Math.round(fs.statSync(serverExe).size / 1024);
       checks.push({
         id: "exec_rlbot_server",
         category: "security",
         title: "RLBotServer Engine Execution",
         status: "pass",
-        summary: listening ? "Verified & running on TCP 23234" : "Verified executable — ready to spawn",
-        detail: `${Math.round(probe.fileSize / 1024)} KB PE binary verified with zero OS blocks.`,
+        summary: "Verified & running on TCP 23234",
+        detail: `${sizeKb} KB PE binary active and accepting connections.`,
         durationMs: Date.now() - t0,
       });
+    } else if (!fs.existsSync(serverExe)) {
+      checks.push({
+        id: "exec_rlbot_server",
+        category: "security",
+        title: "RLBotServer Engine Execution",
+        status: "fail",
+        summary: "RLBotServer.exe not installed",
+        detail: "RLBotServer.exe is missing. Click Install RLBot to download it automatically (~5.6 MB).",
+        fixAction: "setup_rlbot",
+        fixLabel: "Install RLBot",
+        durationMs: Date.now() - t0,
+      });
+    } else {
+      // Try starting RLBotServer cleanly with NO args first; only inspect Win32 error code if launch fails!
+      let startedOk = false;
+      try {
+        await opts.rlbotController.ensureRunning();
+        startedOk = await opts.rlbotController.isServerListening().catch(() => false);
+      } catch {
+        startedOk = false;
+      }
+
+      if (startedOk) {
+        const sizeKb = Math.round(fs.statSync(serverExe).size / 1024);
+        checks.push({
+          id: "exec_rlbot_server",
+          category: "security",
+          title: "RLBotServer Engine Execution",
+          status: "pass",
+          summary: "Verified & running on TCP 23234",
+          detail: `${sizeKb} KB PE binary started cleanly with zero OS blocks.`,
+          durationMs: Date.now() - t0,
+        });
+      } else {
+        const probe = await probeWindowsExecutable(serverExe, []);
+        if (probe.smartAppControlBlocked) {
+          smartAppControlBlocked = true;
+          checks.push({
+            id: "exec_rlbot_server",
+            category: "security",
+            title: "RLBotServer Engine Execution (Windows Security)",
+            status: "fail",
+            summary: "Blocked by Windows Smart App Control (Win32 4551)",
+            detail: formatSpawnErrorExplanation(serverExe, probe),
+            fixAction: "open_windows_security",
+            fixLabel: "Open Windows Security",
+            durationMs: Date.now() - t0,
+          });
+        } else if (probe.defenderBlocked) {
+          checks.push({
+            id: "exec_rlbot_server",
+            category: "security",
+            title: "RLBotServer Engine Execution (Windows Security)",
+            status: "fail",
+            summary: `Blocked by Windows Defender (Win32 ${probe.nativeWin32Code ?? 225})`,
+            detail: formatSpawnErrorExplanation(serverExe, probe),
+            fixAction: "open_windows_security",
+            fixLabel: "Open Windows Security",
+            durationMs: Date.now() - t0,
+          });
+        } else if (!probe.ok) {
+          checks.push({
+            id: "exec_rlbot_server",
+            category: "security",
+            title: "RLBotServer Engine Execution",
+            status: "fail",
+            summary: `Launch blocked (${probe.errorCode || "UNKNOWN"})`,
+            detail: formatSpawnErrorExplanation(serverExe, probe),
+            fixAction: "repair",
+            fixLabel: "Auto-Repair",
+            durationMs: Date.now() - t0,
+          });
+        } else {
+          checks.push({
+            id: "exec_rlbot_server",
+            category: "security",
+            title: "RLBotServer Engine Execution",
+            status: "warn",
+            summary: "Binary runs, but port 23234 did not respond yet",
+            detail: "Click Auto-Repair to restart RLBotServer cleanly on TCP 23234.",
+            fixAction: "repair",
+            fixLabel: "Auto-Repair",
+            durationMs: Date.now() - t0,
+          });
+        }
+      }
     }
   }
 
@@ -623,19 +661,17 @@ export async function runPreflightAutoRepair(
     }
   }
 
-  // Probe RLBotServer.exe before trying to restart it so we never hang on a Smart App Control block
-  const probe = await probeWindowsExecutable(serverExe, ["--help"]);
-  if (probe.smartAppControlBlocked || probe.defenderBlocked) {
-    warnings.push(formatSpawnErrorExplanation(serverExe, probe));
-  } else if (probe.ok) {
-    try {
-      await rlbotController.restartServer();
-      actions.push("Restarted RLBotServer.exe cleanly on TCP port 23234.");
-    } catch (err) {
+  // Restart RLBotServer.exe cleanly (no --help arg!) and diagnose exact Win32 error only if it fails
+  try {
+    await rlbotController.restartServer();
+    actions.push("Restarted RLBotServer.exe cleanly on TCP port 23234.");
+  } catch (err) {
+    const probe = await probeWindowsExecutable(serverExe, []);
+    if (probe.smartAppControlBlocked || probe.defenderBlocked || !probe.ok) {
+      warnings.push(formatSpawnErrorExplanation(serverExe, probe));
+    } else {
       warnings.push(`RLBotServer restart failed: ${err instanceof Error ? err.message : String(err)}`);
     }
-  } else {
-    warnings.push(formatSpawnErrorExplanation(serverExe, probe));
   }
 
   // Clean stale tmp lock files older than 12h
@@ -677,6 +713,16 @@ export interface ChangelogReleaseEntry {
 }
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
+  {
+    version: "3.1.1",
+    title: "RLBotServer Startup & Workshop Launcher Hotfix",
+    publishedAt: "2026-12-28",
+    highlights: [
+      "Fixed Workshop match TOML writing launcher = \"[object Object]\" which caused RLBotServer to reject Workshop launches.",
+      "Fixed Preflight Diagnostics crashing RLBotServer.exe by passing an invalid --help argument; diagnostics now verify live TCP 23234 cleanly and clear zombie RLBotServer processes automatically.",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v3.1.1",
+  },
   {
     version: "3.1.0",
     title: "Premium Obsidian UI Depth, Custom Studio Revamp & Live BakkesMod Workshop Downloader",
