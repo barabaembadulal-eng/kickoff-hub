@@ -3145,3 +3145,35 @@ test("v3.1.1 Workshop TOML never emits [object Object] launcher & preflight neve
     "preflightEngine must NEVER pass --help to RLBotServer.exe (triggers .NET System.FormatException!)"
   );
 });
+
+test("v3.1.2 Workshop CookedPCConsole\\mods staging, PUBLISH_HOST_MATCH Party sync, & AUTH_OK update push", async () => {
+  const { stageWorkshopMapToCookedMods } = await import("./workshopEngine.ts");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kh-ws-stage-"));
+  try {
+    const fakeUdk = path.join(tmpRoot, "Speed Jump 2.udk");
+    fs.writeFileSync(fakeUdk, Buffer.from("FAKE_UDK_DATA_123456"));
+    const rlDir = path.join(tmpRoot, "RocketLeague");
+    fs.mkdirSync(rlDir, { recursive: true });
+
+    const staged = stageWorkshopMapToCookedMods(fakeUdk, rlDir);
+    assert.equal(staged.stagedUpkName, "Speed_Jump_2");
+    assert.ok(
+      staged.stagedPath.endsWith(path.join("TAGame", "CookedPCConsole", "mods", "Speed_Jump_2.upk")) &&
+        fs.existsSync(staged.stagedPath),
+      "Workshop .udk must be staged into TAGame\\CookedPCConsole\\mods\\<safeName>.upk for Epic & Steam"
+    );
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  const storeSrc = fs.readFileSync(path.join(process.cwd(), "src", "store", "hubStore.ts"), "utf8");
+  const workerSrc = fs.readFileSync(path.join(process.cwd(), "cloudflare", "worker.js"), "utf8");
+  assert.ok(
+    storeSrc.includes('type: "PUBLISH_HOST_MATCH"') && !storeSrc.includes('type: "SQUAD_MATCH_LAUNCH"'),
+    "Workshop Party launch must use PUBLISH_HOST_MATCH so Cloudflare broadcasts MATCH_READY to party friends"
+  );
+  assert.ok(
+    workerSrc.includes('latestAppVersion: "3.1.2"') && storeSrc.includes("msg.latestAppVersion"),
+    "Cloudflare AUTH_OK must push latestAppVersion for instant client auto-updates"
+  );
+});

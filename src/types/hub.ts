@@ -284,6 +284,7 @@ export interface SquadActiveMatch {
     bakkesMapId?: string;
     title: string;
     mapFileName?: string;
+    stagedUpkName?: string;
     downloadUrl?: string;
     previewUrl?: string | null;
   };

@@ -714,6 +714,17 @@ export interface ChangelogReleaseEntry {
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
   {
+    version: "3.1.2",
+    title: "Workshop Solo & Party Staging + Instant Update Push",
+    publishedAt: "2026-12-28",
+    highlights: [
+      "Stages Workshop maps into TAGame\\CookedPCConsole\\mods\\<name>.upk on both Host and Party Friends (Steam & Epic Games) for zero-error Solo and Multiplayer loading.",
+      "Fixed Party Workshop broadcast (PUBLISH_HOST_MATCH) + armed ListenServer password auto-sync for Workshop lobbies.",
+      "Added instant cloud update push via AUTH_OK so all connected clients auto-update immediately when a new release ships.",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v3.1.2",
+  },
+  {
     version: "3.1.1",
     title: "RLBotServer Startup & Workshop Launcher Hotfix",
     publishedAt: "2026-12-28",

@@ -215,6 +215,7 @@ export function WorkshopView() {
             mapId: res.mapId,
             mapTitle: res.mapTitle,
             mapFileName: res.mapFileName,
+            stagedUpkName: res.stagedUpkName,
             bakkesMapId: res.bakkesMapId,
             downloadUrl: res.downloadUrl,
             previewUrl: res.previewUrl,

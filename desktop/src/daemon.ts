@@ -56,6 +56,7 @@ import {
   loadWorkshopConfig,
   saveWorkshopConfig,
   searchBakkesPluginsCatalog,
+  stageWorkshopMapToCookedMods,
 } from "./workshopEngine.ts";
 import {
   getBrokenBotModesMap,
@@ -809,7 +810,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "3.1.1",
+          appVersion: "3.1.2",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -829,7 +830,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/debug/preflight" && req.method === "GET") {
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.1",
+          appVersion: "3.1.2",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -840,7 +841,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/debug/repair" && req.method === "POST") {
         const repair = await runPreflightAutoRepair(rlbotController);
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.1",
+          appVersion: "3.1.2",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -849,8 +850,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/updates/changelog" && req.method === "GET") {
-        const entries = await fetchAppChangelog("3.1.1");
-        sendJson(res, 200, { ok: true, appVersion: "3.1.1", entries });
+        const entries = await fetchAppChangelog("3.1.2");
+        sendJson(res, 200, { ok: true, appVersion: "3.1.2", entries });
         return;
       }
 
@@ -1053,7 +1054,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           rlExpectedPassword = refreshCachedRlListenPassword();
         }
 
-        const wsCmd = buildWorkshopHostCommand(map.mapFilePath, {
+        const staged = stageWorkshopMapToCookedMods(map.mapFilePath, selectedInstall?.installDir || "");
+        const wsCmd = buildWorkshopHostCommand(staged.stagedUpkName, {
           multiplayer,
           hostPlayerName: playerName,
           unlimitedBoost,
@@ -1078,6 +1080,16 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           });
         }
 
+        // Arm live Launch.log password watcher for Party Workshop hosts so friends auto-sync ListenServer password!
+        if (multiplayer && allowedPeerIds.length > 0) {
+          armHostJoinBarrier({
+            expectedPeers: allowedPeerIds,
+            matchToml: null,
+            integrityCmds: [],
+            onReady: () => {},
+          });
+        }
+
         minimizeHubAndFocusRocketLeague().catch(() => {});
         broadcastSse("launch-stage", {
           stage: "in_match",
@@ -1091,6 +1103,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           mapId: map.id,
           mapTitle: map.title,
           mapFileName: map.mapFileName,
+          stagedUpkName: staged.stagedUpkName,
           bakkesMapId: map.bakkesMapId,
           downloadUrl: map.downloadUrl,
           previewUrl: map.previewUrl,
@@ -2601,13 +2614,14 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const matchPassword = String(body.matchPassword || "").replace(/[^a-zA-Z0-9]/g, "");
 
         // If Party Leader launched a Workshop map and this friend (Epic or Steam) doesn't have it yet,
-        // auto-download & extract it from BakkesPlugins CDN before joining the Host's LAN server!
+        // auto-download & stage it into TAGame\CookedPCConsole\mods\<stagedUpkName>.upk before joining Host!
         if (body.workshopMap && typeof body.workshopMap === "object") {
           const wm = body.workshopMap as {
             mapId?: string;
             bakkesMapId?: string;
             downloadUrl?: string;
             mapFileName?: string;
+            stagedUpkName?: string;
             title?: string;
             previewUrl?: string | null;
           };
@@ -2616,7 +2630,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             percent: 20,
             message: `Checking Workshop map: ${wm.title || wm.mapFileName || "Custom Map"}...`,
           });
-          await ensureWorkshopMapInstalledForJoin({
+          const ensuredMap = await ensureWorkshopMapInstalledForJoin({
             mapId: wm.mapId,
             bakkesMapId: wm.bakkesMapId,
             downloadUrl: wm.downloadUrl,
@@ -2631,6 +2645,13 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
               });
             },
           }).catch(() => null);
+          if (ensuredMap && fs.existsSync(ensuredMap.mapFilePath)) {
+            const clientInstalls = await detectRocketLeagueInstalls().catch(() => []);
+            const clientInstallDir = clientInstalls[0]?.installDir || "";
+            if (clientInstallDir) {
+              stageWorkshopMapToCookedMods(ensuredMap.mapFilePath, clientInstallDir, wm.stagedUpkName);
+            }
+          }
         }
         const playerName =
           typeof body.playerName === "string" && body.playerName.trim()

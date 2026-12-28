@@ -393,6 +393,7 @@ interface HubStore {
     mapTitle: string;
     mapId: string;
     mapFileName?: string;
+    stagedUpkName?: string;
     bakkesMapId?: string | null;
     downloadUrl?: string | null;
     previewUrl?: string | null;
@@ -1749,6 +1750,26 @@ export const useHubStore = create<HubStore>((set, get) => ({
         const msg = JSON.parse(String(ev.data)) as Record<string, any>;
         switch (msg.type) {
           case "AUTH_OK": {
+            if (msg.latestAppVersion) {
+              const nativeBridge = (
+                window as unknown as {
+                  kickoffNative?: {
+                    getAppVersion?: () => Promise<string>;
+                    checkForUpdates?: (autoInstall?: boolean) => Promise<{ updateAvailable?: boolean }>;
+                  };
+                }
+              ).kickoffNative;
+              if (nativeBridge?.getAppVersion && nativeBridge?.checkForUpdates) {
+                nativeBridge
+                  .getAppVersion()
+                  .then((localVer) => {
+                    if (localVer && localVer !== String(msg.latestAppVersion)) {
+                      nativeBridge.checkForUpdates?.(true).catch(() => {});
+                    }
+                  })
+                  .catch(() => {});
+              }
+            }
             if (msg.profile?.userId) {
               saveLocalPref("userId", msg.profile.userId);
             }
@@ -3056,13 +3077,13 @@ export const useHubStore = create<HubStore>((set, get) => ({
     if (!st.squad || st.squad.hostUserId !== st.profile?.userId) return;
     signalingWs.send(
       JSON.stringify({
-        type: "SQUAD_MATCH_LAUNCH",
-        activeMatch: {
+        type: "PUBLISH_HOST_MATCH",
+        match: {
           matchId: payload.matchId,
           launchedAt: Date.now(),
           hostUserId: st.profile?.userId || "",
           transport: "p2p",
-          mapUpk: "Stadium_P",
+          mapUpk: payload.stagedUpkName || "Stadium_P",
           mode: "workshop",
           playlist: "casual_2v2",
           matchPassword: payload.matchPassword,
@@ -3075,6 +3096,7 @@ export const useHubStore = create<HubStore>((set, get) => ({
             bakkesMapId: payload.bakkesMapId || undefined,
             title: payload.mapTitle,
             mapFileName: payload.mapFileName,
+            stagedUpkName: payload.stagedUpkName,
             downloadUrl: payload.downloadUrl || undefined,
             previewUrl: payload.previewUrl || undefined,
           },

@@ -846,19 +846,62 @@ export async function ensureWorkshopMapInstalledForJoin(req: {
 }
 
 /**
- * Builds the Unreal Engine 3 `open` command for a local Workshop .udk/.upk map.
- * Launches directly through RLBot's No-EAC local LAN server (works on BOTH Epic Games and Steam —
+ * Stages a Workshop .udk/.upk file into `<rlInstallDir>\TAGame\CookedPCConsole\mods\<safeUpkName>.upk`
+ * so BOTH Steam and Epic Games Rocket League clients load the exact same UE3 package cleanly
+ * in Solo AND Multiplayer LAN (zero path-with-spaces bugs and zero package-mismatch kicks!).
+ */
+export function stageWorkshopMapToCookedMods(
+  mapFilePath: string,
+  rlInstallDir: string,
+  forcedUpkName?: string
+): { stagedUpkName: string; stagedPath: string } {
+  const baseRaw = (forcedUpkName || path.basename(mapFilePath, path.extname(mapFilePath)))
+    .replace(/[^a-zA-Z0-9_]/g, "_")
+    .replace(/_+/g, "_")
+    .replace(/^_|_$/g, "")
+    .slice(0, 48);
+  const stagedUpkName = baseRaw || "KickoffWorkshopMap";
+
+  if (!rlInstallDir || !fs.existsSync(rlInstallDir)) {
+    // Fallback to raw path if RL install dir could not be resolved
+    return { stagedUpkName: mapFilePath.replace(/\\/g, "/"), stagedPath: mapFilePath };
+  }
+
+  const modsDir = path.join(rlInstallDir, "TAGame", "CookedPCConsole", "mods");
+  fs.mkdirSync(modsDir, { recursive: true });
+  const destPath = path.join(modsDir, `${stagedUpkName}.upk`);
+
+  const srcStat = fs.statSync(mapFilePath);
+  let needsCopy = true;
+  if (fs.existsSync(destPath)) {
+    try {
+      const dstStat = fs.statSync(destPath);
+      if (dstStat.size === srcStat.size) {
+        needsCopy = false;
+      }
+    } catch {
+      needsCopy = true;
+    }
+  }
+  if (needsCopy) {
+    fs.copyFileSync(mapFilePath, destPath);
+  }
+  return { stagedUpkName, stagedPath: destPath };
+}
+
+/**
+ * Builds the Unreal Engine 3 `open` command for a staged Workshop map (works on BOTH Epic Games & Steam —
  * NEVER opens via Steam Workshop!).
  */
 export function buildWorkshopHostCommand(
-  mapFilePath: string,
+  mapNameOrPath: string,
   opts: {
     multiplayer: boolean;
     hostPlayerName?: string;
     unlimitedBoost?: boolean;
   }
 ): string {
-  const normalized = mapFilePath.replace(/\\/g, "/");
+  const normalized = mapNameOrPath.replace(/\\/g, "/");
   const tags = ["BotsNone", "PlayerCount8", "UnlimitedTime", "Freeplay"];
   if (opts.unlimitedBoost !== false) tags.push("UnlimitedBoost");
   const namePart = opts.hostPlayerName?.trim()

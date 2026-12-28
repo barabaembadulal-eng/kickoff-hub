@@ -418,6 +418,7 @@ export const desktopApi = {
       mapId: string;
       mapTitle: string;
       mapFileName?: string;
+      stagedUpkName?: string;
       bakkesMapId?: string | null;
       downloadUrl?: string | null;
       previewUrl?: string | null;
