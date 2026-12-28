@@ -1,5 +1,6 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
   CheckCircle2,
   CloudDownload,
   Download,
@@ -12,6 +13,7 @@ import {
   Search,
   Star,
   Trash2,
+  Upload,
   Users,
   Zap,
 } from "lucide-react";
@@ -63,6 +65,16 @@ export function WorkshopView() {
   const [search, setSearch] = useState("");
   const [category, setCategory] = useState<CategoryFilter>("all");
   const [unlimitedBoost, setUnlimitedBoost] = useState(true);
+  const [texturesStatus, setTexturesStatus] = useState<{
+    installed: boolean;
+    presentCount: number;
+    totalCount: number;
+    missingFiles: string[];
+    cookedDir: string;
+  } | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const mapFileInputRef = useRef<HTMLInputElement | null>(null);
+  const texturesFileInputRef = useRef<HTMLInputElement | null>(null);
 
   // Live BakkesMod Maps Catalog (https://bakkesplugins.com/maps) — works for BOTH Epic Games & Steam!
   const [catalogQuery, setCatalogQuery] = useState("");
@@ -78,6 +90,7 @@ export function WorkshopView() {
       setMaps(res.maps || []);
       setRoots(res.roots || []);
       setCustomFolders(res.customFolders || []);
+      if (res.textures) setTexturesStatus(res.textures);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not scan Workshop maps.");
     } finally {
@@ -153,6 +166,32 @@ export function WorkshopView() {
       setRoots(res.roots);
     } catch (err) {
       toast.error(err instanceof Error ? err.message : "Could not update Workshop folders.");
+    }
+  };
+
+  const handleUploadFile = async (file: File | null, mode: "map" | "textures") => {
+    if (!file) return;
+    setUploading(true);
+    toast.info(
+      mode === "textures"
+        ? `Installing Workshop Textures from ${file.name}...`
+        : `Importing Workshop map ${file.name}...`
+    );
+    try {
+      const res = await desktopApi.uploadWorkshopFile(file, { mode });
+      setMaps(res.maps || []);
+      setRoots(res.roots || []);
+      if (res.textures) setTexturesStatus(res.textures);
+      if (mode === "textures") {
+        toast.success(`Installed ${res.extractedAssets ?? 0} texture package(s) into CookedPCConsole!`);
+      } else {
+        setTab("installed");
+        toast.success(`Imported "${res.map?.title || file.name}" — ready for Solo or Party play!`);
+      }
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Upload failed.");
+    } finally {
+      setUploading(false);
     }
   };
 
@@ -295,6 +334,40 @@ export function WorkshopView() {
               </button>
             </div>
 
+            <input
+              ref={mapFileInputRef}
+              type="file"
+              accept=".udk,.upk,.zip"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0] || null;
+                e.target.value = "";
+                handleUploadFile(file, "map");
+              }}
+            />
+            <input
+              ref={texturesFileInputRef}
+              type="file"
+              accept=".zip"
+              className="hidden"
+              onChange={(e) => {
+                const file = e.target.files?.[0] || null;
+                e.target.value = "";
+                handleUploadFile(file, "textures");
+              }}
+            />
+
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => mapFileInputRef.current?.click()}
+              className="h-9 px-3 rounded-lg bg-[#D9FF3F] hover:bg-[#E7FF75] text-[#090A0D] text-xs font-extrabold flex items-center gap-1.5 disabled:opacity-50"
+              title="Upload a downloaded .udk, .upk, or .zip Workshop map"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>{uploading ? "Uploading..." : "Upload Map"}</span>
+            </button>
+
             <button
               type="button"
               onClick={() => setUnlimitedBoost((v) => !v)}
@@ -327,6 +400,32 @@ export function WorkshopView() {
             </button>
           </div>
         </div>
+
+        {/* Workshop Textures Banner (warns if EditorMaterials.upk / core textures are missing in CookedPCConsole) */}
+        {texturesStatus && !texturesStatus.installed && (
+          <div className="p-3.5 rounded-xl bg-amber-500/10 border border-amber-400/35 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex items-start gap-2.5 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-amber-300 mt-0.5 shrink-0" />
+              <div className="text-xs">
+                <div className="font-bold text-amber-200">
+                  Workshop Textures Missing ({texturesStatus.presentCount}/{texturesStatus.totalCount} core packages in CookedPCConsole)
+                </div>
+                <div className="text-[#CBD5E1] mt-0.5">
+                  Missing <code className="text-amber-300">{texturesStatus.missingFiles.join(", ")}</code> — custom maps can appear untextured or invisible without them. Import your <code className="text-white">WorkshopTextures.zip</code> in 1 click:
+                </div>
+              </div>
+            </div>
+            <button
+              type="button"
+              disabled={uploading}
+              onClick={() => texturesFileInputRef.current?.click()}
+              className="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#090A0D] text-xs font-extrabold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
+            >
+              <Upload className="w-3.5 h-3.5" />
+              <span>Import Textures (.zip)</span>
+            </button>
+          </div>
+        )}
 
         {/* Folder Manager Drawer */}
         {showFolders && (

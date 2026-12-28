@@ -53,6 +53,8 @@ import {
   downloadAndInstallBakkesMap,
   ensureWorkshopMapInstalledForJoin,
   getDiscoveredWorkshopMapById,
+  getWorkshopTexturesStatus,
+  importUploadedWorkshopFile,
   loadWorkshopConfig,
   saveWorkshopConfig,
   searchBakkesPluginsCatalog,
@@ -810,7 +812,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "3.1.2",
+          appVersion: "3.1.3",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -830,7 +832,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/debug/preflight" && req.method === "GET") {
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.2",
+          appVersion: "3.1.3",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -841,7 +843,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/debug/repair" && req.method === "POST") {
         const repair = await runPreflightAutoRepair(rlbotController);
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.2",
+          appVersion: "3.1.3",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -850,20 +852,70 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/updates/changelog" && req.method === "GET") {
-        const entries = await fetchAppChangelog("3.1.2");
-        sendJson(res, 200, { ok: true, appVersion: "3.1.2", entries });
+        const entries = await fetchAppChangelog("3.1.3");
+        sendJson(res, 200, { ok: true, appVersion: "3.1.3", entries });
         return;
       }
 
       if (pathname === "/api/workshop/maps" && req.method === "GET") {
-        const discovered = await discoverWorkshopMaps();
+        const [discovered, installs] = await Promise.all([
+          discoverWorkshopMaps(),
+          detectRocketLeagueInstalls().catch(() => []),
+        ]);
         const cfg = loadWorkshopConfig();
+        const textures = getWorkshopTexturesStatus(installs[0]?.installDir || "");
         sendJson(res, 200, {
           ok: true,
           maps: discovered.maps,
           roots: discovered.roots,
           customFolders: cfg.customFolders,
+          textures,
         });
+        return;
+      }
+
+      if (pathname === "/api/workshop/import" && req.method === "POST") {
+        const originalFileName = String(url.searchParams.get("filename") || "uploaded_map.udk");
+        const customTitle = String(url.searchParams.get("title") || "").trim();
+        const mode = url.searchParams.get("mode") === "textures" ? "textures" : "map";
+        const ext = path.extname(originalFileName).toLowerCase() || ".udk";
+        const tmpUpload = path.join(os.tmpdir(), `kickoff_upload_${Date.now()}${ext}`);
+        try {
+          await new Promise<void>((resolve, reject) => {
+            const ws = fs.createWriteStream(tmpUpload);
+            req.on("error", reject);
+            ws.on("error", reject);
+            ws.on("finish", () => resolve());
+            req.pipe(ws);
+          });
+          const installs = await detectRocketLeagueInstalls().catch(() => []);
+          const rlInstallDir = installs[0]?.installDir || "";
+          const result = await importUploadedWorkshopFile({
+            tempFilePath: tmpUpload,
+            originalFileName,
+            customTitle,
+            mode,
+            rlInstallDir,
+          });
+          const discovered = await discoverWorkshopMaps();
+          const textures = getWorkshopTexturesStatus(rlInstallDir);
+          sendJson(res, 200, {
+            ok: true,
+            ...result,
+            maps: discovered.maps,
+            roots: discovered.roots,
+            textures,
+          });
+        } catch (err) {
+          sendJson(res, 400, {
+            ok: false,
+            error: err instanceof Error ? err.message : "Workshop upload failed.",
+          });
+        } finally {
+          try {
+            if (fs.existsSync(tmpUpload)) fs.unlinkSync(tmpUpload);
+          } catch {}
+        }
         return;
       }
 

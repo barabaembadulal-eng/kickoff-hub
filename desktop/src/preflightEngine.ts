@@ -714,6 +714,17 @@ export interface ChangelogReleaseEntry {
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
   {
+    version: "3.1.3",
+    title: "Workshop Textures + Sibling Asset Staging, Upload Map & Auto-Updater Relaunch Fix",
+    publishedAt: "2026-12-28",
+    highlights: [
+      "Stages sibling .upk/.gpk/.tfc texture & material packages directly into TAGame\\CookedPCConsole\\ and detects missing Workshop Textures with a 1-click .zip importer.",
+      "Added Upload Map button in the Workshop tab to import your own downloaded .udk, .upk, or .zip Workshop maps directly into Kickoff Hub.",
+      "Fixed Auto-Updater relaunch: waits for the previous Kickoff Hub PID to exit before installing MSI and relaunches visibly in the foreground.",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v3.1.3",
+  },
+  {
     version: "3.1.2",
     title: "Workshop Solo & Party Staging + Instant Update Push",
     publishedAt: "2026-12-28",

@@ -3173,7 +3173,49 @@ test("v3.1.2 Workshop CookedPCConsole\\mods staging, PUBLISH_HOST_MATCH Party sy
     "Workshop Party launch must use PUBLISH_HOST_MATCH so Cloudflare broadcasts MATCH_READY to party friends"
   );
   assert.ok(
-    workerSrc.includes('latestAppVersion: "3.1.2"') && storeSrc.includes("msg.latestAppVersion"),
+    workerSrc.includes('latestAppVersion: "3.1.3"') && storeSrc.includes("msg.latestAppVersion"),
     "Cloudflare AUTH_OK must push latestAppVersion for instant client auto-updates"
+  );
+});
+
+test("v3.1.3 Workshop sibling texture staging, Upload Map import, & reliable updater relaunch", async () => {
+  const { stageWorkshopMapToCookedMods, getWorkshopTexturesStatus } = await import("./workshopEngine.ts");
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kh-ws-tex-"));
+  try {
+    const mapDir = path.join(tmpRoot, "my_map");
+    fs.mkdirSync(mapDir, { recursive: true });
+    const fakeUdk = path.join(mapDir, "RingsCourse.udk");
+    const fakeTex = path.join(mapDir, "CustomRingTextures.upk");
+    fs.writeFileSync(fakeUdk, Buffer.from("UDK_MAP"));
+    fs.writeFileSync(fakeTex, Buffer.from("UPK_TEXTURES"));
+
+    const rlDir = path.join(tmpRoot, "RocketLeague");
+    fs.mkdirSync(rlDir, { recursive: true });
+
+    const staged = stageWorkshopMapToCookedMods(fakeUdk, rlDir);
+    assert.equal(staged.siblingAssetsStaged, 1, "Sibling .upk texture package must be staged into CookedPCConsole");
+    assert.ok(
+      fs.existsSync(path.join(rlDir, "TAGame", "CookedPCConsole", "CustomRingTextures.upk")),
+      "Sibling texture .upk must exist directly in TAGame\\CookedPCConsole\\"
+    );
+
+    const texStatus = getWorkshopTexturesStatus(rlDir);
+    assert.equal(texStatus.installed, false);
+    assert.ok(texStatus.missingFiles.includes("EditorMaterials.upk"));
+  } finally {
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  const updaterSrc = fs.readFileSync(path.join(process.cwd(), "electron", "updater.cjs"), "utf8");
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  assert.ok(
+    updaterSrc.includes("Wait-Process -Id $pidToWait") &&
+      updaterSrc.includes("-WindowStyle Normal") &&
+      updaterSrc.includes("explorer.exe"),
+    "updater.cjs must wait for parent PID exit before MSI install and relaunch visibly"
+  );
+  assert.ok(
+    daemonSrc.includes('pathname === "/api/workshop/import"'),
+    "daemon must expose streaming /api/workshop/import for user-uploaded maps & textures"
   );
 });

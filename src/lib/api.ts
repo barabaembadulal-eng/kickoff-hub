@@ -322,7 +322,63 @@ export const desktopApi = {
       }>;
       roots: Array<{ path: string; source: "steam" | "bakkesmod" | "custom" }>;
       customFolders: string[];
+      textures?: {
+        installed: boolean;
+        presentCount: number;
+        totalCount: number;
+        missingFiles: string[];
+        cookedDir: string;
+      };
     }>("/api/workshop/maps"),
+  uploadWorkshopFile: async (
+    file: File,
+    opts?: { title?: string; mode?: "map" | "textures" }
+  ) => {
+    const params = new URLSearchParams({
+      filename: file.name,
+      mode: opts?.mode || "map",
+    });
+    if (opts?.title?.trim()) params.set("title", opts.title.trim());
+    const res = await fetch(`${getDaemonBaseUrl()}/api/workshop/import?${params.toString()}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/octet-stream" },
+      body: file,
+    });
+    const data = await res.json();
+    if (!res.ok || data?.ok === false) {
+      throw new Error(data?.error || `Upload failed (${res.status})`);
+    }
+    return data as {
+      ok: boolean;
+      mode: "map" | "textures";
+      map?: { id: string; title: string };
+      extractedAssets?: number;
+      maps: Array<{
+        id: string;
+        title: string;
+        description: string;
+        author: string;
+        category: "rings" | "dribble" | "speedjump" | "training" | "multiplayer" | "other";
+        source: "steam" | "bakkesmod" | "custom";
+        mapFilePath: string;
+        mapFileName: string;
+        folderPath: string;
+        fileSizeBytes: number;
+        previewUrl: string | null;
+        steamWorkshopId: string | null;
+        bakkesMapId?: string | null;
+        downloadUrl?: string | null;
+      }>;
+      roots: Array<{ path: string; source: "steam" | "bakkesmod" | "custom" }>;
+      textures?: {
+        installed: boolean;
+        presentCount: number;
+        totalCount: number;
+        missingFiles: string[];
+        cookedDir: string;
+      };
+    };
+  },
   searchWorkshopCatalog: (query = "", page = 1) =>
     apiFetch<{
       ok: boolean;

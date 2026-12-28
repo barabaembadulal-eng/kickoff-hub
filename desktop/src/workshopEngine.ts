@@ -845,16 +845,53 @@ export async function ensureWorkshopMapInstalledForJoin(req: {
   return null;
 }
 
+const CORE_WORKSHOP_TEXTURE_FILES = [
+  "EditorMaterials.upk",
+  "EditorMeshes.upk",
+  "EditorResources.upk",
+  "EngineMaterials.upk",
+];
+
+export function getWorkshopTexturesStatus(rlInstallDir: string): {
+  installed: boolean;
+  presentCount: number;
+  totalCount: number;
+  missingFiles: string[];
+  cookedDir: string;
+} {
+  const cookedDir = rlInstallDir ? path.join(rlInstallDir, "TAGame", "CookedPCConsole") : "";
+  if (!cookedDir || !fs.existsSync(cookedDir)) {
+    return {
+      installed: false,
+      presentCount: 0,
+      totalCount: CORE_WORKSHOP_TEXTURE_FILES.length,
+      missingFiles: [...CORE_WORKSHOP_TEXTURE_FILES],
+      cookedDir,
+    };
+  }
+  const missingFiles = CORE_WORKSHOP_TEXTURE_FILES.filter(
+    (name) => !fs.existsSync(path.join(cookedDir, name))
+  );
+  return {
+    installed: missingFiles.length === 0,
+    presentCount: CORE_WORKSHOP_TEXTURE_FILES.length - missingFiles.length,
+    totalCount: CORE_WORKSHOP_TEXTURE_FILES.length,
+    missingFiles,
+    cookedDir,
+  };
+}
+
 /**
  * Stages a Workshop .udk/.upk file into `<rlInstallDir>\TAGame\CookedPCConsole\mods\<safeUpkName>.upk`
- * so BOTH Steam and Epic Games Rocket League clients load the exact same UE3 package cleanly
- * in Solo AND Multiplayer LAN (zero path-with-spaces bugs and zero package-mismatch kicks!).
+ * AND copies all sibling texture/material/mesh packages (.upk/.gpk/.tfc) directly into `TAGame\CookedPCConsole\`
+ * so BOTH Steam and Epic Games Rocket League clients load full textures, materials, and skyboxes
+ * in Solo AND Multiplayer LAN!
  */
 export function stageWorkshopMapToCookedMods(
   mapFilePath: string,
   rlInstallDir: string,
   forcedUpkName?: string
-): { stagedUpkName: string; stagedPath: string } {
+): { stagedUpkName: string; stagedPath: string; siblingAssetsStaged: number } {
   const baseRaw = (forcedUpkName || path.basename(mapFilePath, path.extname(mapFilePath)))
     .replace(/[^a-zA-Z0-9_]/g, "_")
     .replace(/_+/g, "_")
@@ -863,30 +900,188 @@ export function stageWorkshopMapToCookedMods(
   const stagedUpkName = baseRaw || "KickoffWorkshopMap";
 
   if (!rlInstallDir || !fs.existsSync(rlInstallDir)) {
-    // Fallback to raw path if RL install dir could not be resolved
-    return { stagedUpkName: mapFilePath.replace(/\\/g, "/"), stagedPath: mapFilePath };
+    return { stagedUpkName: mapFilePath.replace(/\\/g, "/"), stagedPath: mapFilePath, siblingAssetsStaged: 0 };
   }
 
-  const modsDir = path.join(rlInstallDir, "TAGame", "CookedPCConsole", "mods");
+  const cookedDir = path.join(rlInstallDir, "TAGame", "CookedPCConsole");
+  const modsDir = path.join(cookedDir, "mods");
   fs.mkdirSync(modsDir, { recursive: true });
   const destPath = path.join(modsDir, `${stagedUpkName}.upk`);
 
-  const srcStat = fs.statSync(mapFilePath);
-  let needsCopy = true;
-  if (fs.existsSync(destPath)) {
+  const copyIfChanged = (src: string, dst: string): boolean => {
     try {
-      const dstStat = fs.statSync(destPath);
-      if (dstStat.size === srcStat.size) {
-        needsCopy = false;
+      const srcStat = fs.statSync(src);
+      if (fs.existsSync(dst)) {
+        const dstStat = fs.statSync(dst);
+        if (dstStat.size === srcStat.size) return false;
       }
+      fs.copyFileSync(src, dst);
+      return true;
     } catch {
-      needsCopy = true;
+      return false;
+    }
+  };
+
+  copyIfChanged(mapFilePath, destPath);
+
+  // Stage all sibling .upk/.gpk/.tfc texture/material packages from the map folder into CookedPCConsole\
+  let siblingAssetsStaged = 0;
+  const mapDir = path.dirname(mapFilePath);
+  const mainLower = path.normalize(mapFilePath).toLowerCase();
+  const stack = [mapDir];
+  let visited = 0;
+  while (stack.length > 0 && visited < 40) {
+    const cur = stack.pop()!;
+    visited++;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(cur, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const full = path.join(cur, e.name);
+      if (e.isDirectory()) {
+        stack.push(full);
+      } else if (e.isFile() && /\.(upk|gpk|tfc)$/i.test(e.name)) {
+        if (path.normalize(full).toLowerCase() === mainLower) continue;
+        // Place directly in CookedPCConsole\ so UE3 resolves custom map textures/materials cleanly
+        const targetAsset = path.join(cookedDir, e.name);
+        if (copyIfChanged(full, targetAsset)) {
+          siblingAssetsStaged++;
+        }
+      }
     }
   }
-  if (needsCopy) {
-    fs.copyFileSync(mapFilePath, destPath);
+
+  return { stagedUpkName, stagedPath: destPath, siblingAssetsStaged };
+}
+
+/**
+ * Imports a user-uploaded local Workshop map (.udk, .upk, or .zip) into %LOCALAPPDATA%\RLBot5\workshop_maps\
+ * OR extracts a WorkshopTextures .zip directly into `<rlInstallDir>\TAGame\CookedPCConsole\`.
+ */
+export async function importUploadedWorkshopFile(opts: {
+  tempFilePath: string;
+  originalFileName: string;
+  customTitle?: string;
+  mode?: "map" | "textures";
+  rlInstallDir?: string;
+}): Promise<{
+  mode: "map" | "textures";
+  map?: WorkshopMapItem;
+  extractedAssets?: number;
+}> {
+  const ext = path.extname(opts.originalFileName || "").toLowerCase();
+
+  if (opts.mode === "textures") {
+    if (ext !== ".zip") {
+      throw new Error("Workshop Textures pack must be a .zip file containing .upk/.gpk texture packages.");
+    }
+    if (!opts.rlInstallDir || !fs.existsSync(opts.rlInstallDir)) {
+      throw new Error("Rocket League installation directory was not detected.");
+    }
+    const cookedDir = path.join(opts.rlInstallDir, "TAGame", "CookedPCConsole");
+    fs.mkdirSync(cookedDir, { recursive: true });
+    const tmpExtract = fs.mkdtempSync(path.join(os.tmpdir(), "kh_tex_"));
+    try {
+      const escZip = opts.tempFilePath.replace(/'/g, "''");
+      const escTmp = tmpExtract.replace(/'/g, "''");
+      await execFileAsync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `Expand-Archive -LiteralPath '${escZip}' -DestinationPath '${escTmp}' -Force`,
+        ],
+        { windowsHide: true, timeout: 90_000 }
+      );
+      // Flatten all .upk/.gpk/.tfc directly into CookedPCConsole\ (never nested in a subfolder!)
+      let extractedAssets = 0;
+      const stack = [tmpExtract];
+      while (stack.length > 0) {
+        const dir = stack.pop()!;
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, e.name);
+          if (e.isDirectory()) {
+            stack.push(full);
+          } else if (e.isFile() && /\.(upk|gpk|tfc)$/i.test(e.name)) {
+            fs.copyFileSync(full, path.join(cookedDir, e.name));
+            extractedAssets++;
+          }
+        }
+      }
+      if (extractedAssets === 0) {
+        throw new Error("No .upk or .gpk texture files were found inside that .zip archive.");
+      }
+      return { mode: "textures", extractedAssets };
+    } finally {
+      try {
+        fs.rmSync(tmpExtract, { recursive: true, force: true });
+      } catch {}
+    }
   }
-  return { stagedUpkName, stagedPath: destPath };
+
+  if (![".udk", ".upk", ".zip"].includes(ext)) {
+    throw new Error("Unsupported file type. Upload a .udk, .upk, or .zip Workshop map.");
+  }
+
+  const baseName = path.basename(opts.originalFileName, ext);
+  const slug =
+    baseName
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-|-$/g, "")
+      .slice(0, 36) || `map-${Date.now().toString(36)}`;
+  const folderName = `custom-${slug}-${Date.now().toString(36).slice(-4)}`;
+  const targetDir = path.join(getManagedWorkshopDir(), folderName);
+  fs.mkdirSync(targetDir, { recursive: true });
+
+  if (ext === ".zip") {
+    const escZip = opts.tempFilePath.replace(/'/g, "''");
+    const escDest = targetDir.replace(/'/g, "''");
+    await execFileAsync(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        `Expand-Archive -LiteralPath '${escZip}' -DestinationPath '${escDest}' -Force; Get-ChildItem -Path '${escDest}' -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue`,
+      ],
+      { windowsHide: true, timeout: 90_000 }
+    );
+  } else {
+    const safeFile = `${baseName.replace(/[^a-zA-Z0-9_.-]/g, "_")}${ext}`;
+    fs.copyFileSync(opts.tempFilePath, path.join(targetDir, safeFile));
+  }
+
+  const title = (opts.customTitle || "").trim() || prettifyMapFileName(opts.originalFileName);
+  try {
+    fs.writeFileSync(
+      path.join(targetDir, "metadata.json"),
+      JSON.stringify(
+        {
+          title,
+          author: "Uploaded Map",
+          description: "Imported local Workshop map (Epic & Steam compatible).",
+          importedAt: new Date().toISOString(),
+        },
+        null,
+        2
+      ),
+      "utf8"
+    );
+  } catch {}
+
+  const refreshed = await discoverWorkshopMaps();
+  const imported =
+    refreshed.maps.find((m) => m.folderPath.toLowerCase() === targetDir.toLowerCase()) ||
+    scanSingleMapFolder(targetDir, "bakkesmod");
+  if (!imported) {
+    throw new Error("Uploaded file did not contain a valid .udk or .upk Rocket League map.");
+  }
+  return { mode: "map", map: imported };
 }
 
 /**
