@@ -814,7 +814,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "3.1.6",
+          appVersion: "3.1.7",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -834,7 +834,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/debug/preflight" && req.method === "GET") {
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.6",
+          appVersion: "3.1.7",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -845,7 +845,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/debug/repair" && req.method === "POST") {
         const repair = await runPreflightAutoRepair(rlbotController);
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.6",
+          appVersion: "3.1.7",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -854,8 +854,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/updates/changelog" && req.method === "GET") {
-        const entries = await fetchAppChangelog("3.1.6");
-        sendJson(res, 200, { ok: true, appVersion: "3.1.6", entries });
+        const entries = await fetchAppChangelog("3.1.7");
+        sendJson(res, 200, { ok: true, appVersion: "3.1.7", entries });
         return;
       }
 

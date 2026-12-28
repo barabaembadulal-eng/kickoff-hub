@@ -714,6 +714,16 @@ export interface ChangelogReleaseEntry {
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
   {
+    version: "3.1.7",
+    title: "Fix Auto-Updater Loop & Guaranteed Foreground Relaunch",
+    publishedAt: "2026-12-28",
+    highlights: [
+      "Fixed PowerShell syntax error in the detached auto-updater script that caused msiexec.exe to skip installing and re-download the update in a loop.",
+      "Switched to newline-delimited, PowerShell-AST-verified updater scripts with 1618 busy-retry, updater.log diagnostics, and guaranteed foreground relaunch of Kickoff Hub.exe.",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v3.1.7",
+  },
+  {
     version: "3.1.6",
     title: "Zero Black Cars — Automatic Official Workshop Textures & Smart Map Resolver",
     publishedAt: "2026-12-28",

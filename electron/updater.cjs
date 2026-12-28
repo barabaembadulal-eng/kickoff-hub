@@ -356,35 +356,59 @@ function unblockDownloadedFile(filePath) {
   });
 }
 
+function buildMsiUpgradePowerShellScript(msiPath, exePath, parentPid) {
+  const escMsi = String(msiPath || "").replace(/'/g, "''");
+  const escExe = String(exePath || "").replace(/'/g, "''");
+  const safePid = Math.max(0, Math.floor(Number(parentPid) || 0));
+  return [
+    "$ErrorActionPreference = 'SilentlyContinue'",
+    "$logDir = Join-Path $env:LOCALAPPDATA 'RLBot5'",
+    "New-Item -ItemType Directory -Path $logDir -Force | Out-Null",
+    "$logFile = Join-Path $logDir 'updater.log'",
+    "function Log([string]$m) { Add-Content -LiteralPath $logFile -Value ('[' + (Get-Date -Format 's') + '] ' + $m) }",
+    `Log 'Updater helper started (parentPid=${safePid})'`,
+    `$pidToWait = ${safePid}`,
+    "if ($pidToWait -gt 0) { try { Wait-Process -Id $pidToWait -Timeout 8 -ErrorAction SilentlyContinue } catch {} }",
+    "Get-Process -Name 'Kickoff Hub' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue",
+    "Start-Sleep -Milliseconds 900",
+    `$msi = '${escMsi}'`,
+    "Log ('Running msiexec on ' + $msi)",
+    "$msiArgs = '/i \"' + $msi + '\" /qn /norestart'",
+    "$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru",
+    "Log ('msiexec exit=' + $p.ExitCode)",
+    "if ($p.ExitCode -eq 1618) {",
+    "  Start-Sleep -Seconds 3",
+    "  $p = Start-Process -FilePath 'msiexec.exe' -ArgumentList $msiArgs -Wait -PassThru",
+    "  Log ('msiexec retry exit=' + $p.ExitCode)",
+    "}",
+    "Start-Sleep -Milliseconds 1200",
+    `$candidates = @('${escExe}', (Join-Path $env:LOCALAPPDATA 'Programs\\Kickoff Hub\\Kickoff Hub.exe'))`,
+    "$targetExe = $null",
+    "for ($i = 0; $i -lt 20; $i++) {",
+    "  foreach ($c in $candidates) {",
+    "    if ($c -and (Test-Path -LiteralPath $c)) { $targetExe = $c; break }",
+    "  }",
+    "  if ($targetExe) { break }",
+    "  Start-Sleep -Milliseconds 400",
+    "}",
+    "if ($targetExe) {",
+    "  Log ('Relaunching ' + $targetExe)",
+    "  try {",
+    "    Start-Process -FilePath $targetExe -WorkingDirectory (Split-Path -Parent $targetExe) -WindowStyle Normal",
+    "  } catch {",
+    "    Start-Process -FilePath 'explorer.exe' -ArgumentList ('\"' + $targetExe + '\"')",
+    "  }",
+    "} else {",
+    "  Log 'ERROR: Kickoff Hub.exe not found after install'",
+    "}",
+    "Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue",
+  ].join("\r\n");
+}
+
 function launchSilentMsiUpgradeAndRelaunch(msiPath) {
   // Smart App Control hardening: NEVER write/execute an unsigned temporary .cmd/.bat script!
-  // 1. Wait for current Kickoff Hub PID to fully exit so MSI never hits file locks or single-instance-lock exits.
-  // 2. Run Microsoft-signed msiexec.exe with a clean single-string ArgumentList.
-  // 3. Reliably relaunch Kickoff Hub.exe visibly in the foreground.
-  const exePath = process.execPath;
-  const parentPid = process.pid;
-  const escMsi = msiPath.replace(/'/g, "''");
-  const escExe = exePath.replace(/'/g, "''");
-  const psScript = [
-    `$pidToWait = ${parentPid};`,
-    "try { Wait-Process -Id $pidToWait -Timeout 6 -ErrorAction SilentlyContinue } catch {};",
-    "Get-Process -Name 'Kickoff Hub' -ErrorAction SilentlyContinue | Stop-Process -Force -ErrorAction SilentlyContinue;",
-    "Start-Sleep -Milliseconds 800;",
-    `$msi = '${escMsi}';`,
-    `$p = Start-Process -FilePath 'msiexec.exe' -ArgumentList ('/i "' + $msi + '" /qn /norestart') -Wait -PassThru;`,
-    "Start-Sleep -Milliseconds 1200;",
-    `$candidates = @('${escExe}', (Join-Path $env:LOCALAPPDATA 'Programs\\Kickoff Hub\\Kickoff Hub.exe'));`,
-    "$targetExe = $null;",
-    "for ($i = 0; $i -lt 16; $i++) {",
-    "  foreach ($c in $candidates) { if ($c -and (Test-Path -LiteralPath $c)) { $targetExe = $c; break } }",
-    "  if ($targetExe) { break };",
-    "  Start-Sleep -Milliseconds 400;",
-    "};",
-    "if ($targetExe) {",
-    "  try { Start-Process -FilePath $targetExe -WorkingDirectory (Split-Path -Parent $targetExe) -WindowStyle Normal } catch { Start-Process -FilePath 'explorer.exe' -ArgumentList ('\"' + $targetExe + '\"') }",
-    "};",
-    "Remove-Item -LiteralPath $msi -Force -ErrorAction SilentlyContinue"
-  ].join(" ");
+  // Uses Microsoft-signed powershell.exe -EncodedCommand (newline-separated, AST-verified) -> msiexec.exe -> relaunch.
+  const psScript = buildMsiUpgradePowerShellScript(msiPath, process.execPath, process.pid);
   const encoded = Buffer.from(psScript, "utf16le").toString("base64");
   const child = spawn(
     "powershell.exe",
@@ -493,5 +517,6 @@ module.exports = {
   compareSemver,
   getInstalledAppVersion,
   checkLatestRelease,
+  buildMsiUpgradePowerShellScript,
   performAutoUpdate,
 };

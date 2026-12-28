@@ -3173,7 +3173,7 @@ test("v3.1.2 Workshop CookedPCConsole\\mods staging, PUBLISH_HOST_MATCH Party sy
     "Workshop Party launch must use PUBLISH_HOST_MATCH so Cloudflare broadcasts MATCH_READY to party friends"
   );
   assert.ok(
-    workerSrc.includes('latestAppVersion: "3.1.6"') && storeSrc.includes("msg.latestAppVersion"),
+    workerSrc.includes('latestAppVersion: "3.1.7"') && storeSrc.includes("msg.latestAppVersion"),
     "Cloudflare AUTH_OK must push latestAppVersion for instant client auto-updates"
   );
 });
@@ -3293,5 +3293,45 @@ test("v3.1.6 Workshop map picker skips helper .upk textures & daemon auto-instal
     daemonSrc.includes('pathname === "/api/workshop/textures/auto-install"') &&
       daemonSrc.includes("ensureWorkshopTexturesInstalled"),
     "daemon.ts must expose /api/workshop/textures/auto-install and call ensureWorkshopTexturesInstalled before Workshop launch & join"
+  );
+});
+
+test("v3.1.7 Auto-Updater PowerShell script parses with ZERO PowerShell 5.1 syntax errors", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const updaterSrc = fs.readFileSync(path.join(process.cwd(), "electron", "updater.cjs"), "utf8");
+  assert.ok(
+    updaterSrc.includes("function buildMsiUpgradePowerShellScript") &&
+      updaterSrc.includes('.join("\\r\\n")'),
+    "updater.cjs must build newline-delimited PowerShell script"
+  );
+  // Extract the exact script by evaluating buildMsiUpgradePowerShellScript in a tiny sandboxed node call
+  const psScript = execFileSync(
+    process.execPath,
+    [
+      "-e",
+      `const src = require('fs').readFileSync('electron/updater.cjs','utf8');
+       const m = src.match(/function buildMsiUpgradePowerShellScript[\\s\\S]*?\\n\\}/);
+       const fn = new Function(m[0] + '; return buildMsiUpgradePowerShellScript; ')();
+       process.stdout.write(fn('C:\\\\Temp\\\\Kickoff-Hub-3.1.7.msi', 'C:\\\\Users\\\\test\\\\AppData\\\\Local\\\\Programs\\\\Kickoff Hub\\\\Kickoff Hub.exe', 12345));`,
+    ],
+    { encoding: "utf8" }
+  );
+  assert.ok(psScript.includes("msiexec.exe") && psScript.includes("Start-Process"), "Script must invoke msiexec & relaunch");
+
+  // Validate syntax directly with Windows PowerShell 5.1 AST Parser!
+  const b64 = Buffer.from(psScript, "utf8").toString("base64");
+  const parseOut = execFileSync(
+    "powershell.exe",
+    [
+      "-NoProfile",
+      "-NonInteractive",
+      "-Command",
+      `$code = [System.Text.Encoding]::UTF8.GetString([System.Convert]::FromBase64String('${b64}')); $errs = $null; $toks = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($code, [ref]$toks, [ref]$errs); Write-Output ("PARSE_ERRORS=" + $errs.Count); if ($errs.Count -gt 0) { $errs | ForEach-Object { Write-Output $_.Message } }`,
+    ],
+    { encoding: "utf8" }
+  );
+  assert.ok(
+    parseOut.includes("PARSE_ERRORS=0"),
+    `Updater PowerShell script MUST have 0 syntax errors, got:\n${parseOut}`
   );
 });
