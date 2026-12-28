@@ -356,7 +356,7 @@ export async function runPreflightDiagnostics(opts: {
     const t0 = Date.now();
     try {
       const safety = await inspectProcessSafety();
-      if (safety.normalEacRunning) {
+      if (!safety.safeToLaunchOffline) {
         checks.push({
           id: "rl_install_safety",
           category: "singleplayer",
@@ -713,6 +713,17 @@ export interface ChangelogReleaseEntry {
 }
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
+  {
+    version: "3.1.5",
+    title: "Fix Party Workshop Hosting (Session Key, Binary Relay & Join Barrier)",
+    publishedAt: "2026-12-28",
+    highlights: [
+      "Fixed 'generateSessionKeyB64 is not defined' and 4 related P2P tunnel/relay bugs in /api/workshop/launch when hosting Workshop maps with a Party.",
+      "Wired Party Workshop hosting to the exact same battle-tested resolveBackendSessionKey, openBinaryRelay, HostUdpTunnel, and armHostJoinBarrier pipeline used by Ranked & Custom matches.",
+      "Added direct TypeScript compilation verification for desktop/src/daemon.ts so undefined daemon symbols can never ship again.",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v3.1.5",
+  },
   {
     version: "3.1.4",
     title: "Live BakkesMod/ModifyApp Workshop Search, url Bug Fix & Auto-Import Assets",

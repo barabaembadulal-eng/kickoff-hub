@@ -813,7 +813,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "3.1.4",
+          appVersion: "3.1.5",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -833,7 +833,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/debug/preflight" && req.method === "GET") {
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.4",
+          appVersion: "3.1.5",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -844,7 +844,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/debug/repair" && req.method === "POST") {
         const repair = await runPreflightAutoRepair(rlbotController);
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.4",
+          appVersion: "3.1.5",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -853,8 +853,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/updates/changelog" && req.method === "GET") {
-        const entries = await fetchAppChangelog("3.1.4");
-        sendJson(res, 200, { ok: true, appVersion: "3.1.4", entries });
+        const entries = await fetchAppChangelog("3.1.5");
+        sendJson(res, 200, { ok: true, appVersion: "3.1.5", entries });
         return;
       }
 
@@ -1068,6 +1068,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         let rlExpectedPassword = "";
 
         if (multiplayer) {
+          clearJoinBarriers();
           if (activeHostTunnel) {
             activeHostTunnel.close();
             activeHostTunnel = null;
@@ -1076,43 +1077,31 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             activeClientTunnel.close();
             activeClientTunnel = null;
           }
-          if (activeBinaryRelay) {
-            activeBinaryRelay.close();
-            activeBinaryRelay = null;
-          }
-          if (!sessionKeyB64) {
-            sessionKeyB64 = generateSessionKeyB64();
-          }
+          const sessionKey = resolveBackendSessionKey(sessionKeyB64, matchId);
+          sessionKeyB64 = sessionKey.toString("base64");
           const wsHostUserId = String(body.userId || "host");
-          const relayUrl = buildBinaryRelayUrl(
-            String(body.signalingUrl || defaultSignalingUrl),
-            matchId,
-            wsHostUserId,
-            "host"
-          );
-          activeBinaryRelay = new DaemonBinaryRelayClient({
-            url: relayUrl,
-            onRelayFrame: (frame) => {
-              activeHostTunnel?.ingestRelayBuffer(frame);
-            },
-          });
-          activeBinaryRelay.connect();
+          openBinaryRelay(wsHostUserId, String(body.signalingUrl || defaultSignalingUrl));
           activeHostTunnel = new HostUdpTunnel({
-            sessionKeyB64,
+            sessionKey,
+            rlTargetPort: 7777,
             allowedPeerIds,
-            localRlPort: 7777,
-            onRelaySendBuffer: (peerId, frame) => {
-              if (activeBinaryRelay?.send(peerId, frame)) return;
-              broadcastSse("tunnel-relay-out", {
-                targetUserId: peerId,
-                payloadB64: frame.toString("base64"),
-              });
+            onRelayOutRaw: (peerId, frameBuf) => activeBinaryRelay?.send(peerId, frameBuf) ?? false,
+            onRelayOut: (peerId, frameB64) => {
+              broadcastSse("tunnel-relay-out", { targetUserId: peerId, payloadB64: frameB64 });
             },
           });
           const hostInfo = await activeHostTunnel.start(0);
           hostPublicUdp = hostInfo.publicEndpoint || "";
           hostLanUdp = hostInfo.localLanEndpoint || "";
           rlExpectedPassword = refreshCachedRlListenPassword();
+          activeHostMatchMeta = {
+            matchId,
+            mapUpk: map.title,
+            mode: "workshop",
+            playlist: "workshop",
+            matchFormat: "long",
+            matchPassword,
+          };
         }
 
         const staged = stageWorkshopMapToCookedMods(map.mapFilePath, selectedInstall?.installDir || "");
@@ -1144,10 +1133,11 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         // Arm live Launch.log password watcher for Party Workshop hosts so friends auto-sync ListenServer password!
         if (multiplayer && allowedPeerIds.length > 0) {
           armHostJoinBarrier({
-            expectedPeers: allowedPeerIds,
+            allowedPeerIds,
             matchToml: null,
-            integrityCmds: [],
-            onReady: () => {},
+            hostTeamCmds: [],
+            onStartObserver: () => {},
+            timeoutMs: 65_000,
           });
         }
 

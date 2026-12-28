@@ -703,7 +703,7 @@ export class KickoffHubDO extends DurableObject {
       return Response.json(
         {
           ok: true,
-          version: "3.1.4",
+          version: "3.1.5",
           service: "kickoff-hub-cloudflare-signaling",
           wsPath: "/ws",
           relayPath: "/relay",
@@ -2291,7 +2291,7 @@ export class KickoffHubDO extends DurableObject {
 
       this.sendJson(ws, {
         type: "AUTH_OK",
-        latestAppVersion: "3.1.4",
+        latestAppVersion: "3.1.5",
         latestReleaseUrl: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/latest",
         profile,
         seasonEpoch: CURRENT_SEASON_EPOCH,

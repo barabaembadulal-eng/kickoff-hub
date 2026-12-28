@@ -164,7 +164,7 @@ export function DiagnosticsModal() {
                       Preflight Engine & Update Log
                     </h2>
                     <span className="px-2 py-0.5 rounded bg-[#1A1F2C] border border-[#2A3142] text-[10px] font-bold text-[#D9FF3F] tabular-nums">
-                      v{report?.appVersion || "3.1.4"}
+                      v{report?.appVersion || "3.1.5"}
                     </span>
                   </div>
                   <p className="text-xs text-[#8D96AA]">

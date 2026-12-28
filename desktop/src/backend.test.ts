@@ -3173,7 +3173,7 @@ test("v3.1.2 Workshop CookedPCConsole\\mods staging, PUBLISH_HOST_MATCH Party sy
     "Workshop Party launch must use PUBLISH_HOST_MATCH so Cloudflare broadcasts MATCH_READY to party friends"
   );
   assert.ok(
-    workerSrc.includes('latestAppVersion: "3.1.4"') && storeSrc.includes("msg.latestAppVersion"),
+    workerSrc.includes('latestAppVersion: "3.1.5"') && storeSrc.includes("msg.latestAppVersion"),
     "Cloudflare AUTH_OK must push latestAppVersion for instant client auto-updates"
   );
 });
@@ -3247,5 +3247,15 @@ test("v3.1.4 Fix url is not defined in daemon, ModifyApp Workshop search parser,
   assert.ok(
     daemonSrc.includes("autoImportLocalWorkshopTextures"),
     "daemon.ts must auto-import local Workshop textures when scanning maps"
+  );
+  assert.equal(
+    daemonSrc.includes("generateSessionKeyB64") || daemonSrc.includes("buildBinaryRelayUrl"),
+    false,
+    "daemon.ts must NEVER reference undefined generateSessionKeyB64 or buildBinaryRelayUrl"
+  );
+  assert.equal(
+    daemonSrc.includes("expectedPeers: allowedPeerIds"),
+    false,
+    "armHostJoinBarrier must use allowedPeerIds, never expectedPeers"
   );
 });
