@@ -224,23 +224,48 @@ function prettifyMapFileName(fileName: string): string {
     .trim();
 }
 
-function findMapFileRecursive(folderPath: string, depth = 0): string | null {
-  if (depth > 3) return null;
+const KNOWN_HELPER_PACKAGE_RE =
+  /^(editor|engine|maptemplate|nodebuddies|mobileengine|park_p|workshoptextures|textures|materials)/i;
+
+function collectMapCandidates(folderPath: string, depth = 0): string[] {
+  if (depth > 3) return [];
   let entries: fs.Dirent[];
   try {
     entries = fs.readdirSync(folderPath, { withFileTypes: true });
   } catch {
-    return null;
+    return [];
   }
-  const direct = entries.find((e) => e.isFile() && /\.(udk|upk)$/i.test(e.name));
-  if (direct) return path.join(folderPath, direct.name);
+  const found: string[] = [];
   for (const e of entries) {
-    if (e.isDirectory()) {
-      const nested = findMapFileRecursive(path.join(folderPath, e.name), depth + 1);
-      if (nested) return nested;
+    const full = path.join(folderPath, e.name);
+    if (e.isFile() && /\.(udk|upk)$/i.test(e.name)) {
+      found.push(full);
+    } else if (e.isDirectory()) {
+      found.push(...collectMapCandidates(full, depth + 1));
     }
   }
-  return null;
+  return found;
+}
+
+function findMapFileRecursive(folderPath: string): string | null {
+  const candidates = collectMapCandidates(folderPath, 0);
+  if (candidates.length === 0) return null;
+
+  const scored = candidates.map((filePath) => {
+    const base = path.basename(filePath);
+    const ext = path.extname(base).toLowerCase();
+    const isHelper = KNOWN_HELPER_PACKAGE_RE.test(base);
+    let size = 0;
+    try {
+      size = fs.statSync(filePath).size;
+    } catch {}
+    // Strongly prefer .udk maps, never pick texture/helper .upk files when a real map exists, tie-break by largest file size
+    const score = (isHelper ? -10 : 0) + (ext === ".udk" ? 5 : 1);
+    return { filePath, score, size };
+  });
+
+  scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : b.size - a.size));
+  return scored[0]?.filePath || null;
 }
 
 function scanSingleMapFolder(
@@ -267,7 +292,7 @@ function scanSingleMapFolder(
 
   const folderName = path.basename(folderPath);
   const steamWorkshopId = /^\d{6,12}$/.test(folderName) ? folderName : null;
-  const bmFolderMatch = /^bm-(\d+)$/i.exec(folderName);
+  const bmFolderMatch = /^bm-([a-z0-9-]+)$/i.exec(folderName);
   let bakkesMapId: string | null = bmFolderMatch ? bmFolderMatch[1] : null;
   let downloadUrl: string | null = null;
   let remotePreviewUrl: string | null = null;
@@ -927,6 +952,14 @@ const CORE_WORKSHOP_TEXTURE_FILES = [
   "EngineMaterials.upk",
 ];
 
+const OFFICIAL_WORKSHOP_TEXTURES_SLUG = "efptsxij-workshop-textures";
+
+export function getManagedWorkshopTexturesDir(): string {
+  const dir = path.join(path.dirname(getManagedWorkshopDir()), "workshop_textures");
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
 export function getWorkshopTexturesStatus(rlInstallDir: string): {
   installed: boolean;
   presentCount: number;
@@ -957,27 +990,47 @@ export function getWorkshopTexturesStatus(rlInstallDir: string): {
 }
 
 /**
- * Automatically searches local BakkesMod & Kickoff Hub Workshop directories for any missing
- * core UE3 Workshop Texture packages (EditorMaterials.upk, etc.) and imports them into
- * `<rlInstallDir>\TAGame\CookedPCConsole\` so textures load automatically without manual copying.
+ * Automatically searches local Kickoff Hub cache, BakkesMod, Steam Workshop (`252950`),
+ * and custom Workshop folders for any missing core UE3 Workshop Texture packages
+ * (and cached WorkshopTextures pack files) and imports them straight into
+ * `<rlInstallDir>\TAGame\CookedPCConsole\` so maps NEVER load with black cars or missing textures!
  */
 export function autoImportLocalWorkshopTextures(rlInstallDir: string): number {
   if (!rlInstallDir || !fs.existsSync(rlInstallDir)) return 0;
   const status = getWorkshopTexturesStatus(rlInstallDir);
-  if (status.installed) return 0;
+  if (!status.cookedDir || !fs.existsSync(status.cookedDir)) return 0;
 
-  const missingSet = new Set(status.missingFiles.map((f) => f.toLowerCase()));
+  let imported = 0;
+  // 1. Always restore any cached official WorkshopTextures files from %LOCALAPPDATA%\RLBot5\workshop_textures\
+  const cacheDir = getManagedWorkshopTexturesDir();
+  try {
+    for (const e of fs.readdirSync(cacheDir, { withFileTypes: true })) {
+      if (!e.isFile() || !/\.(upk|gpk|tfc|u)$/i.test(e.name)) continue;
+      const src = path.join(cacheDir, e.name);
+      const dst = path.join(status.cookedDir, e.name);
+      if (!fs.existsSync(dst)) {
+        fs.copyFileSync(src, dst);
+        imported++;
+      }
+    }
+  } catch {}
+
+  const afterCache = getWorkshopTexturesStatus(rlInstallDir);
+  if (afterCache.installed) return imported;
+
+  // 2. Scan Steam Workshop, BakkesMod, Managed Workshop, & custom folders for any texture packages on this PC
+  const missingSet = new Set(afterCache.missingFiles.map((f) => f.toLowerCase()));
   const searchRoots = [
     getManagedWorkshopDir(),
     path.join(process.env.APPDATA || "", "bakkesmod", "bakkesmod", "data"),
     path.join(rlInstallDir, "TAGame", "CookedPCConsole", "mods"),
+    ...getSteamWorkshopDirs(),
     ...loadWorkshopConfig().customFolders,
   ].filter((d) => Boolean(d) && fs.existsSync(d));
 
-  let imported = 0;
   const stack = [...searchRoots];
   let visited = 0;
-  while (stack.length > 0 && visited < 200 && missingSet.size > 0) {
+  while (stack.length > 0 && visited < 400) {
     const dir = stack.pop()!;
     visited++;
     let entries: fs.Dirent[] = [];
@@ -990,16 +1043,171 @@ export function autoImportLocalWorkshopTextures(rlInstallDir: string): number {
       const full = path.join(dir, e.name);
       if (e.isDirectory()) {
         stack.push(full);
-      } else if (e.isFile() && missingSet.has(e.name.toLowerCase())) {
-        try {
-          fs.copyFileSync(full, path.join(status.cookedDir, e.name));
-          missingSet.delete(e.name.toLowerCase());
-          imported++;
-        } catch {}
+      } else if (e.isFile() && /\.(upk|gpk|tfc)$/i.test(e.name)) {
+        const lower = e.name.toLowerCase();
+        const isCoreOrKnownTex =
+          missingSet.has(lower) || KNOWN_HELPER_PACKAGE_RE.test(e.name);
+        if (isCoreOrKnownTex) {
+          const dst = path.join(status.cookedDir, e.name);
+          if (!fs.existsSync(dst)) {
+            try {
+              fs.copyFileSync(full, dst);
+              try {
+                fs.copyFileSync(full, path.join(cacheDir, e.name));
+              } catch {}
+              missingSet.delete(lower);
+              imported++;
+            } catch {}
+          }
+        }
       }
     }
   }
   return imported;
+}
+
+let texturesDownloadInFlight: Promise<{
+  installed: boolean;
+  downloaded: boolean;
+  extractedAssets: number;
+  status: ReturnType<typeof getWorkshopTexturesStatus>;
+}> | null = null;
+
+/**
+ * Guarantees that Rocket League's `TAGame\CookedPCConsole\` has the full Workshop Textures pack
+ * (fixing black cars, missing materials, and invisible geometry on BOTH Steam & Epic Games).
+ * 1. Scans the local PC & Kickoff Hub cache first (instant, offline).
+ * 2. If still missing, automatically downloads the official `Workshop Textures` pack from ModifyApp CDN,
+ *    caches it in `%LOCALAPPDATA%\RLBot5\workshop_textures\`, and installs all `.upk`/`.gpk`/`.tfc` files
+ *    straight into `TAGame\CookedPCConsole\`.
+ */
+export async function ensureWorkshopTexturesInstalled(
+  rlInstallDir: string,
+  onProgress?: (percent: number, message: string) => void
+): Promise<{
+  installed: boolean;
+  downloaded: boolean;
+  extractedAssets: number;
+  status: ReturnType<typeof getWorkshopTexturesStatus>;
+}> {
+  if (!rlInstallDir || !fs.existsSync(rlInstallDir)) {
+    return {
+      installed: false,
+      downloaded: false,
+      extractedAssets: 0,
+      status: getWorkshopTexturesStatus(rlInstallDir),
+    };
+  }
+
+  const localImported = autoImportLocalWorkshopTextures(rlInstallDir);
+  const current = getWorkshopTexturesStatus(rlInstallDir);
+  if (current.installed) {
+    return {
+      installed: true,
+      downloaded: false,
+      extractedAssets: localImported,
+      status: current,
+    };
+  }
+
+  if (texturesDownloadInFlight) return texturesDownloadInFlight;
+
+  texturesDownloadInFlight = (async () => {
+    const cookedDir = path.join(rlInstallDir, "TAGame", "CookedPCConsole");
+    const cacheDir = getManagedWorkshopTexturesDir();
+    fs.mkdirSync(cookedDir, { recursive: true });
+
+    onProgress?.(10, "Resolving official Workshop Textures pack (fixes black cars & missing textures)...");
+    const info = await resolveBakkesMapDownloadInfo(OFFICIAL_WORKSHOP_TEXTURES_SLUG);
+    const zipPath = path.join(os.tmpdir(), `kickoff_ws_textures_${Date.now()}.zip`);
+    const tmpExtract = fs.mkdtempSync(path.join(os.tmpdir(), "kh_wstex_"));
+
+    try {
+      onProgress?.(18, "Downloading official Workshop Textures pack...");
+      const res = await fetch(info.downloadUrl, {
+        redirect: "follow",
+        headers: { "User-Agent": "KickoffHub/3.1.6" },
+      });
+      if (!res.ok || !res.body) {
+        throw new Error(`Workshop Textures download failed (HTTP ${res.status})`);
+      }
+      const totalBytes = Number(res.headers.get("content-length") || 0);
+      const out = fs.createWriteStream(zipPath);
+      const reader = res.body.getReader();
+      let gotBytes = 0;
+      let lastEmit = 0;
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          if (value) {
+            out.write(Buffer.from(value));
+            gotBytes += value.byteLength;
+            const now = Date.now();
+            if (now - lastEmit >= 150) {
+              lastEmit = now;
+              const pct = totalBytes > 0 ? Math.min(82, 18 + Math.round((gotBytes / totalBytes) * 64)) : 50;
+              const mb = (gotBytes / (1024 * 1024)).toFixed(1);
+              onProgress?.(pct, `Downloading Workshop Textures (${mb} MB)...`);
+            }
+          }
+        }
+      } finally {
+        await new Promise((resolve) => out.end(resolve));
+      }
+
+      onProgress?.(86, "Extracting Workshop Textures into CookedPCConsole...");
+      const escZip = zipPath.replace(/'/g, "''");
+      const escTmp = tmpExtract.replace(/'/g, "''");
+      await execFileAsync(
+        "powershell.exe",
+        [
+          "-NoProfile",
+          "-NonInteractive",
+          "-Command",
+          `Expand-Archive -LiteralPath '${escZip}' -DestinationPath '${escTmp}' -Force; Get-ChildItem -Path '${escTmp}' -Recurse -File -ErrorAction SilentlyContinue | Unblock-File -ErrorAction SilentlyContinue`,
+        ],
+        { windowsHide: true, timeout: 90_000 }
+      );
+
+      let extractedAssets = 0;
+      const stack = [tmpExtract];
+      while (stack.length > 0) {
+        const dir = stack.pop()!;
+        for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+          const full = path.join(dir, e.name);
+          if (e.isDirectory()) {
+            stack.push(full);
+          } else if (e.isFile() && /\.(upk|gpk|tfc|u)$/i.test(e.name)) {
+            fs.copyFileSync(full, path.join(cookedDir, e.name));
+            try {
+              fs.copyFileSync(full, path.join(cacheDir, e.name));
+            } catch {}
+            extractedAssets++;
+          }
+        }
+      }
+
+      const finalStatus = getWorkshopTexturesStatus(rlInstallDir);
+      onProgress?.(100, `Installed ${extractedAssets} Workshop Texture packages!`);
+      return {
+        installed: finalStatus.installed,
+        downloaded: true,
+        extractedAssets,
+        status: finalStatus,
+      };
+    } finally {
+      texturesDownloadInFlight = null;
+      try {
+        if (fs.existsSync(zipPath)) fs.unlinkSync(zipPath);
+      } catch {}
+      try {
+        fs.rmSync(tmpExtract, { recursive: true, force: true });
+      } catch {}
+    }
+  })();
+
+  return texturesDownloadInFlight;
 }
 
 /**

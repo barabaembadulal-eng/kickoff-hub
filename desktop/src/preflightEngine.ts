@@ -714,6 +714,17 @@ export interface ChangelogReleaseEntry {
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
   {
+    version: "3.1.6",
+    title: "Zero Black Cars — Automatic Official Workshop Textures & Smart Map Resolver",
+    publishedAt: "2026-12-28",
+    highlights: [
+      "Automatically scans local Steam Workshop, BakkesMod, and Kickoff Hub caches for Workshop Textures and auto-downloads the official 14-package Workshop Textures pack into TAGame\\CookedPCConsole\\ before any Solo or Party Workshop launch (fixes black cars & untextured maps).",
+      "Caches Workshop Textures in %LOCALAPPDATA%\\RLBot5\\workshop_textures\\ so verifying Rocket League game files never leaves maps untextured.",
+      "Fixed Workshop map file picker to always choose the actual .udk map file over helper/texture .upk packages (e.g., WhiffRings2.udk instead of EditorLandscapeResources.upk).",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v3.1.6",
+  },
+  {
     version: "3.1.5",
     title: "Fix Party Workshop Hosting (Session Key, Binary Relay & Join Barrier)",
     publishedAt: "2026-12-28",

@@ -53,6 +53,7 @@ import {
   discoverWorkshopMaps,
   downloadAndInstallBakkesMap,
   ensureWorkshopMapInstalledForJoin,
+  ensureWorkshopTexturesInstalled,
   getDiscoveredWorkshopMapById,
   getWorkshopTexturesStatus,
   importUploadedWorkshopFile,
@@ -813,7 +814,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "3.1.5",
+          appVersion: "3.1.6",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -833,7 +834,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/debug/preflight" && req.method === "GET") {
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.5",
+          appVersion: "3.1.6",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -844,7 +845,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/debug/repair" && req.method === "POST") {
         const repair = await runPreflightAutoRepair(rlbotController);
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.5",
+          appVersion: "3.1.6",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -853,8 +854,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/updates/changelog" && req.method === "GET") {
-        const entries = await fetchAppChangelog("3.1.5");
-        sendJson(res, 200, { ok: true, appVersion: "3.1.5", entries });
+        const entries = await fetchAppChangelog("3.1.6");
+        sendJson(res, 200, { ok: true, appVersion: "3.1.6", entries });
         return;
       }
 
@@ -876,6 +877,37 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           customFolders: cfg.customFolders,
           textures,
         });
+        return;
+      }
+
+      if (pathname === "/api/workshop/textures/auto-install" && req.method === "POST") {
+        try {
+          const installs = await detectRocketLeagueInstalls().catch(() => []);
+          const rlInstallDir = installs[0]?.installDir || "";
+          if (!rlInstallDir) {
+            sendJson(res, 400, { ok: false, error: "Rocket League installation directory not detected." });
+            return;
+          }
+          const result = await ensureWorkshopTexturesInstalled(rlInstallDir, (percent, message) => {
+            broadcastSse("workshop-download", {
+              bakkesMapId: "workshop-textures",
+              percent,
+              message,
+            });
+          });
+          sendJson(res, 200, {
+            ok: true,
+            installed: result.installed,
+            downloaded: result.downloaded,
+            extractedAssets: result.extractedAssets,
+            textures: result.status,
+          });
+        } catch (err) {
+          sendJson(res, 500, {
+            ok: false,
+            error: err instanceof Error ? err.message : "Could not auto-install Workshop Textures.",
+          });
+        }
         return;
       }
 
@@ -1102,6 +1134,22 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             matchFormat: "long",
             matchPassword,
           };
+        }
+
+        // Always guarantee Workshop Textures (EditorMaterials.upk, etc.) are installed before launch
+        // so cars & arenas NEVER load black or untextured!
+        if (selectedInstall?.installDir) {
+          try {
+            await ensureWorkshopTexturesInstalled(selectedInstall.installDir, (pct, msg) => {
+              broadcastSse("launch-stage", {
+                stage: "opening_lan",
+                percent: Math.min(48, Math.max(15, Math.round(15 + pct * 0.33))),
+                message: msg,
+              });
+            });
+          } catch {
+            // non-fatal; continue with local staging
+          }
         }
 
         const staged = stageWorkshopMapToCookedMods(map.mapFilePath, selectedInstall?.installDir || "");
@@ -2700,6 +2748,15 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             const clientInstalls = await detectRocketLeagueInstalls().catch(() => []);
             const clientInstallDir = clientInstalls[0]?.installDir || "";
             if (clientInstallDir) {
+              try {
+                await ensureWorkshopTexturesInstalled(clientInstallDir, (pct, msg) => {
+                  broadcastSse("launch-stage", {
+                    stage: "opening_lan",
+                    percent: Math.min(54, Math.max(40, Math.round(40 + pct * 0.14))),
+                    message: msg,
+                  });
+                });
+              } catch {}
               stageWorkshopMapToCookedMods(ensuredMap.mapFilePath, clientInstallDir, wm.stagedUpkName);
             }
           }

@@ -169,6 +169,22 @@ export function WorkshopView() {
     }
   };
 
+  const handleAutoInstallTextures = async () => {
+    setUploading(true);
+    toast.info("Scanning PC & downloading official Workshop Textures pack (fixes black cars & missing textures)...");
+    try {
+      const res = await desktopApi.autoInstallWorkshopTextures();
+      if (res.textures) setTexturesStatus(res.textures);
+      toast.success(
+        `Installed ${res.extractedAssets} Workshop Texture packages into CookedPCConsole — no more black cars or missing textures!`
+      );
+    } catch (err) {
+      toast.error(err instanceof Error ? err.message : "Could not auto-install Workshop Textures.");
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const handleUploadFile = async (file: File | null, mode: "map" | "textures") => {
     if (!file) return;
     setUploading(true);
@@ -415,15 +431,26 @@ export function WorkshopView() {
                 </div>
               </div>
             </div>
-            <button
-              type="button"
-              disabled={uploading}
-              onClick={() => texturesFileInputRef.current?.click()}
-              className="h-8 px-3 rounded-lg bg-amber-400 hover:bg-amber-300 text-[#090A0D] text-xs font-extrabold flex items-center gap-1.5 shrink-0 disabled:opacity-50"
-            >
-              <Upload className="w-3.5 h-3.5" />
-              <span>Import Textures (.zip)</span>
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={handleAutoInstallTextures}
+                className="h-8 px-3 rounded-lg bg-[#D9FF3F] hover:bg-[#e5ff6e] text-[#090A0D] text-xs font-extrabold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <CloudDownload className="w-3.5 h-3.5" />
+                <span>Auto-Install Official Textures</span>
+              </button>
+              <button
+                type="button"
+                disabled={uploading}
+                onClick={() => texturesFileInputRef.current?.click()}
+                className="h-8 px-3 rounded-lg bg-amber-400/20 hover:bg-amber-400/30 border border-amber-400/40 text-amber-200 text-xs font-bold flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Upload className="w-3.5 h-3.5" />
+                <span>Import .zip</span>
+              </button>
+            </div>
           </div>
         )}
 

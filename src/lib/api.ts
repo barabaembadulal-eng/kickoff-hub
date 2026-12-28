@@ -330,6 +330,23 @@ export const desktopApi = {
         cookedDir: string;
       };
     }>("/api/workshop/maps"),
+  autoInstallWorkshopTextures: () =>
+    apiFetch<{
+      ok: boolean;
+      installed: boolean;
+      downloaded: boolean;
+      extractedAssets: number;
+      textures: {
+        installed: boolean;
+        presentCount: number;
+        totalCount: number;
+        missingFiles: string[];
+        cookedDir: string;
+      };
+    }>("/api/workshop/textures/auto-install", {
+      method: "POST",
+      body: JSON.stringify({}),
+    }),
   uploadWorkshopFile: async (
     file: File,
     opts?: { title?: string; mode?: "map" | "textures" }

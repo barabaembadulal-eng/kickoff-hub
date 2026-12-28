@@ -3173,7 +3173,7 @@ test("v3.1.2 Workshop CookedPCConsole\\mods staging, PUBLISH_HOST_MATCH Party sy
     "Workshop Party launch must use PUBLISH_HOST_MATCH so Cloudflare broadcasts MATCH_READY to party friends"
   );
   assert.ok(
-    workerSrc.includes('latestAppVersion: "3.1.5"') && storeSrc.includes("msg.latestAppVersion"),
+    workerSrc.includes('latestAppVersion: "3.1.6"') && storeSrc.includes("msg.latestAppVersion"),
     "Cloudflare AUTH_OK must push latestAppVersion for instant client auto-updates"
   );
 });
@@ -3192,16 +3192,19 @@ test("v3.1.3 Workshop sibling texture staging, Upload Map import, & reliable upd
     const rlDir = path.join(tmpRoot, "RocketLeague");
     fs.mkdirSync(rlDir, { recursive: true });
 
+    const emptyStatus = getWorkshopTexturesStatus(rlDir);
+    assert.equal(emptyStatus.installed, false);
+    assert.ok(emptyStatus.missingFiles.includes("EditorMaterials.upk"));
+
     const staged = stageWorkshopMapToCookedMods(fakeUdk, rlDir);
-    assert.equal(staged.siblingAssetsStaged, 1, "Sibling .upk texture package must be staged into CookedPCConsole");
+    assert.ok(
+      staged.siblingAssetsStaged >= 1,
+      `Sibling .upk texture package (+ any cached official textures) must be staged into CookedPCConsole, got ${staged.siblingAssetsStaged}`
+    );
     assert.ok(
       fs.existsSync(path.join(rlDir, "TAGame", "CookedPCConsole", "CustomRingTextures.upk")),
       "Sibling texture .upk must exist directly in TAGame\\CookedPCConsole\\"
     );
-
-    const texStatus = getWorkshopTexturesStatus(rlDir);
-    assert.equal(texStatus.installed, false);
-    assert.ok(texStatus.missingFiles.includes("EditorMaterials.upk"));
   } finally {
     fs.rmSync(tmpRoot, { recursive: true, force: true });
   }
@@ -3257,5 +3260,38 @@ test("v3.1.4 Fix url is not defined in daemon, ModifyApp Workshop search parser,
     daemonSrc.includes("expectedPeers: allowedPeerIds"),
     false,
     "armHostJoinBarrier must use allowedPeerIds, never expectedPeers"
+  );
+});
+
+test("v3.1.6 Workshop map picker skips helper .upk textures & daemon auto-installs official Workshop Textures", async () => {
+  const { discoverWorkshopMaps, saveWorkshopConfig, loadWorkshopConfig } = await import("./workshopEngine.ts");
+  const prevCfg = loadWorkshopConfig();
+  const tmpRoot = fs.mkdtempSync(path.join(os.tmpdir(), "kh-ws-pick-"));
+  try {
+    const mapFolder = path.join(tmpRoot, "lucid_test");
+    fs.mkdirSync(mapFolder, { recursive: true });
+    fs.writeFileSync(path.join(mapFolder, "EditorLandscapeResources.upk"), Buffer.alloc(1024, 1));
+    fs.writeFileSync(path.join(mapFolder, "MapTemplates.upk"), Buffer.alloc(2048, 2));
+    fs.writeFileSync(path.join(mapFolder, "RealRingsMap.udk"), Buffer.alloc(4096, 3));
+
+    saveWorkshopConfig({ customFolders: [...prevCfg.customFolders, tmpRoot] });
+    const discovered = await discoverWorkshopMaps();
+    const hit = discovered.maps.find((m) => m.folderPath.toLowerCase() === mapFolder.toLowerCase());
+    assert.ok(hit, "Custom test workshop map folder must be discovered");
+    assert.equal(
+      hit.mapFileName,
+      "RealRingsMap.udk",
+      "Workshop scanner must pick RealRingsMap.udk over EditorLandscapeResources.upk / MapTemplates.upk"
+    );
+  } finally {
+    saveWorkshopConfig(prevCfg);
+    fs.rmSync(tmpRoot, { recursive: true, force: true });
+  }
+
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  assert.ok(
+    daemonSrc.includes('pathname === "/api/workshop/textures/auto-install"') &&
+      daemonSrc.includes("ensureWorkshopTexturesInstalled"),
+    "daemon.ts must expose /api/workshop/textures/auto-install and call ensureWorkshopTexturesInstalled before Workshop launch & join"
   );
 });
