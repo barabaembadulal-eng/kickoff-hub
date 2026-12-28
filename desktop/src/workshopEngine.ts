@@ -537,46 +537,88 @@ export function parseBakkesPluginsCatalogHtml(
 ): BakkesCatalogItem[] {
   const items: BakkesCatalogItem[] = [];
   const seen = new Set<string>();
-  const cardRe = /href="\/maps\/(\d+)"([\s\S]*?)<\/a>/gi;
-  let m: RegExpExecArray | null;
 
-  while ((m = cardRe.exec(html)) !== null) {
-    const bakkesMapId = m[1];
-    if (seen.has(bakkesMapId)) continue;
+  // 1. Official ModifyApp / BakkesMod Maps catalog (https://modifyapp.com/rocket-league/maps)
+  const modCardRe = /href="\/rocket-league\/maps\/([a-z0-9-]+)"([\s\S]*?)<\/a>/gi;
+  let m: RegExpExecArray | null;
+  while ((m = modCardRe.exec(html)) !== null) {
+    const slug = m[1];
+    if (seen.has(slug)) continue;
     const block = m[2] || "";
-    const titleMatch = block.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
+    const titleMatch = block.match(/<h3[^>]*>([\s\S]*?)<\/h3>/i);
     if (!titleMatch) continue;
-    seen.add(bakkesMapId);
+    seen.add(slug);
 
     const title = decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, ""));
-    const imgMatch = block.match(/src="(https:\/\/cdn\.bakkesplugins\.com\/uploads\/[^"]+)"/i);
+    const imgMatch = block.match(/src="(https:\/\/cdn\.modifyapp\.com\/[^"]+)"/i);
     const previewUrl = imgMatch ? imgMatch[1] : null;
+    const authorMatch = block.match(/<span class="truncate">([^<]+)<\/span>/i);
+    const author = authorMatch ? decodeHtmlEntities(authorMatch[1]) : "Community Creator";
     const ratingMatch = block.match(/title="([0-9.]+)\s+out of 5"/i);
     const rating = ratingMatch ? ratingMatch[1] : "";
-    const verMatch = block.match(/>(v[0-9][0-9a-zA-Z._-]*)<\/span>/i);
-    const version = verMatch ? verMatch[1] : "";
-    const authorMatch = block.match(/class="truncate text-sm font-medium"[^>]*title="([^"]+)"/i);
-    const author = authorMatch ? decodeHtmlEntities(authorMatch[1]) : "Community Creator";
 
     const installedMatch = installedMaps.find(
       (im) =>
-        im.bakkesMapId === bakkesMapId ||
+        im.bakkesMapId === slug ||
         im.title.toLowerCase() === title.toLowerCase()
     );
 
     items.push({
-      bakkesMapId,
+      bakkesMapId: slug,
       title,
       author,
       rating,
-      version,
+      version: "",
       previewUrl,
       category: inferWorkshopCategory(title, "", title),
-      pageUrl: `https://bakkesplugins.com/maps/${bakkesMapId}`,
+      pageUrl: `https://modifyapp.com/rocket-league/maps/${slug}`,
       installed: Boolean(installedMatch),
       installedMapId: installedMatch ? installedMatch.id : null,
     });
   }
+
+  // 2. Legacy BakkesPlugins HTML fallback (/maps/<numericId>)
+  if (items.length === 0) {
+    const cardRe = /href="\/maps\/(\d+)"([\s\S]*?)<\/a>/gi;
+    while ((m = cardRe.exec(html)) !== null) {
+      const bakkesMapId = m[1];
+      if (seen.has(bakkesMapId)) continue;
+      const block = m[2] || "";
+      const titleMatch = block.match(/<h2[^>]*>([\s\S]*?)<\/h2>/i);
+      if (!titleMatch) continue;
+      seen.add(bakkesMapId);
+
+      const title = decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, ""));
+      const imgMatch = block.match(/src="(https:\/\/cdn\.bakkesplugins\.com\/uploads\/[^"]+)"/i);
+      const previewUrl = imgMatch ? imgMatch[1] : null;
+      const ratingMatch = block.match(/title="([0-9.]+)\s+out of 5"/i);
+      const rating = ratingMatch ? ratingMatch[1] : "";
+      const verMatch = block.match(/>(v[0-9][0-9a-zA-Z._-]*)<\/span>/i);
+      const version = verMatch ? verMatch[1] : "";
+      const authorMatch = block.match(/class="truncate text-sm font-medium"[^>]*title="([^"]+)"/i);
+      const author = authorMatch ? decodeHtmlEntities(authorMatch[1]) : "Community Creator";
+
+      const installedMatch = installedMaps.find(
+        (im) =>
+          im.bakkesMapId === bakkesMapId ||
+          im.title.toLowerCase() === title.toLowerCase()
+      );
+
+      items.push({
+        bakkesMapId,
+        title,
+        author,
+        rating,
+        version,
+        previewUrl,
+        category: inferWorkshopCategory(title, "", title),
+        pageUrl: `https://bakkesplugins.com/maps/${bakkesMapId}`,
+        installed: Boolean(installedMatch),
+        installedMapId: installedMatch ? installedMatch.id : null,
+      });
+    }
+  }
+
   return items;
 }
 
@@ -608,14 +650,15 @@ export async function searchBakkesPluginsCatalog(
   const params = new URLSearchParams();
   if (cleanQ) params.set("q", cleanQ);
   if (safePage > 1) params.set("page", String(safePage));
-  const url = `https://bakkesplugins.com/maps${params.toString() ? `?${params.toString()}` : ""}`;
+  const targetUrl = `https://modifyapp.com/rocket-league/maps${params.toString() ? `?${params.toString()}` : ""}`;
 
-  const res = await fetch(url, {
-    headers: { "User-Agent": "KickoffHub/3.1.0 (BakkesMod Workshop Browser)" },
-    signal: AbortSignal.timeout(7000),
+  const res = await fetch(targetUrl, {
+    redirect: "follow",
+    headers: { "User-Agent": "KickoffHub/3.1.4 (BakkesMod Workshop Browser)" },
+    signal: AbortSignal.timeout(9000),
   });
   if (!res.ok) {
-    throw new Error(`BakkesPlugins catalog returned HTTP ${res.status}`);
+    throw new Error(`Workshop catalog returned HTTP ${res.status}`);
   }
   const html = await res.text();
   const items = parseBakkesPluginsCatalogHtml(html, installed);
@@ -629,28 +672,47 @@ export async function resolveBakkesMapDownloadInfo(bakkesMapId: string): Promise
   downloadUrl: string;
   previewUrl: string | null;
 }> {
-  const cleanId = String(bakkesMapId || "").replace(/[^0-9]/g, "");
-  if (!cleanId) throw new Error("Invalid BakkesPlugins map ID.");
+  const cleanId = String(bakkesMapId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
+  if (!cleanId) throw new Error("Invalid Workshop map ID.");
 
-  const res = await fetch(`https://bakkesplugins.com/maps/${cleanId}`, {
-    headers: { "User-Agent": "KickoffHub/3.1.0" },
-    signal: AbortSignal.timeout(7000),
+  const isLegacyNumeric = /^\d+$/.test(cleanId);
+  const detailUrl = isLegacyNumeric
+    ? `https://bakkesplugins.com/maps/${cleanId}`
+    : `https://modifyapp.com/rocket-league/maps/${cleanId}`;
+
+  const res = await fetch(detailUrl, {
+    redirect: "follow",
+    headers: { "User-Agent": "KickoffHub/3.1.4" },
+    signal: AbortSignal.timeout(9000),
   });
   if (!res.ok) {
-    throw new Error(`BakkesPlugins map #${cleanId} returned HTTP ${res.status}`);
+    throw new Error(`Workshop map "${cleanId}" returned HTTP ${res.status}`);
   }
   const html = await res.text();
-  const zipMatch = html.match(/https:\/\/cdn\.bakkesplugins\.com\/uploads\/[^\s"'\\<>]+\.zip/i);
-  if (!zipMatch) {
-    throw new Error(`No downloadable .zip archive found on BakkesPlugins map #${cleanId}.`);
+
+  // 1. ModifyApp download endpoint (/api/v2/files/<id>/download)
+  const modDlMatch = html.match(/href="(\/api\/v2\/files\/[a-zA-Z0-9_-]+\/download)"/i);
+  // 2. Direct CDN .zip archive (ModifyApp or legacy BakkesPlugins)
+  const zipMatch = html.match(/https:\/\/cdn\.(?:modifyapp|bakkesplugins)\.com\/[^\s"'\\<>]+\.zip/i);
+
+  const downloadUrl = modDlMatch
+    ? `https://modifyapp.com${modDlMatch[1]}`
+    : zipMatch
+      ? zipMatch[0]
+      : "";
+  if (!downloadUrl) {
+    throw new Error(`No downloadable .zip archive found for Workshop map "${cleanId}".`);
   }
+
   const titleMatch = html.match(/<h1[^>]*>([\s\S]*?)<\/h1>/i);
-  const imgMatch = html.match(/https:\/\/cdn\.bakkesplugins\.com\/uploads\/[^\s"'\\<>]+\.(?:jpg|jpeg|png|webp)/i);
+  const imgMatch = html.match(
+    /https:\/\/cdn\.(?:modifyapp|bakkesplugins)\.com\/(?:mods\/rocket-league|uploads)\/[^\s"'\\<>]+\.(?:jpg|jpeg|png|webp)/i
+  );
 
   return {
     bakkesMapId: cleanId,
-    title: titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, "")) : `Workshop Map #${cleanId}`,
-    downloadUrl: zipMatch[0],
+    title: titleMatch ? decodeHtmlEntities(titleMatch[1].replace(/<[^>]+>/g, "")) : `Workshop Map ${cleanId}`,
+    downloadUrl,
     previewUrl: imgMatch ? imgMatch[0] : null,
   };
 }
@@ -665,27 +727,33 @@ export async function downloadAndInstallBakkesMap(opts: {
   title?: string;
   author?: string;
   previewUrl?: string | null;
+  rlInstallDir?: string;
   onProgress?: (percent: number, message: string) => void;
 }): Promise<WorkshopMapItem> {
-  let bakkesMapId = String(opts.bakkesMapId || "").replace(/[^0-9]/g, "");
+  let bakkesMapId = String(opts.bakkesMapId || "").trim().replace(/[^a-zA-Z0-9_-]/g, "");
   let downloadUrl = String(opts.downloadUrl || "").trim();
   let title = String(opts.title || "").trim();
   let previewUrl = opts.previewUrl || null;
 
   if (!downloadUrl && bakkesMapId) {
-    opts.onProgress?.(8, "Resolving BakkesPlugins CDN download link...");
+    opts.onProgress?.(8, "Resolving BakkesMod Maps CDN download link...");
     const resolved = await resolveBakkesMapDownloadInfo(bakkesMapId);
     downloadUrl = resolved.downloadUrl;
     if (!title) title = resolved.title;
     if (!previewUrl) previewUrl = resolved.previewUrl;
   }
 
-  if (!downloadUrl || !downloadUrl.startsWith("https://cdn.bakkesplugins.com/")) {
-    throw new Error("Only verified https://cdn.bakkesplugins.com/ workshop archives are allowed.");
+  const allowedDownload =
+    downloadUrl.startsWith("https://modifyapp.com/api/v2/files/") ||
+    downloadUrl.startsWith("https://cdn.modifyapp.com/") ||
+    downloadUrl.startsWith("https://cdn.bakkesplugins.com/");
+
+  if (!downloadUrl || !allowedDownload) {
+    throw new Error("Only verified ModifyApp / BakkesMod Maps CDN workshop archives are allowed.");
   }
 
   const folderSlug = bakkesMapId
-    ? `bm-${bakkesMapId}`
+    ? `bm-${bakkesMapId.slice(0, 48)}`
     : `bm-${Buffer.from(downloadUrl).toString("base64url").slice(0, 12)}`;
   const targetDir = path.join(getManagedWorkshopDir(), folderSlug);
   fs.mkdirSync(targetDir, { recursive: true });
@@ -777,13 +845,20 @@ export async function downloadAndInstallBakkesMap(opts: {
     );
   } catch {}
 
-  opts.onProgress?.(96, "Refreshing Workshop library...");
+  opts.onProgress?.(96, "Importing map & textures into Rocket League...");
   const refreshed = await discoverWorkshopMaps();
   const installed =
     refreshed.maps.find((m) => (bakkesMapId && m.bakkesMapId === bakkesMapId) || m.folderPath === targetDir) ||
     scanSingleMapFolder(targetDir, "bakkesmod");
   if (!installed) {
     throw new Error("Map archive extracted, but no .udk or .upk map file was found inside.");
+  }
+  if (opts.rlInstallDir) {
+    try {
+      stageWorkshopMapToCookedMods(installed.mapFilePath, opts.rlInstallDir);
+    } catch {
+      // non-fatal; will also be staged on launch
+    }
   }
   opts.onProgress?.(100, `Installed ${installed.title}!`);
   return installed;
@@ -882,6 +957,52 @@ export function getWorkshopTexturesStatus(rlInstallDir: string): {
 }
 
 /**
+ * Automatically searches local BakkesMod & Kickoff Hub Workshop directories for any missing
+ * core UE3 Workshop Texture packages (EditorMaterials.upk, etc.) and imports them into
+ * `<rlInstallDir>\TAGame\CookedPCConsole\` so textures load automatically without manual copying.
+ */
+export function autoImportLocalWorkshopTextures(rlInstallDir: string): number {
+  if (!rlInstallDir || !fs.existsSync(rlInstallDir)) return 0;
+  const status = getWorkshopTexturesStatus(rlInstallDir);
+  if (status.installed) return 0;
+
+  const missingSet = new Set(status.missingFiles.map((f) => f.toLowerCase()));
+  const searchRoots = [
+    getManagedWorkshopDir(),
+    path.join(process.env.APPDATA || "", "bakkesmod", "bakkesmod", "data"),
+    path.join(rlInstallDir, "TAGame", "CookedPCConsole", "mods"),
+    ...loadWorkshopConfig().customFolders,
+  ].filter((d) => Boolean(d) && fs.existsSync(d));
+
+  let imported = 0;
+  const stack = [...searchRoots];
+  let visited = 0;
+  while (stack.length > 0 && visited < 200 && missingSet.size > 0) {
+    const dir = stack.pop()!;
+    visited++;
+    let entries: fs.Dirent[] = [];
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch {
+      continue;
+    }
+    for (const e of entries) {
+      const full = path.join(dir, e.name);
+      if (e.isDirectory()) {
+        stack.push(full);
+      } else if (e.isFile() && missingSet.has(e.name.toLowerCase())) {
+        try {
+          fs.copyFileSync(full, path.join(status.cookedDir, e.name));
+          missingSet.delete(e.name.toLowerCase());
+          imported++;
+        } catch {}
+      }
+    }
+  }
+  return imported;
+}
+
+/**
  * Stages a Workshop .udk/.upk file into `<rlInstallDir>\TAGame\CookedPCConsole\mods\<safeUpkName>.upk`
  * AND copies all sibling texture/material/mesh packages (.upk/.gpk/.tfc) directly into `TAGame\CookedPCConsole\`
  * so BOTH Steam and Epic Games Rocket League clients load full textures, materials, and skyboxes
@@ -924,8 +1045,10 @@ export function stageWorkshopMapToCookedMods(
 
   copyIfChanged(mapFilePath, destPath);
 
-  // Stage all sibling .upk/.gpk/.tfc texture/material packages from the map folder into CookedPCConsole\
-  let siblingAssetsStaged = 0;
+  // Auto-import any missing core UE3 Workshop Texture packages found locally
+  let siblingAssetsStaged = autoImportLocalWorkshopTextures(rlInstallDir);
+
+  // Stage all sibling .upk/.gpk/.tfc/.u texture/material/script packages from the map folder into CookedPCConsole\
   const mapDir = path.dirname(mapFilePath);
   const mainLower = path.normalize(mapFilePath).toLowerCase();
   const stack = [mapDir];
@@ -943,7 +1066,7 @@ export function stageWorkshopMapToCookedMods(
       const full = path.join(cur, e.name);
       if (e.isDirectory()) {
         stack.push(full);
-      } else if (e.isFile() && /\.(upk|gpk|tfc)$/i.test(e.name)) {
+      } else if (e.isFile() && /\.(upk|gpk|tfc|u)$/i.test(e.name)) {
         if (path.normalize(full).toLowerCase() === mainLower) continue;
         // Place directly in CookedPCConsole\ so UE3 resolves custom map textures/materials cleanly
         const targetAsset = path.join(cookedDir, e.name);
@@ -1080,6 +1203,14 @@ export async function importUploadedWorkshopFile(opts: {
     scanSingleMapFolder(targetDir, "bakkesmod");
   if (!imported) {
     throw new Error("Uploaded file did not contain a valid .udk or .upk Rocket League map.");
+  }
+  // Always import map .upk & sibling texture/material files into Rocket League immediately
+  if (opts.rlInstallDir) {
+    try {
+      stageWorkshopMapToCookedMods(imported.mapFilePath, opts.rlInstallDir);
+    } catch {
+      // non-fatal; will also be staged on launch
+    }
   }
   return { mode: "map", map: imported };
 }

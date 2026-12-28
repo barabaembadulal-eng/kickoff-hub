@@ -3173,7 +3173,7 @@ test("v3.1.2 Workshop CookedPCConsole\\mods staging, PUBLISH_HOST_MATCH Party sy
     "Workshop Party launch must use PUBLISH_HOST_MATCH so Cloudflare broadcasts MATCH_READY to party friends"
   );
   assert.ok(
-    workerSrc.includes('latestAppVersion: "3.1.3"') && storeSrc.includes("msg.latestAppVersion"),
+    workerSrc.includes('latestAppVersion: "3.1.4"') && storeSrc.includes("msg.latestAppVersion"),
     "Cloudflare AUTH_OK must push latestAppVersion for instant client auto-updates"
   );
 });
@@ -3217,5 +3217,35 @@ test("v3.1.3 Workshop sibling texture staging, Upload Map import, & reliable upd
   assert.ok(
     daemonSrc.includes('pathname === "/api/workshop/import"'),
     "daemon must expose streaming /api/workshop/import for user-uploaded maps & textures"
+  );
+});
+
+test("v3.1.4 Fix url is not defined in daemon, ModifyApp Workshop search parser, & auto-import textures", async () => {
+  const { parseBakkesPluginsCatalogHtml } = await import("./workshopEngine.ts");
+  const sampleHtml = `
+    <li>
+      <a class="ma-card" href="/rocket-league/maps/hr5qa3ud-ice-rings">
+        <img src="https://cdn.modifyapp.com/mods/rocket-league/100137/media/ice.jpg" />
+        <h3>Ice Rings</h3>
+        <p><span class="truncate">Lethamyr</span></p>
+      </a>
+    </li>
+  `;
+  const parsed = parseBakkesPluginsCatalogHtml(sampleHtml, []);
+  assert.equal(parsed.length, 1);
+  assert.equal(parsed[0].bakkesMapId, "hr5qa3ud-ice-rings");
+  assert.equal(parsed[0].title, "Ice Rings");
+  assert.equal(parsed[0].author, "Lethamyr");
+  assert.equal(parsed[0].previewUrl, "https://cdn.modifyapp.com/mods/rocket-league/100137/media/ice.jpg");
+
+  const daemonSrc = fs.readFileSync(path.join(process.cwd(), "desktop", "src", "daemon.ts"), "utf8");
+  assert.equal(
+    /\burl\.searchParams\b/.test(daemonSrc),
+    false,
+    "daemon.ts must never reference undefined 'url.searchParams' (must use urlObj.searchParams)"
+  );
+  assert.ok(
+    daemonSrc.includes("autoImportLocalWorkshopTextures"),
+    "daemon.ts must auto-import local Workshop textures when scanning maps"
   );
 });

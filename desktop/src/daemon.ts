@@ -48,6 +48,7 @@ import {
   runPreflightDiagnostics,
 } from "./preflightEngine.ts";
 import {
+  autoImportLocalWorkshopTextures,
   buildWorkshopHostCommand,
   discoverWorkshopMaps,
   downloadAndInstallBakkesMap,
@@ -812,7 +813,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
         const localBots = scanInstalledBots();
         sendJson(res, 200, {
           ok: true,
-          appVersion: "3.1.3",
+          appVersion: "3.1.4",
           embeddedSignalingUrl: defaultSignalingUrl,
           installs,
           safety,
@@ -832,7 +833,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
 
       if (pathname === "/api/debug/preflight" && req.method === "GET") {
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.3",
+          appVersion: "3.1.4",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -843,7 +844,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/debug/repair" && req.method === "POST") {
         const repair = await runPreflightAutoRepair(rlbotController);
         const report = await runPreflightDiagnostics({
-          appVersion: "3.1.3",
+          appVersion: "3.1.4",
           rlbotController,
           cachedRlListenPassword: refreshCachedRlListenPassword(),
         });
@@ -852,8 +853,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/updates/changelog" && req.method === "GET") {
-        const entries = await fetchAppChangelog("3.1.3");
-        sendJson(res, 200, { ok: true, appVersion: "3.1.3", entries });
+        const entries = await fetchAppChangelog("3.1.4");
+        sendJson(res, 200, { ok: true, appVersion: "3.1.4", entries });
         return;
       }
 
@@ -863,7 +864,11 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
           detectRocketLeagueInstalls().catch(() => []),
         ]);
         const cfg = loadWorkshopConfig();
-        const textures = getWorkshopTexturesStatus(installs[0]?.installDir || "");
+        const rlInstallDir = installs[0]?.installDir || "";
+        if (rlInstallDir) {
+          autoImportLocalWorkshopTextures(rlInstallDir);
+        }
+        const textures = getWorkshopTexturesStatus(rlInstallDir);
         sendJson(res, 200, {
           ok: true,
           maps: discovered.maps,
@@ -875,9 +880,9 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/workshop/import" && req.method === "POST") {
-        const originalFileName = String(url.searchParams.get("filename") || "uploaded_map.udk");
-        const customTitle = String(url.searchParams.get("title") || "").trim();
-        const mode = url.searchParams.get("mode") === "textures" ? "textures" : "map";
+        const originalFileName = String(urlObj.searchParams.get("filename") || "uploaded_map.udk");
+        const customTitle = String(urlObj.searchParams.get("title") || "").trim();
+        const mode = urlObj.searchParams.get("mode") === "textures" ? "textures" : "map";
         const ext = path.extname(originalFileName).toLowerCase() || ".udk";
         const tmpUpload = path.join(os.tmpdir(), `kickoff_upload_${Date.now()}${ext}`);
         try {
@@ -920,8 +925,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/workshop/catalog" && req.method === "GET") {
-        const q = url.searchParams.get("q") || "";
-        const page = Number(url.searchParams.get("page") || "1") || 1;
+        const q = urlObj.searchParams.get("q") || "";
+        const page = Number(urlObj.searchParams.get("page") || "1") || 1;
         try {
           const items = await searchBakkesPluginsCatalog(q, page);
           sendJson(res, 200, { ok: true, items, page, query: q });
@@ -931,7 +936,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             items: [],
             page,
             query: q,
-            warning: err instanceof Error ? err.message : "Could not reach BakkesPlugins catalog.",
+            warning: err instanceof Error ? err.message : "Could not reach BakkesMod Workshop catalog.",
           });
         }
         return;
@@ -940,12 +945,15 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       if (pathname === "/api/workshop/download" && req.method === "POST") {
         const body = await readJsonBody(req);
         try {
+          const installs = await detectRocketLeagueInstalls().catch(() => []);
+          const rlInstallDir = installs[0]?.installDir || "";
           const installed = await downloadAndInstallBakkesMap({
             bakkesMapId: body.bakkesMapId ? String(body.bakkesMapId) : undefined,
             downloadUrl: body.downloadUrl ? String(body.downloadUrl) : undefined,
             title: body.title ? String(body.title) : undefined,
             author: body.author ? String(body.author) : undefined,
             previewUrl: body.previewUrl ? String(body.previewUrl) : null,
+            rlInstallDir,
             onProgress: (percent, message) => {
               broadcastSse("workshop-download", {
                 bakkesMapId: body.bakkesMapId || "",
@@ -955,7 +963,8 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
             },
           });
           const refreshed = await discoverWorkshopMaps();
-          sendJson(res, 200, { ok: true, map: installed, maps: refreshed.maps });
+          const textures = getWorkshopTexturesStatus(rlInstallDir);
+          sendJson(res, 200, { ok: true, map: installed, maps: refreshed.maps, textures });
         } catch (err) {
           sendJson(res, 500, {
             ok: false,
@@ -980,7 +989,7 @@ export async function startDesktopDaemon(options: DesktopDaemonOptions = {}) {
       }
 
       if (pathname === "/api/workshop/thumb" && req.method === "GET") {
-        const mapId = url.searchParams.get("id") || "";
+        const mapId = urlObj.searchParams.get("id") || "";
         const map = getDiscoveredWorkshopMapById(mapId);
         if (!map || !map.localPreviewPath || !fs.existsSync(map.localPreviewPath)) {
           res.writeHead(404);

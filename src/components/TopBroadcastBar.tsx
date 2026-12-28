@@ -81,7 +81,7 @@ export function TopBroadcastBar() {
     }
   };
 
-  const [appVersion, setAppVersion] = useState("3.1.3");
+  const [appVersion, setAppVersion] = useState("3.1.4");
   const [preflightOk, setPreflightOk] = useState<boolean | null>(null);
 
   useEffect(() => {

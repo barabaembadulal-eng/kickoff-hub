@@ -714,6 +714,17 @@ export interface ChangelogReleaseEntry {
 
 const FALLBACK_CHANGELOG: ChangelogReleaseEntry[] = [
   {
+    version: "3.1.4",
+    title: "Live BakkesMod/ModifyApp Workshop Search, url Bug Fix & Auto-Import Assets",
+    publishedAt: "2026-12-28",
+    highlights: [
+      "Fixed 'url is not defined' crash in /api/workshop/catalog, /api/workshop/import, and /api/workshop/thumb.",
+      "Migrated live Workshop catalog search & 1-click downloads to ModifyApp (the new official BakkesMod Maps catalog) with real screenshots and direct CDN .zip downloads.",
+      "Always imports downloaded & uploaded Workshop map .upk files and sibling texture/material packages (.upk/.gpk/.tfc/.u) directly into TAGame\\CookedPCConsole\\ automatically.",
+    ],
+    url: "https://github.com/barabaembadulal-eng/kickoff-hub/releases/tag/v3.1.4",
+  },
+  {
     version: "3.1.3",
     title: "Workshop Textures + Sibling Asset Staging, Upload Map & Auto-Updater Relaunch Fix",
     publishedAt: "2026-12-28",
